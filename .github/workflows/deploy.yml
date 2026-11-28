@@ -56,15 +56,32 @@ jobs:
           echo "api_changed=$API_CHANGED" >> "$GITHUB_OUTPUT"
           echo "web_changed=$WEB_CHANGED" >> "$GITHUB_OUTPUT"
           echo "schema_changed=$SCHEMA_CHANGED" >> "$GITHUB_OUTPUT"
-          if [ "$SCHEMA_CHANGED" = "true" ]; then
-            echo "::warning::Schema/migration files changed. This workflow will NOT run prisma migrate deploy/db push — apply migrations manually first (see DEPLOYMENT.md)."
-          fi
+
+  migrate-database:
+    needs: classify
+    if: needs.classify.outputs.api_changed == 'true' || needs.classify.outputs.web_changed == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.classify.outputs.target_sha }}
+      - name: Set up SSH
+        run: |
+          mkdir -p ~/.ssh
+          echo "${{ secrets.DEPLOY_SSH_KEY }}" > ~/.ssh/id_ed25519
+          chmod 600 ~/.ssh/id_ed25519
+          ssh-keyscan -H "$DEPLOY_HOST" >> ~/.ssh/known_hosts 2>/dev/null
+      - name: Verify database and apply reviewed migrations
+        env:
+          TARGET_SHA: ${{ needs.classify.outputs.target_sha }}
+        run: |
+          ssh "$DEPLOY_USER@$DEPLOY_HOST" "cd /var/www/codeclinic && git fetch origin --quiet && git show $TARGET_SHA:scripts/deploy/remote-migrate.sh | bash -s -- $TARGET_SHA"
 
   deploy-api:
     # Both release scripts use the same server-side deployment lock. Wait for
     # the web release to finish instead of racing and aborting API deployment.
-    needs: [classify, deploy-web]
-    if: always() && needs.classify.result == 'success' && needs.classify.outputs.api_changed == 'true' && (needs.deploy-web.result == 'success' || needs.deploy-web.result == 'skipped')
+    needs: [classify, migrate-database, deploy-web]
+    if: always() && needs.classify.result == 'success' && needs.migrate-database.result == 'success' && needs.classify.outputs.api_changed == 'true' && (needs.deploy-web.result == 'success' || needs.deploy-web.result == 'skipped')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -106,11 +123,11 @@ jobs:
         env:
           TARGET_SHA: ${{ needs.classify.outputs.target_sha }}
         run: |
-          ssh "$DEPLOY_USER@$DEPLOY_HOST" "cd /var/www/codeclinic && bash scripts/deploy/remote-release-api.sh $TARGET_SHA $RELEASE_NAME"
+          ssh "$DEPLOY_USER@$DEPLOY_HOST" "cd /var/www/codeclinic && git fetch origin --quiet && git show $TARGET_SHA:scripts/deploy/remote-release-api.sh | bash -s -- $TARGET_SHA $RELEASE_NAME"
 
   deploy-web:
-    needs: classify
-    if: needs.classify.outputs.web_changed == 'true'
+    needs: [classify, migrate-database]
+    if: needs.migrate-database.result == 'success' && needs.classify.outputs.web_changed == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
