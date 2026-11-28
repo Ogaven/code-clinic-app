@@ -52,8 +52,7 @@ try {
  // Only explicitly reviewed, backward-compatible migrations may auto-apply.
  const approved=JSON.parse(fs.readFileSync(path.join(work,'scripts/deploy/approved-migrations.json'),'utf8'));
  for(const n of pending){
-  const hash=crypto.createHash('sha256').update(fs.readFileSync(path.join(dir,n,'migration.sql'))).digest('hex');
-  if(approved[n]!==hash) throw Error('Pending migration is not approved for automatic deployment: '+n);
+  if(approved[n]!==fs.readFileSync(path.join(dir,n,'migration.sql'),'utf8')) throw Error('Pending migration is not approved for automatic deployment: '+n);
  }
  const dump=path.join(work,'production.dump');
  run('pg_dump',['-w','-Fc','-f',dump],env,'backup.log');
