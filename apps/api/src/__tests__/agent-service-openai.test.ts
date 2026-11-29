@@ -18,6 +18,7 @@ vi.mock('openai', () => {
 })
 
 const prismaMock = {
+  appSetting: { findUnique: vi.fn().mockResolvedValue(null) },
   aiUsageLog: { create: vi.fn().mockResolvedValue({}) },
   aiConversation: { updateMany: vi.fn().mockResolvedValue({ count: 1 }) },
   aiMessage: {
@@ -161,6 +162,39 @@ describe('getAgentReplyV2OpenAI — shared runtime used by every patient channel
     // node_modules by this same change, so any lingering import would throw
     // a module-resolution error here, not a normal mocked response.
     await expect(getAgentReplyV2OpenAI('conv-2', '+256700000002', 'Hello', 'WHATSAPP')).resolves.toBe('Hello! 😊')
+  })
+
+  it.each(['WHATSAPP', 'WEBSITE', 'FACEBOOK', 'INSTAGRAM'])(
+    'uses Luna with only the read-only service tool for an exact idle service question on %s',
+    async channel => {
+      responsesCreate.mockResolvedValueOnce({ output: [], output_text: '<reply>We can help with dental cleaning. 😊</reply>' })
+      const { getAgentReplyV2OpenAI } = await import('../ai-suite/agent/agent.service')
+      await getAgentReplyV2OpenAI('synthetic-service', 'synthetic-sender', 'Do you offer dental cleaning?', channel)
+      expect(responsesCreate).toHaveBeenCalledWith(expect.objectContaining({
+        model: 'gpt-5.6-luna', max_output_tokens: 512,
+        tools: [expect.objectContaining({ name: 'search_services' })],
+      }))
+    },
+  )
+
+  it('honors an administrator disabling the routine model without a process restart', async () => {
+    prismaMock.appSetting.findUnique.mockResolvedValueOnce({ value: '{"routineLuna":false,"publicDeepSeek":false}' })
+    responsesCreate.mockResolvedValueOnce({ output: [], output_text: '<reply>Hello!</reply>' })
+    const { getAgentReplyV2OpenAI } = await import('../ai-suite/agent/agent.service')
+    await getAgentReplyV2OpenAI('synthetic-toggle', 'synthetic-sender', 'Do you offer dental cleaning?', 'INSTAGRAM')
+    expect(responsesCreate.mock.calls[0][0].tools).toEqual(expect.arrayContaining([
+      expect.objectContaining({ name: 'book_appointment' }),
+    ]))
+  })
+
+  it('does not replay a routine failure on a more expensive model', async () => {
+    responsesCreate.mockRejectedValueOnce(Object.assign(new Error('Synthetic timeout'), { status: 503 }))
+    const { getAgentReplyV2OpenAI } = await import('../ai-suite/agent/agent.service')
+    await getAgentReplyV2OpenAI('synthetic-handoff', 'synthetic-sender', 'Do you offer dental cleaning?', 'FACEBOOK')
+    expect(responsesCreate).toHaveBeenCalledTimes(1)
+    expect(prismaMock.aiConversation.updateMany).toHaveBeenCalledWith(expect.objectContaining({
+      data: { agentEnabled: false, status: 'HUMAN_TAKEOVER' },
+    }))
   })
 
   it('OPENAI_401_TEST — an authentication error from the provider falls back gracefully, does not throw, and logs internally rather than crashing the caller', async () => {

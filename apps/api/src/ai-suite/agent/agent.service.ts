@@ -1,3 +1,5 @@
+import { isRoutineServiceQuestion, readSarahRouting } from './live-provider-routing'
+import { notifyStaffInApp } from '../../services/agent/guards/escalation'
 import { matchPublicRoutineFaq } from './safe-routing'
 import OpenAI from 'openai'
 import { executeMeteredOpenAiResponses } from './openai-responses-metered'
@@ -2701,6 +2703,9 @@ export async function getAgentReplyV2OpenAI(
       : `Hi! I've noted everything and will make sure the team picks this up first thing when we open 😊 Feel free to call us on +256 394 836 298 if it's urgent.`
   }
 
+  let selectedModel = OPENAI_WEBSITE_MODEL
+  let routedRoutine = false
+
   try {
     // Capture only a visitor's explicit self-introduction. Never infer names
     // from arbitrary chat content, and never create or link patient records.
@@ -2968,6 +2973,15 @@ export async function getAgentReplyV2OpenAI(
       }).catch((e: any) => console.error('[V2-OpenAI] Human escalation alert failed:', e?.message))
     }
 
+    routedRoutine = supportsPublicFaq && !handoffNote && !patientIsMinor &&
+      isRoutineServiceQuestion(latestMessage, getBookingState(from).state) &&
+      (await readSarahRouting()).routineLuna
+    if (routedRoutine) selectedModel = 'gpt-5.6-luna'
+    const permittedTools = routedRoutine ? OPENAI_V2_TOOLS.filter(tool => tool.name === 'search_services') : OPENAI_V2_TOOLS
+    console.log('[SarahRouting]', JSON.stringify({
+      channel: channel ?? 'WHATSAPP', provider: 'openai', model: selectedModel,
+      reason: routedRoutine ? 'read_only_service_enquiry' : 'existing_conversation_route',
+    }))
     const client = new OpenAI({ apiKey, maxRetries: 0, timeout: 20_000 })
     const shownSlots: AvailableSlot[] = []
     const allToolRecords: ToolRecord[] = []
@@ -2983,18 +2997,19 @@ export async function getAgentReplyV2OpenAI(
     // explicitly configured. Keep the existing eight-round booking behavior by default.
     // A conservative minimum of two preserves an opportunity to answer after a tool call.
     const configuredRounds = Number(process.env.SARAH_OPENAI_MAX_TOOL_ROUNDS)
-    const maxToolRounds = Number.isInteger(configuredRounds) && configuredRounds >= 2 && configuredRounds <= 8
+    const maxToolRounds = routedRoutine ? 3 : Number.isInteger(configuredRounds) && configuredRounds >= 2 && configuredRounds <= 8
       ? configuredRounds
       : 8
+    const toolOutputs = new Map<string, string>()
     let turnInputTokens = 0
     let turnOutputTokens = 0
     for (let iter = 0; iter < maxToolRounds; iter++) {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       const response: any = await executeAgentOpenAiResponse(client, {
-        model:             OPENAI_WEBSITE_MODEL,
+        model:             selectedModel,
         input,
-        tools:             OPENAI_V2_TOOLS,
-        max_output_tokens: 1024,
+        tools:             permittedTools,
+        max_output_tokens: routedRoutine ? 512 : 1024,
       })
 
       const usage = response.usage
@@ -3009,7 +3024,7 @@ export async function getAgentReplyV2OpenAI(
       logAiUsage({
         conversationId: conversationId,
         channel:        channel ?? 'WHATSAPP',
-        model:          OPENAI_WEBSITE_MODEL,
+        model:          selectedModel,
         usage,
         toolCallCount:  toolCalls.length,
       })
@@ -3104,7 +3119,16 @@ export async function getAgentReplyV2OpenAI(
         console.log(`[AgentV2-OpenAI] Tool: ${call.name}`)
         let args: Record<string, unknown> = {}
         try { args = JSON.parse(call.arguments || '{}') } catch { /* leave empty on parse failure */ }
-        const result = await executeV2Tool(call.name, args, from, conversationId, shownSlots, channel)
+        if (routedRoutine && call.name !== 'search_services') throw new Error('Routine tool outside permitted scope')
+        const deduplicateIntent = routedRoutine || ['book_appointment', 'cancel_appointment', 'reschedule_appointment', 'flag_clinical_concern'].includes(call.name)
+        const toolKey = deduplicateIntent
+          ? `${call.name}:${JSON.stringify(Object.entries(args).sort(([a], [b]) => a.localeCompare(b)))}`
+          : call.call_id
+        let result = toolKey ? toolOutputs.get(toolKey) : undefined
+        if (result === undefined) {
+          result = await executeV2Tool(call.name, args, from, conversationId, shownSlots, channel)
+          if (toolKey) toolOutputs.set(toolKey, result)
+        }
 
         if (call.name === 'book_appointment') {
           try {
@@ -3120,18 +3144,19 @@ export async function getAgentReplyV2OpenAI(
       }
     }
 
+    if (routedRoutine) throw new Error('Routine tool round limit reached')
     return `I ran into a small issue — please try again in a moment and I'll get that sorted for you 😊`
   } catch (err: any) {
     console.error('[AgentV2-OpenAI] Error:', err?.message)
     logAiUsage({
       conversationId,
       channel: channel ?? 'WHATSAPP',
-      model: OPENAI_WEBSITE_MODEL,
+      model: selectedModel,
       succeeded: false,
       errorMessage: (err?.message ?? 'unknown error').slice(0, 500),
     })
     // Leave failed private conversations visible to staff and stop AI replies.
-    if (!channel || channel === 'WHATSAPP') {
+    if (routedRoutine || !channel || channel === 'WHATSAPP') {
       try {
         const paused = await prisma.aiConversation.updateMany({
           where: { id: conversationId, agentEnabled: true },
@@ -3148,12 +3173,21 @@ export async function getAgentReplyV2OpenAI(
             metadata: JSON.stringify({ reason: 'AI_PROVIDER_FAILURE', at: new Date().toISOString() }),
           },
         })
-        await alertStaffOfConcern({
-          conversationId,
-          patientPhone: from,
-          message: 'Sarah could not complete an AI response. Reception must review the latest patient message and reply manually.',
-          channel,
-        })
+        if (routedRoutine && channel && channel !== 'WHATSAPP') {
+          await notifyStaffInApp({
+            title: 'Sarah needs assistance',
+            body: 'Review the conversation and reply manually.',
+            pushBody: 'A conversation needs staff assistance.',
+            href: role => `${role === 'RECEPTIONIST' ? '/receptionist' : ''}/ai-suite/inbox?conv=${encodeURIComponent(conversationId)}`,
+          })
+        } else {
+          await alertStaffOfConcern({
+            conversationId,
+            patientPhone: from,
+            message: 'Sarah could not complete an AI response. Reception must review the latest patient message and reply manually.',
+            channel,
+          })
+        }
       } catch (handoffError: any) {
         console.error('[AgentV2-OpenAI] Provider-failure human handoff failed:', handoffError?.message)
       }
