@@ -1,4 +1,4 @@
-import { isRoutineServiceQuestion, readSarahRouting } from './live-provider-routing'
+import { isRoutineServiceQuestion, matchLocalCourtesyReply, readSarahRouting } from './live-provider-routing'
 import { notifyStaffInApp } from '../../services/agent/guards/escalation'
 import { matchPublicRoutineFaq } from './safe-routing'
 import OpenAI from 'openai'
@@ -2828,10 +2828,15 @@ export async function getAgentReplyV2OpenAI(
     // made for this reply, so a wrong patient here can't cross-contaminate.
     // Staff handback notes belong to the conversation, even when a website or
     // social visitor has not yet been matched to a patient record.
-    const [guardianContext, patientContextSummary, handoffNote] = await Promise.all([
+    const handoffNote = await getPendingHandoffNote(conversationId, patient?.id)
+    if (supportsPublicFaq && !handoffNote && getBookingState(from).state === 'IDLE') {
+      const courtesyReply = matchLocalCourtesyReply(latestMessage, Boolean(lastAgentMsg))
+      if (courtesyReply) return courtesyReply
+    }
+
+    const [guardianContext, patientContextSummary] = await Promise.all([
       patient ? getGuardianDependentsContext(patient.id) : Promise.resolve(''),
       patient ? buildPatientContextSummary(patient.id) : Promise.resolve(''),
-      getPendingHandoffNote(conversationId, patient?.id),
     ])
 
     const patientIsMinor = !isPlaceholderName && patient?.dob ? isMinor(patient.dob) : false

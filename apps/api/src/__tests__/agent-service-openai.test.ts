@@ -61,6 +61,8 @@ afterEach(() => { vi.unstubAllEnvs() })
 describe('getAgentReplyV2OpenAI — shared runtime used by every patient channel', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    responsesCreate.mockReset()
+    chatCreate.mockReset()
     process.env.OPENAI_API_KEY = 'test-key-not-real'
     prismaMock.aiMessage.findFirst.mockResolvedValue(null)
     prismaMock.aiMessage.findMany.mockResolvedValue([])
@@ -161,7 +163,17 @@ describe('getAgentReplyV2OpenAI — shared runtime used by every patient channel
     // need to resolve that package — it's been removed from package.json/
     // node_modules by this same change, so any lingering import would throw
     // a module-resolution error here, not a normal mocked response.
-    await expect(getAgentReplyV2OpenAI('conv-2', '+256700000002', 'Hello', 'WHATSAPP')).resolves.toBe('Hello! 😊')
+    await expect(getAgentReplyV2OpenAI('conv-2', '+256700000002', 'Please tell me about clinic parking', 'WHATSAPP')).resolves.toBe('Hello! 😊')
+  })
+
+  it('answers an initial greeting and a standalone thank-you locally', async () => {
+    const { getAgentReplyV2OpenAI } = await import('../ai-suite/agent/agent.service')
+    await expect(getAgentReplyV2OpenAI('greeting', 'synthetic-sender', 'Hello!', 'FACEBOOK'))
+      .resolves.toContain('Sarah from Code Clinic')
+    prismaMock.aiMessage.findFirst.mockResolvedValueOnce({ content: 'Here are the opening hours.' })
+    await expect(getAgentReplyV2OpenAI('acknowledgement', 'synthetic-sender', 'Thank you!', 'INSTAGRAM'))
+      .resolves.toBe('You’re welcome! 😊')
+    expect(responsesCreate).not.toHaveBeenCalled()
   })
 
   it.each(['WHATSAPP', 'WEBSITE', 'FACEBOOK', 'INSTAGRAM'])(
@@ -169,7 +181,7 @@ describe('getAgentReplyV2OpenAI — shared runtime used by every patient channel
     async channel => {
       responsesCreate.mockResolvedValueOnce({ output: [], output_text: '<reply>We can help with dental cleaning. 😊</reply>' })
       const { getAgentReplyV2OpenAI } = await import('../ai-suite/agent/agent.service')
-      await getAgentReplyV2OpenAI('synthetic-service', 'synthetic-sender', 'Do you offer dental cleaning?', channel)
+      await getAgentReplyV2OpenAI('synthetic-service', 'synthetic-sender', 'How much does dental cleaning cost?', channel)
       expect(responsesCreate).toHaveBeenCalledWith(expect.objectContaining({
         model: 'gpt-5.6-luna', max_output_tokens: 512,
         tools: [expect.objectContaining({ name: 'search_services' })],
