@@ -189,6 +189,22 @@ describe('getAgentReplyV2OpenAI — shared runtime used by every patient channel
     },
   )
 
+  it('rejects a booking tool call during a routine availability enquiry', async () => {
+    responsesCreate.mockResolvedValueOnce({
+      output: [{ type: 'function_call', name: 'book_appointment', call_id: 'synthetic', arguments: '{}' }],
+    })
+    const { getAgentReplyV2OpenAI } = await import('../ai-suite/agent/agent.service')
+    await getAgentReplyV2OpenAI('synthetic-availability', 'synthetic-sender',
+      'Do you have availability for dental cleaning?', 'INSTAGRAM')
+    expect(responsesCreate).toHaveBeenCalledTimes(1)
+    expect(responsesCreate.mock.calls[0][0].model).toBe('gpt-5.6-luna')
+    expect(responsesCreate.mock.calls[0][0].tools.map((tool: { name: string }) => tool.name))
+      .toEqual(['search_services', 'check_availability'])
+    expect(prismaMock.aiConversation.updateMany).toHaveBeenCalledWith(expect.objectContaining({
+      data: { agentEnabled: false, status: 'HUMAN_TAKEOVER' },
+    }))
+  })
+
   it('honors an administrator disabling the routine model without a process restart', async () => {
     prismaMock.appSetting.findUnique.mockResolvedValueOnce({ value: '{"routineLuna":false,"publicDeepSeek":false}' })
     responsesCreate.mockResolvedValueOnce({ output: [], output_text: '<reply>Hello!</reply>' })

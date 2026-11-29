@@ -56,3 +56,16 @@ export function isRoutineServiceQuestion(text: string, bookingState: string): bo
   if (bookingState !== 'IDLE') return false
   return routineQuestions.has(normalizeStandaloneMessage(text))
 }
+
+const availabilityQuestions = new Set([
+  'what appointments are available for dental cleaning',
+  'are there any appointments available for dental cleaning',
+  'do you have availability for dental cleaning',
+  'what appointments are available for teeth whitening',
+  'are there any appointments available for teeth whitening',
+  'do you have availability for teeth whitening',
+])
+
+export function isRoutineAvailabilityQuestion(text: string, bookingState: string): boolean {
+  return bookingState === 'IDLE' && availabilityQuestions.has(normalizeStandaloneMessage(text))
+}
