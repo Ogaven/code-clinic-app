@@ -1,3 +1,4 @@
+import { hasOpenWhatsAppWindow, WhatsAppWindowClosedError } from '../whatsapp/customer-service-window'
 import { Router } from 'express'
 import { takeoverConversation, handbackConversation } from './takeover.service'
 import { prisma } from '../../lib/prisma'
@@ -693,6 +694,13 @@ router.post('/conversations/:conversationId/send', adminAndReceptionist, async (
       return res.status(422).json({ error: 'This conversation channel does not support staff replies' })
     }
 
+    if (conversation.channel === 'WHATSAPP' && !await hasOpenWhatsAppWindow(conversation.phoneNumber)) {
+      return res.status(422).json({
+        code: 'WHATSAPP_TEMPLATE_REQUIRED',
+        error: 'The WhatsApp window has closed. Use an approved template or wait for a new patient reply.',
+      })
+    }
+
     const msgRecord = await prisma.aiMessage.create({
       data: {
         conversationId: req.params.conversationId,
@@ -761,7 +769,7 @@ router.post('/conversations/:conversationId/send', adminAndReceptionist, async (
       }
       console.error('[Takeover] Provider delivery error:', deliveryError)
       const deliveryDetail = deliveryError instanceof Error ? deliveryError.message : ''
-      const whatsappWindowExpired = conversation.channel === 'WHATSAPP' && /(?:#|code\s*[:=]?\s*)131047\b/i.test(deliveryDetail)
+      const whatsappWindowExpired = conversation.channel === 'WHATSAPP' && (deliveryError instanceof WhatsAppWindowClosedError || /(?:#|code\s*[:=]?\s*)131047\b/i.test(deliveryDetail))
       return res.status(502).json({ error: providerAccepted
         ? 'Provider accepted the message, but recording its status failed. Check the conversation; do not resend.'
         : whatsappWindowExpired

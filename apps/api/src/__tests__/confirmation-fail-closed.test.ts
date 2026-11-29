@@ -66,7 +66,7 @@ vi.mock('../lib/prisma', () => ({
       findFirst: vi.fn(async ({ where }: any) => {
         // Only call site in the send path is the lastInbound (role: USER) lookup by phone.
         const phone = where.conversation?.phoneNumber
-        const last = store.lastInboundByPhone.get(phone)
+        const last = phone?.in?.map((value: string) => store.lastInboundByPhone.get(value)).find(Boolean)
         return last ? { createdAt: last } : null
       }),
       create: vi.fn(async () => ({})),
