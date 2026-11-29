@@ -74,7 +74,7 @@ describe('safe failure behavior — no silent repeat-fallback loop', () => {
     responsesCreate.mockRejectedValueOnce(new Error('500 Internal Server Error'))
 
     const { getAgentReplyV2OpenAI } = await import('../ai-suite/agent/agent.service')
-    const reply = await getAgentReplyV2OpenAI('conv-solo-fail', '+256700000010', 'Hi', 'WHATSAPP')
+    const reply = await getAgentReplyV2OpenAI('conv-solo-fail', '+256700000010', 'Could you explain your parking arrangements?', 'WHATSAPP')
 
     expect(reply).toBe(FALLBACK_TEXT)
     expect(sendWhatsAppMessage).not.toHaveBeenCalled()
@@ -90,7 +90,7 @@ describe('safe failure behavior — no silent repeat-fallback loop', () => {
     responsesCreate.mockRejectedValueOnce(new Error('500 Internal Server Error'))
 
     const { getAgentReplyV2OpenAI } = await import('../ai-suite/agent/agent.service')
-    const reply = await getAgentReplyV2OpenAI('conv-repeat-fail', '+256700000011', 'Hi', 'WHATSAPP')
+    const reply = await getAgentReplyV2OpenAI('conv-repeat-fail', '+256700000011', 'Could you explain your parking arrangements?', 'WHATSAPP')
 
     // Patient still gets the same, unchanged fallback text — this is a background-only alert.
     expect(reply).toBe(FALLBACK_TEXT)
