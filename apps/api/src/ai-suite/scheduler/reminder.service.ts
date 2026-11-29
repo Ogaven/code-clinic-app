@@ -1,3 +1,4 @@
+import { DuplicateWhatsAppSendError } from '../whatsapp/outbound-claim'
 import { acceptedWhatsAppMessage } from '../whatsapp/delivery-status'
 import { sendWhatsAppMessage, sendWhatsAppTemplate } from '../whatsapp/whatsapp.service'
 import { prisma } from '../../lib/prisma'
@@ -111,7 +112,8 @@ export async function checkAndSendReminders(): Promise<void> {
             appt.service.name,
             doctor,
           ], false)
-        } catch {
+        } catch (error) {
+          if (error instanceof DuplicateWhatsAppSendError) continue
           wamid = await sendWhatsAppMessage(recipientPhone, message, undefined, routing.recipient.isGuardian)
         }
       } else {

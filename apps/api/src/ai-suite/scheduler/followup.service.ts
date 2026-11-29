@@ -1,3 +1,4 @@
+import { DuplicateWhatsAppSendError } from '../whatsapp/outbound-claim'
 import { hasOpenWhatsAppWindow } from '../whatsapp/customer-service-window'
 import { acceptedWhatsAppMessage } from '../whatsapp/delivery-status'
 import OpenAI from 'openai'
@@ -226,7 +227,7 @@ export async function checkAndSendFollowups(): Promise<void> {
     if (await shouldPauseAutomatedFollowup(recipientPhone)) continue
     let wamid: string
     try {
-      wamid = await sendWhatsAppMessage(recipientPhone, message, undefined, routing.recipient.isGuardian)
+      wamid = await sendWhatsAppMessage(recipientPhone, message, undefined, routing.recipient.isGuardian, `post-visit:${appt.id}`)
     } catch (err: any) {
       console.error(`[Followup] Send failed for ${recipientPhone}:`, err.message ?? err)
       continue
@@ -522,7 +523,7 @@ export async function checkAndSendPostAppointmentFollowups(forceRun = false): Pr
     if (await shouldPauseAutomatedFollowup(recipientPhone)) { counts.skipped++; continue }
     const stage1SentAt = new Date()
     try {
-      const wamid = await sendWhatsAppMessage(recipientPhone, stage1, undefined, stage1Routing.recipient.isGuardian)
+      const wamid = await sendWhatsAppMessage(recipientPhone, stage1, undefined, stage1Routing.recipient.isGuardian, `post-visit:${appt.id}`)
       await prisma.aiMessage.create({ data: { conversationId: convId, role: 'AGENT', ...acceptedWhatsAppMessage(wamid), content: stage1 } })
       await prisma.appointment.update({ where: { id: appt.id }, data: { followUpSent: true } })
       await prisma.aiScheduledMessage.create({
@@ -531,6 +532,7 @@ export async function checkAndSendPostAppointmentFollowups(forceRun = false): Pr
       counts.sent++
       console.log(`[PostApptFollowup] Stage 1 sent to ${patient.firstName} ${patient.lastName}`)
     } catch (err: any) {
+      if (err instanceof DuplicateWhatsAppSendError) continue
       console.error(`[PostApptFollowup] Stage 1 failed for ${recipientPhone}:`, err.message)
       await notifyReceptionistUnreachable(`${patient.firstName} ${patient.lastName}`, patient.phone)
       continue
@@ -557,10 +559,11 @@ export async function checkAndSendPostAppointmentFollowups(forceRun = false): Pr
         if (hasReplied) { console.log(`[PostApptFollowup] Stage 2 skipped, patient replied`); return }
         if (await shouldPauseAutomatedFollowup(patientPhone, stage1SentAt)) return
         const c = await prisma.aiConversation.findFirst({ where: { phoneNumber: patientPhone, channel: 'WHATSAPP', status: 'ACTIVE' }, orderBy: { createdAt: 'desc' } })
-        const wamid = await sendWhatsAppMessage(patientPhone, stage2, undefined, !c)
+        const wamid = await sendWhatsAppMessage(patientPhone, stage2, undefined, !c, `post-visit:${appt.id}:stage2`)
         if (c) await prisma.aiMessage.create({ data: { conversationId: c.id, role: 'AGENT', ...acceptedWhatsAppMessage(wamid), content: stage2, metadata: JSON.stringify({ type: 'followup', serviceName: naturalServiceName(appt.service?.name), doctorName: doctorFirst }) } })
         console.log(`[PostApptFollowup] Stage 2 sent to ${patientPhone}`)
       } catch (err: any) {
+        if (err instanceof DuplicateWhatsAppSendError) return
         console.error(`[PostApptFollowup] Stage 2 failed for ${patientPhone}:`, err.message)
         await notifyReceptionistUnreachable(patientFullName, patientPhone).catch(() => {})
       }
@@ -573,10 +576,11 @@ export async function checkAndSendPostAppointmentFollowups(forceRun = false): Pr
         if (hasReplied) { console.log(`[PostApptFollowup] Stage 3 skipped, patient replied`); return }
         if (await shouldPauseAutomatedFollowup(patientPhone, stage1SentAt)) return
         const c = await prisma.aiConversation.findFirst({ where: { phoneNumber: patientPhone, channel: 'WHATSAPP', status: 'ACTIVE' }, orderBy: { createdAt: 'desc' } })
-        const wamid = await sendWhatsAppMessage(patientPhone, stage3, undefined, !c)
+        const wamid = await sendWhatsAppMessage(patientPhone, stage3, undefined, !c, `post-visit:${appt.id}:stage3`)
         if (c) await prisma.aiMessage.create({ data: { conversationId: c.id, role: 'AGENT', ...acceptedWhatsAppMessage(wamid), content: stage3, metadata: JSON.stringify({ type: 'followup', serviceName: naturalServiceName(appt.service?.name), doctorName: doctorFirst }) } })
         console.log(`[PostApptFollowup] Stage 3 sent to ${patientPhone}`)
       } catch (err: any) {
+        if (err instanceof DuplicateWhatsAppSendError) return
         console.error(`[PostApptFollowup] Stage 3 failed for ${patientPhone}:`, err.message)
         await notifyReceptionistUnreachable(patientFullName, patientPhone).catch(() => {})
       }

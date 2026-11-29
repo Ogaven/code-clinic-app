@@ -128,6 +128,11 @@ jobs:
         run: |
           ssh "$DEPLOY_USER@$DEPLOY_HOST" "cd /var/www/codeclinic && git fetch origin --quiet && git show $TARGET_SHA:scripts/deploy/remote-release-api.sh | bash -s -- $TARGET_SHA $RELEASE_NAME"
 
+      - name: Inspect approved WhatsApp templates and aggregate duplicate evidence
+        continue-on-error: true
+        run: |
+          ssh "$DEPLOY_USER@$DEPLOY_HOST" "cd /var/www/codeclinic && node -" < scripts/deploy/whatsapp-template-inventory.cjs
+
   deploy-web:
     needs: [classify, migrate-database]
     if: needs.migrate-database.result == 'success' && needs.classify.outputs.web_changed == 'true'
