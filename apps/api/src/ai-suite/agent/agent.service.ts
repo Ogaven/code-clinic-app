@@ -2968,7 +2968,7 @@ export async function getAgentReplyV2OpenAI(
       }).catch((e: any) => console.error('[V2-OpenAI] Human escalation alert failed:', e?.message))
     }
 
-    const client = new OpenAI({ apiKey })
+    const client = new OpenAI({ apiKey, maxRetries: 0, timeout: 20_000 })
     const shownSlots: AvailableSlot[] = []
     const allToolRecords: ToolRecord[] = []
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -3101,11 +3101,10 @@ export async function getAgentReplyV2OpenAI(
       input = [...input, ...response.output]
 
       for (const call of toolCalls) {
-        console.log(`[AgentV2-OpenAI] Tool: ${call.name}(${(call.arguments ?? '').slice(0, 100)})`)
+        console.log(`[AgentV2-OpenAI] Tool: ${call.name}`)
         let args: Record<string, unknown> = {}
         try { args = JSON.parse(call.arguments || '{}') } catch { /* leave empty on parse failure */ }
         const result = await executeV2Tool(call.name, args, from, conversationId, shownSlots, channel)
-        console.log(`[AgentV2-OpenAI] Result: ${result.slice(0, 150)}`)
 
         if (call.name === 'book_appointment') {
           try {

@@ -4,7 +4,7 @@ vi.setConfig({ testTimeout: 20000 })
 
 const { prismaMock, sendWhatsAppMessage, sendWhatsAppTemplate, getChannelConsentStatus, hasExplicitOptIn } = vi.hoisted(() => ({
   prismaMock: {
-    scheduledTouch: { findMany: vi.fn(), update: vi.fn(), count: vi.fn().mockResolvedValue(0) },
+    scheduledTouch: { findMany: vi.fn(), update: vi.fn(), updateMany: vi.fn().mockResolvedValue({ count: 1 }), count: vi.fn().mockResolvedValue(0) },
     sequenceEnrollment: { update: vi.fn() },
     lead: { findUnique: vi.fn() },
     nurtureLog: { create: vi.fn() },

@@ -1,3 +1,5 @@
+import { appointmentTemplateParams, sameDayTemplateParams } from '../whatsapp/verified-templates'
+import { acceptedWhatsAppMessage } from '../whatsapp/delivery-status'
 import { sendWhatsAppMessage, sendWhatsAppTemplate } from '../whatsapp/whatsapp.service'
 import { prisma } from '../../lib/prisma'
 import { getGreetingName, guardianTitle, normalizeRelation } from '../../utils/nameHelper'
@@ -97,23 +99,18 @@ export async function checkAndSendReminders(): Promise<void> {
         `Reply YES to confirm or NO if you'd like to reschedule.`
     }
 
+    let wamid: string
+    let sentContent = message
     // ── Send ──────────────────────────────────────────────────────────────────
     try {
       const templateName = process.env.WA_TEMPLATE_REMINDER_NAME
-      if (templateName) {
-        try {
-          await sendWhatsAppTemplate(recipientPhone, templateName, [
-            templateAddr,
-            dayDate,
-            time,
-            appt.service.name,
-            doctor,
-          ], false)
-        } catch {
-          await sendWhatsAppMessage(recipientPhone, message)
-        }
+      if (templateName === 'cc_appointment_reminder' && !routing.recipient.isGuardian) {
+        wamid = await sendWhatsAppTemplate(recipientPhone, templateName,
+          appointmentTemplateParams({ recipient: templateAddr, date: dayDate, time, doctor }), false,
+          undefined, `tomorrow-reminder:${appt.id}`)
+        sentContent = `WhatsApp appointment reminder sent for ${dayDate} at ${time}.`
       } else {
-        await sendWhatsAppMessage(recipientPhone, message)
+        wamid = await sendWhatsAppMessage(recipientPhone, message, undefined, routing.recipient.isGuardian, `tomorrow-reminder:${appt.id}`)
       }
     } catch (err: any) {
       console.error(`[Reminder] Send failed for ${recipientPhone}:`, err.message ?? err)
@@ -128,7 +125,7 @@ export async function checkAndSendReminders(): Promise<void> {
         templateType: 'REMINDER',
         scheduledFor: appt.startAt,
         sent:         true,
-        content:      message,
+        content:      sentContent,
       },
     })
 
@@ -151,8 +148,9 @@ export async function checkAndSendReminders(): Promise<void> {
     await prisma.aiMessage.create({
       data: {
         conversationId: conv.id,
+        ...acceptedWhatsAppMessage(wamid),
         role:           'AGENT',
-        content:        message,
+        content:        sentContent,
       },
     })
 
@@ -210,8 +208,9 @@ export async function checkAndSendReminders(): Promise<void> {
     const msg1h    = isGuardian1h
       ? `Hi ${title1h}! Just a friendly reminder that ${name1h}'s appointment with ${doc1h} is in 1 hour 😊 See you soon!`
       : `Hi ${name1h}! Just a friendly reminder that your appointment with ${doc1h} is in 1 hour 😊 See you soon!`
+    let wamid: string
     try {
-      await sendWhatsAppMessage(recipientPhone1h, msg1h)
+      wamid = await sendWhatsAppMessage(recipientPhone1h, msg1h, undefined, isGuardian1h)
     } catch (err: any) {
       console.error(`[Reminder 1h] Send failed for ${recipientPhone1h}:`, err.message ?? err)
       continue
@@ -238,7 +237,7 @@ export async function checkAndSendReminders(): Promise<void> {
       })
     }
     await prisma.aiMessage.create({
-      data: { conversationId: conv1h.id, role: 'AGENT', content: msg1h },
+      data: { conversationId: conv1h.id, role: 'AGENT', content: msg1h, ...acceptedWhatsAppMessage(wamid) },
     })
 
     console.log(`[Reminder 1h] Sent to ${pat1h.firstName} ${pat1h.lastName} (${pat1h.phone})`)
@@ -478,7 +477,8 @@ export async function checkAndSendSameDayReminders(): Promise<void> {
     // a structurally different sentence, not just a swapped name), so there
     // is no fallback between them, and neither ever falls back to freeform.
     const activeTemplateName = isGuardian ? guardianTemplateName : patientTemplateName
-    if (!activeTemplateName) {
+    const expectedTemplate = isGuardian ? 'cc_same_day_reminder_guardian' : 'cc_same_day_reminder'
+    if (activeTemplateName !== expectedTemplate) {
       console.log(`[SameDayReminder] Skipping ${patient.firstName} — ${isGuardian ? 'guardian' : 'patient'} template not configured`)
       continue
     }
@@ -496,10 +496,10 @@ export async function checkAndSendSameDayReminders(): Promise<void> {
     if (isGuardian) {
       const title = guardianTitle(routing.recipient.relation, recipientName)
       message        = `Good morning ${title} 😊 This is Sarah from Code Clinic. Just a kind reminder that ${greetName} has an appointment with ${doctor} today at ${time}. We look forward to seeing you.`
-      templateParams = [title, greetName, doctor, time]
+      templateParams = sameDayTemplateParams({ recipient: title, patient: greetName, doctor, time })
     } else {
       message        = `Good morning ${greetName} 😊 This is Sarah from Code Clinic. Just a kind reminder that you have an appointment with ${doctor} today at ${time}. We look forward to seeing you.`
-      templateParams = [greetName, doctor, time]
+      templateParams = sameDayTemplateParams({ recipient: greetName, doctor, time })
     }
 
     // ── PRE-SEND MARKER ──────────────────────────────────────────────────
@@ -527,6 +527,7 @@ export async function checkAndSendSameDayReminders(): Promise<void> {
       },
     })
 
+    let wamid: string
     try {
       // Template-only — no freeform fallback. A proactive 7 AM reminder must
       // never rely on the WhatsApp 24h customer-service window, which
@@ -535,7 +536,7 @@ export async function checkAndSendSameDayReminders(): Promise<void> {
       // design — see its own comment in whatsapp.service.ts); this call
       // simply does not catch-and-degrade to freeform the way the 24h/1h
       // reminders and notification.service.ts do for other message types.
-      await sendWhatsAppTemplate(recipientPhone, activeTemplateName, templateParams, false)
+      wamid = await sendWhatsAppTemplate(recipientPhone, activeTemplateName, templateParams, false, undefined, `same-day-reminder:${appt.id}`)
     } catch (err: any) {
       console.error(`[SameDayReminder] Template send failed for ${recipientPhone}:`, err.message ?? err)
       continue // leave sent:false — dedup check above prevents a same-day retry

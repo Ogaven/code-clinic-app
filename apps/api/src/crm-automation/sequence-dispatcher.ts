@@ -1,3 +1,4 @@
+import { hasOpenWhatsAppWindow } from '../ai-suite/whatsapp/customer-service-window'
 // ─────────────────────────────────────────────────────────────────────────
 // CRM Automation — scheduled touch dispatcher (Part C execution).
 //
@@ -42,14 +43,6 @@ async function sendViaChannel(channel: string, to: string, body: string): Promis
 // (i.e. the patient messaged us in the last 24h). Outside it, Meta requires
 // an APPROVED template — mirrors the exact fail-closed pattern already used
 // by ai-suite/scheduler/followup.service.ts's appointment-confirmation send.
-async function isWithinWhatsAppSessionWindow(phone: string): Promise<boolean> {
-  const lastInbound = await prisma.aiMessage.findFirst({
-    where: { conversation: { phoneNumber: phone }, role: 'USER' },
-    orderBy: { createdAt: 'desc' },
-  })
-  return !!lastInbound && (Date.now() - lastInbound.createdAt.getTime()) < 24 * 60 * 60 * 1000
-}
-
 async function resolveRecipient(touch: DueTouch): Promise<{ to: string; firstName: string; lastName: string } | null> {
   if (touch.patient) {
     return { to: touch.patient.phone, firstName: touch.patient.firstName, lastName: touch.patient.lastName }
@@ -189,7 +182,7 @@ export async function processDueScheduledTouches(limit = 200): Promise<{ process
     if (channel === 'WHATSAPP' && touch.patientId) {
       const metaSlot = resolveMetaTemplateSlot(touch.touchTemplate.sequence.key, touch.touchTemplate.order)
       if (metaSlot) {
-        const withinWindow = await isWithinWhatsAppSessionWindow(recipient.to)
+        const withinWindow = await hasOpenWhatsAppWindow(recipient.to)
         if (!withinWindow) {
           const templateName = process.env[metaSlot.envVar]
           if (!templateName) {
@@ -206,6 +199,15 @@ export async function processDueScheduledTouches(limit = 200): Promise<{ process
           realSend = () => sendWhatsAppTemplate(recipient.to, templateName, [recipient.firstName], false)
         }
       }
+    }
+
+    if (channel === 'WHATSAPP') {
+      const claimed = await prisma.scheduledTouch.updateMany({
+        where: { id: touch.id, status: 'PENDING' },
+        data: { status: 'PROCESSING', resultDetail: 'whatsapp_attempt_claimed' },
+      })
+      // Never automatically retry a claimed touch after an ambiguous crash.
+      if (!claimed.count) continue
     }
 
     let result
@@ -245,7 +247,7 @@ export async function processDueScheduledTouches(limit = 200): Promise<{ process
     }
 
     const remaining = await prisma.scheduledTouch.count({
-      where: { enrollmentId: touch.enrollmentId, status: 'PENDING' },
+      where: { enrollmentId: touch.enrollmentId, status: { in: ['PENDING', 'PROCESSING'] } },
     })
     if (remaining === 0) {
       await prisma.sequenceEnrollment.update({

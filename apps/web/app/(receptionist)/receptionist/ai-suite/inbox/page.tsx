@@ -1,12 +1,13 @@
 'use client'
 
+import { sameInboxMessages, type InboxMessage as Message } from '@/lib/inbox-messages'
 import { useEffect, useRef, useState, useCallback, Suspense } from 'react'
 import { useSearchParams, useRouter, usePathname } from 'next/navigation'
 import NextImage from 'next/image'
 import {
   Search, Send, Paperclip, Smile, X, Loader2,
   MessageSquare, Instagram, Facebook, Globe, Bot, UserCheck,
-  Image as ImageIcon, FileText, Music, Video as VideoIcon, Check, CheckCheck, Clock3,
+  Image as ImageIcon, FileText, Music, Video as VideoIcon, Check, CheckCheck,
   ChevronLeft, ChevronRight, Plus, Archive, ArchiveRestore, Trash2, MoreVertical,
 } from 'lucide-react'
 import { cn } from '@/lib/utils'
@@ -31,7 +32,7 @@ type Conversation = {
   lastMessage: { id: string; role: string; content: string; createdAt: string; metadata?: string | null; deliveryErrorCode?: number | null } | null
   createdAt: string; updatedAt: string
 }
-type Message = { id: string; role: 'USER' | 'AGENT'; content: string; createdAt: string; status?: string | null; wamid?: string | null; metadata?: string | null; deliveryErrorCode?: number | null }
+
 
 // ── Channel config ─────────────────────────────────────────────────────────────
 type ChannelKey = 'WHATSAPP' | 'INSTAGRAM' | 'FACEBOOK' | 'WEBSITE' | 'FB_COMMENTS' | 'IG_COMMENTS'
@@ -174,8 +175,6 @@ function convLabel(conv: Conversation, channel: ChannelKey): string {
   if (channel === 'INSTAGRAM' || channel === 'FACEBOOK') return 'Unidentified contact'
   const id = conv.phoneNumber || ''
   if (channel === 'WHATSAPP') return formatPhoneDisplay(id)
-  if (channel === 'INSTAGRAM') return `@${id.slice(0, 10)}`
-  if (channel === 'FACEBOOK')  return `FB User ${id.slice(0, 8)}`
   if (channel === 'WEBSITE')   return `Visitor ${id.slice(0, 8)}`
   return id || 'Unknown'
 }
@@ -392,11 +391,17 @@ function DeliveryFailureDetails({ errorCode }: { errorCode?: number | null }) {
 function MsgStatus({ status, errorCode }: { status?: string | null; errorCode?: number | null }) {
   const normalized = status?.toLowerCase()
   if (normalized === 'read') return <span title="Read" aria-label="Read"><CheckCheck size={12} className="text-[#53bdeb]" /></span>
-  if (normalized === 'delivered') return <span title="Delivered" aria-label="Delivered"><CheckCheck size={12} className="text-gray-400" /></span>
-  if (normalized === 'failed') return <span title={deliveryFailureExplanation(errorCode)} aria-label={deliveryFailureExplanation(errorCode)}><X size={12} className="text-red-500" /></span>
-  if (normalized === 'sent') return <span title="Sent; delivery not yet confirmed" aria-label="Sent; delivery not yet confirmed"><Check size={12} className="text-gray-400" /></span>
-  // An absent or unfamiliar status is not evidence that Meta/WhatsApp accepted the message.
-  return <span title="Delivery unconfirmed — no verified WhatsApp status is available. Do not assume delivery or resend automatically." aria-label="Delivery unconfirmed" className="inline-flex items-center text-amber-700"><Clock3 size={12} aria-hidden="true" /></span>
+  if (normalized === 'failed') return (
+    <details className="relative">
+      <summary aria-label="Show delivery failure reason" title="Show delivery failure reason" className="cursor-pointer list-none rounded text-red-500 focus-visible:outline [&::-webkit-details-marker]:hidden">
+        <span aria-hidden="true" className="inline-flex h-3 w-3 items-center justify-center rounded-full bg-red-100 text-[9px] font-bold leading-none text-red-700">!</span>
+      </summary>
+      <div className="absolute right-0 z-10 mt-1 w-56 rounded-md border border-gray-200 bg-white p-2 text-left text-xs text-gray-800 shadow-md">
+        {deliveryFailureExplanation(errorCode)}
+      </div>
+    </details>
+  )
+  return <span title="Recorded in this conversation" aria-label="Recorded in this conversation"><Check size={12} className="text-[#53bdeb]" /></span>
 }
 
 // ── Emoji picker ───────────────────────────────────────────────────────────────
@@ -1213,18 +1218,13 @@ function InboxPage() {
     // Only show the loading state when switching threads, not on every poll.
     if (prevConvId.current !== id) setLoadingM(true)
     try {
-      const res = await fetch(`${API}/ai-suite/conversations/${id}/messages`, { headers: authH() })
+      const res = await fetch(`${API}/ai-suite/conversations/${id}/messages`, { headers: authH(), cache: 'no-store' })
       if (requestId !== lastMessageRequest.current) return
       if (!res.ok) throw new Error('Message history request failed')
       const incoming: Message[] = await res.json()
       if (requestId !== lastMessageRequest.current) return
       setMessagesError(false)
-      setMsgs(previous => {
-        if (previous.length === incoming.length && previous.every((m, i) =>
-          m.id === incoming[i].id && m.content === incoming[i].content && m.createdAt === incoming[i].createdAt && m.metadata === incoming[i].metadata
-        )) return previous
-        return incoming
-      })
+      setMsgs(previous => sameInboxMessages(previous, incoming) ? previous : incoming)
     } catch {
       if (requestId === lastMessageRequest.current) setMessagesError(true)
     } finally {
@@ -1601,11 +1601,9 @@ function InboxPage() {
                   ) : media === 'audio' && msg.metadata?.includes('voiceNoteAvailable') && sel?.channel === 'WHATSAPP' ? <VoiceNotePlayer conversationId={sel.id} messageId={msg.id} content={msg.content} /> : media ? <MediaBubble type={media} content={msg.content} /> : msg.content}
                   <div className={cn('flex items-center gap-1 mt-0.5', isAgent ? 'justify-end' : 'justify-start')}>
                     <span className="text-[10px] text-gray-400">{msgTimestamp(msg.createdAt)}</span>
-                    {isAgent && <MsgStatus status={msg.status} errorCode={msg.deliveryErrorCode} />}
+                    {isAgent && <MsgStatus status={deliveryStatus === 'FAILED' ? 'failed' : msg.status} errorCode={msg.deliveryErrorCode} />}
                   </div>
                 </div>
-                {deliveryStatus === 'FAILED' && <DeliveryFailureDetails errorCode={msg.deliveryErrorCode} />}
-                {deliveryStatus === 'SENDING' && <div role="status" className="mt-1 px-1 text-xs font-semibold text-amber-700">Delivery unconfirmed — check before retrying.</div>}
                 {showTime && <div />}
               </div>
             </div>

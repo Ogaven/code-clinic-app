@@ -37,12 +37,14 @@ async function run() {
     if (!Number.isSafeInteger(input) || input <= 0 || !Number.isSafeInteger(output) || output < 0) {
       throw new Error(`${stage}: valid token usage was missing`)
     }
-    return { choice: data.choices[0], model: data.model, input, output }
+    const hit = data.usage.prompt_cache_hit_tokens ?? data.usage.prompt_tokens_details?.cached_tokens
+    const cached = Number.isSafeInteger(hit) && hit >= 0 && hit <= input ? hit : 0
+    return { choice: data.choices[0], model: data.model, input, output, cached }
   }
 
   function report(stage, result) {
     const reportedModel = /^[a-zA-Z0-9._-]{1,80}$/.test(result.model) ? result.model : 'unrecognized'
-    console.log(`PASS ${stage} | model=${reportedModel} | input=${result.input} | output=${result.output}`)
+    console.log(`PASS ${stage} | model=${reportedModel} | input=${result.input} | output=${result.output} | cached=${result.cached}`)
   }
 
   const greeting = await complete('generation', { messages: [
@@ -90,7 +92,7 @@ async function run() {
     throw new Error('structured preview: output did not match the local preview schema')
   }
   report('structured preview', preview)
-  console.log(`PASS total | input=${greeting.input + tool.input + preview.input} | output=${greeting.output + tool.output + preview.output}`)
+  console.log(`PASS total | input=${greeting.input + tool.input + preview.input} | output=${greeting.output + tool.output + preview.output} | cached=${greeting.cached + tool.cached + preview.cached}`)
 }
 
 run().catch(error => {

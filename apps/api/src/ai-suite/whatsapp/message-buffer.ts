@@ -59,7 +59,10 @@ async function markWamidSeenDb(wamid: string): Promise<void> {
     // Periodic cleanup so the table stays tiny
     if (++_cleanupCounter % 50 === 0) {
       prisma.processedWamid
-        .deleteMany({ where: { processedAt: { lt: new Date(Date.now() - WAMID_TTL_MS) } } })
+        .deleteMany({ where: { OR: [
+          { wamid: { not: { startsWith: 'outbound:' } }, processedAt: { lt: new Date(Date.now() - WAMID_TTL_MS) } },
+          { wamid: { startsWith: 'outbound:' }, processedAt: { lt: new Date(Date.now() - 7 * 24 * 60 * 60 * 1000) } },
+        ] } })
         .catch(() => {})
     }
   } catch {
