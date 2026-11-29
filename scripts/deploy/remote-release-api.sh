@@ -33,12 +33,12 @@ git reset --hard "$TARGET_SHA" --quiet || die "could not check out $TARGET_SHA"
 ACTUAL_SHA=$(git rev-parse HEAD)
 [ "$ACTUAL_SHA" = "$TARGET_SHA" ] || die "checked-out SHA $ACTUAL_SHA does not match requested $TARGET_SHA"
 
-# Fail closed if a release requires a database migration that has not been
-# applied. The GitHub workflow deliberately does not run migrations itself.
-# Check BEFORE switching the live API symlink or restarting PM2.
-log "Checking database migration status before API cutover..."
-packages/database/node_modules/.bin/prisma migrate status --schema=packages/database/prisma/schema.prisma \
-  || die "database migrations are pending or migration status is unhealthy; apply and verify migrations before deploying API"
+# Recheck the exact ledger before cutover, allowing only the known historical baseline.
+log "Checking database migration ledger before API cutover..."
+umask 077
+verify_dir=$(mktemp -d /root/codeclinic-migration-verify.XXXXXX) || die "cannot create private verification directory"
+git archive "$TARGET_SHA" packages/database/prisma scripts/deploy/production-migrations.cjs | tar -x -C "$verify_dir" || die "cannot stage migration verification"
+node "$verify_dir/scripts/deploy/production-migrations.cjs" "$verify_dir" verify || die "database ledger verification failed; live API untouched"
 
 log "Regenerating Prisma client against current schema..."
 packages/database/node_modules/.bin/prisma generate --schema=packages/database/prisma/schema.prisma \
