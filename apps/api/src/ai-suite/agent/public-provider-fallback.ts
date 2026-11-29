@@ -2,6 +2,8 @@ import { selectSafeAiRoute, type PublicRoutineFaq } from './safe-routing'
 
 type Reply = { text: string; inputTokens: number; outputTokens: number }
 type Provider = 'deepseek' | 'openai'
+export class PublicProviderUnavailable extends Error {}
+
 type Complete = (approvedPrompt: string) => Promise<Reply>
 
 /** Public prompts only. No patient history, tools or arbitrary text.
@@ -23,8 +25,8 @@ export async function completePublicWithFallback(
   }
   try {
     return { provider: 'deepseek', reply: validate(await dependencies.deepseek(route.approvedPrompt)), fallback: false }
-  } catch {
-    if (!dependencies.allowFallback) throw new Error('Public primary provider unavailable')
+  } catch (error) {
+    if (!dependencies.allowFallback || !(error instanceof PublicProviderUnavailable)) throw error
   }
   return { provider: 'openai', reply: validate(await dependencies.openai(route.approvedPrompt)), fallback: true }
 }
