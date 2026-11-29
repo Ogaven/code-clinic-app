@@ -23,7 +23,7 @@ describe('post-visit template routing', () => {
     expect(sendWhatsAppTemplate).not.toHaveBeenCalled()
   })
   it('blocks out-of-window utility sends until separately authorized', async () => {
-    vi.stubEnv('WA_ENABLE_PAID_POST_VISIT_FALLBACK', undefined)
+    vi.stubEnv('WA_ENABLE_PAID_POST_VISIT_FALLBACK', 'false')
     hasOpenWhatsAppWindow.mockResolvedValue(false)
     await expect(sendPostVisitMessage(input)).rejects.toThrow()
     expect(sendWhatsAppTemplate).not.toHaveBeenCalled()
