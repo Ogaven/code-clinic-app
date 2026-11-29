@@ -469,7 +469,7 @@ export async function checkAndSendPostAppointmentFollowups(forceRun = false): Pr
       const recipientPhoneNudge = nudgeRouting.recipient.phone
       if (await shouldPauseAutomatedFollowup(recipientPhoneNudge)) { counts.skipped++; continue }
       try {
-        const c = await prisma.aiConversation.findFirst({ where: { phoneNumber: patient.phone, channel: 'WHATSAPP', status: 'ACTIVE' }, orderBy: { createdAt: 'desc' } })
+        const c = await prisma.aiConversation.findFirst({ where: { phoneNumber: recipientPhoneNudge, channel: 'WHATSAPP', status: 'ACTIVE' }, orderBy: { createdAt: 'desc' } })
         const wamid = await sendWhatsAppMessage(recipientPhoneNudge, nudge, undefined, !c, `post-visit:${appt.id}:nudge`)
         if (c) await prisma.aiMessage.create({ data: { conversationId: c.id, role: 'AGENT', ...acceptedWhatsAppMessage(wamid), content: nudge } })
         counts.sent++
