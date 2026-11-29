@@ -391,7 +391,16 @@ function DeliveryFailureDetails({ errorCode }: { errorCode?: number | null }) {
 function MsgStatus({ status, errorCode }: { status?: string | null; errorCode?: number | null }) {
   const normalized = status?.toLowerCase()
   if (normalized === 'read') return <span title="Read" aria-label="Read"><CheckCheck size={12} className="text-[#53bdeb]" /></span>
-  if (normalized === 'failed') return <span title={deliveryFailureExplanation(errorCode)} aria-label={deliveryFailureExplanation(errorCode)}><X size={12} className="text-red-500" /></span>
+  if (normalized === 'failed') return (
+    <details className="relative">
+      <summary aria-label="Show delivery failure reason" title="Show delivery failure reason" className="cursor-pointer list-none rounded text-red-500 focus-visible:outline [&::-webkit-details-marker]:hidden">
+        <X size={12} aria-hidden="true" />
+      </summary>
+      <div className="absolute right-0 z-10 mt-1 w-56 rounded-md border border-gray-200 bg-white p-2 text-left text-xs text-gray-800 shadow-md">
+        {deliveryFailureExplanation(errorCode)}
+      </div>
+    </details>
+  )
   return <span title="Recorded in this conversation" aria-label="Recorded in this conversation"><Check size={12} className="text-[#53bdeb]" /></span>
 }
 
@@ -1595,7 +1604,6 @@ function InboxPage() {
                     {isAgent && <MsgStatus status={deliveryStatus === 'FAILED' ? 'failed' : msg.status} errorCode={msg.deliveryErrorCode} />}
                   </div>
                 </div>
-                {deliveryStatus === 'FAILED' && <DeliveryFailureDetails errorCode={msg.deliveryErrorCode} />}
                 {showTime && <div />}
               </div>
             </div>

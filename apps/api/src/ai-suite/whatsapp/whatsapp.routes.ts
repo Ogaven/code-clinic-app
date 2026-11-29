@@ -343,7 +343,7 @@ router.post('/webhook', async (req: Request, res: Response) => {
                   try {
                     const meta = JSON.parse(exactAlert.metadata) as AlertMeta
                     console.log(`[StaffRelay] Exact match → conv ${exactAlert.conversationId}`)
-                    const result = await handleStaffReply(exactAlert.conversationId, text, meta)
+                    const result = await handleStaffReply(exactAlert.conversationId, text, meta, msg.id)
                     if (result === 'BOOKED' || result === 'RELAYED') {
                       await prisma.aiMessage.update({
                         where: { id: exactAlert.id },
@@ -371,7 +371,7 @@ router.post('/webhook', async (req: Request, res: Response) => {
               })
 
               if (openAlerts.length === 0) {
-                await sendWhatsAppMessage(STAFF_NUMBER, `Hi! No active patient alerts right now. A new alert will come through as soon as a patient flags a concern 😊`)
+                await sendWhatsAppMessage(STAFF_NUMBER, `Hi! No active patient alerts right now. A new alert will come through as soon as a patient flags a concern 😊`, msg.id)
               } else if (openAlerts.length > 1) {
                 const list = openAlerts.map(a => {
                   try {
@@ -379,13 +379,13 @@ router.post('/webhook', async (req: Request, res: Response) => {
                     return `• ${m.patientName || m.patientPhone} — "${(m.concernSummary ?? '').slice(0, 50)}"`
                   } catch { return null }
                 }).filter(Boolean).join('\n')
-                await sendWhatsAppMessage(STAFF_NUMBER, `I have ${openAlerts.length} open patient alerts:\n${list}\n\nWhich patient is this about? Reply with their name or concern and I'll handle it 😊`)
+                await sendWhatsAppMessage(STAFF_NUMBER, `I have ${openAlerts.length} open patient alerts:\n${list}\n\nWhich patient is this about? Reply with their name or concern and I'll handle it 😊`, msg.id)
               } else {
                 const alert = openAlerts[0]
                 try {
                   const meta = JSON.parse(alert.metadata!) as AlertMeta
                   console.log(`[StaffRelay] Single alert match → conv ${alert.conversationId}`)
-                  const result = await handleStaffReply(alert.conversationId, text, meta)
+                  const result = await handleStaffReply(alert.conversationId, text, meta, msg.id)
                   if (result === 'BOOKED' || result === 'RELAYED') {
                     await prisma.aiMessage.update({
                       where: { id: alert.id },

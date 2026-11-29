@@ -1,3 +1,4 @@
+import { hasOpenWhatsAppWindow, WhatsAppWindowClosedError } from './customer-service-window'
 import { sendTrackedWhatsAppReply } from './delivery-status'
 import { classifyNonPatientEnquiry, JOB_ENQUIRY_REPLY, SUPPLIER_ENQUIRY_REPLY } from '../../crm-automation/non-patient-enquiry'
 import { getAgentReplyV2OpenAI } from '../agent/agent.service'
@@ -234,7 +235,8 @@ async function processInboundLocked(from: string, text: string, wamid: string, p
         await recordConsent({ patientId: patient.id, channel: 'WHATSAPP', status: 'OPT_OUT', source: 'INBOUND_KEYWORD' })
       }
       await sendWhatsAppMessage(from,
-        `You've been unsubscribed from automated appointment reminders and updates from Code Clinic.\n\nIf you change your mind, reply START at any time. You can still message us whenever you need help 😊`
+        `You've been unsubscribed from automated appointment reminders and updates from Code Clinic.\n\nIf you change your mind, reply START at any time. You can still message us whenever you need help 😊`,
+        wamid
       )
       return
     }
@@ -247,7 +249,8 @@ async function processInboundLocked(from: string, text: string, wamid: string, p
         await recordConsent({ patientId: patient.id, channel: 'WHATSAPP', status: 'OPT_IN', source: 'INBOUND_KEYWORD' })
       }
       await sendWhatsAppMessage(from,
-        `Welcome back! 😊 You've been re-subscribed to appointment reminders and updates from Code Clinic.`
+        `Welcome back! 😊 You've been re-subscribed to appointment reminders and updates from Code Clinic.`,
+        wamid
       )
       return
     }
@@ -603,7 +606,7 @@ async function processInboundLocked(from: string, text: string, wamid: string, p
         const outgoing = await prisma.aiMessage.create({
           data: { conversationId: conversation.id, role: 'AGENT', content: buttonResponse },
         })
-        await sendTrackedWhatsAppReply(outgoing.id, () => sendWhatsAppMessage(from, stripMarkdown(buttonResponse), undefined, false))
+        await sendTrackedWhatsAppReply(outgoing.id, () => sendWhatsAppMessage(from, stripMarkdown(buttonResponse), wamid, false))
         return
       }
     }
@@ -708,7 +711,7 @@ async function processInboundLocked(from: string, text: string, wamid: string, p
     // Kenya number gets its own phone_number_id; Uganda (and all others) go through
     // sendWhatsAppMessage which now routes via Meta Cloud API directly.
     await sendTrackedWhatsAppReply(outgoing.id, () => phoneNumberId === '1163288503545718'
-      ? sendWhatsAppMessageDirect(from, stripMarkdown(agentReply), phoneNumberId, false)
+      ? sendWhatsAppMessageDirect(from, stripMarkdown(agentReply), phoneNumberId, false, wamid)
       : sendWhatsAppMessage(from, stripMarkdown(agentReply), wamid, false))
 
   } catch (err) {
@@ -718,16 +721,19 @@ async function processInboundLocked(from: string, text: string, wamid: string, p
 
 // Exported so schedulers (reminder, followup) can send outbound WhatsApp messages.
 // Routes through Meta Cloud API directly. Throws on failure — callers must catch.
-export async function sendWhatsAppMessage(to: string, body: string, _replyToMessageId?: string, logToConversation: boolean = true): Promise<string> {
+export async function sendWhatsAppMessage(to: string, body: string, replyToMessageId?: string, logToConversation: boolean = true): Promise<string> {
   const phoneNumberId = process.env.WHATSAPP_PHONE_NUMBER_ID
   if (!phoneNumberId) throw new Error('Missing WHATSAPP_PHONE_NUMBER_ID env var')
-  return sendWhatsAppMessageDirect(to, body, phoneNumberId, logToConversation)
+  return sendWhatsAppMessageDirect(to, body, phoneNumberId, logToConversation, replyToMessageId)
 }
 
 // Direct Meta Cloud API send — used for numbers not provisioned on Africa's Talking.
 // Sends from the given phoneNumberId using WHATSAPP_TOKEN. Zero AT involvement.
 // Throws on any failure (Meta API error or network error) so callers can surface it.
-export async function sendWhatsAppMessageDirect(to: string, body: string, phoneNumberId: string, logToConversation: boolean = true): Promise<string> {
+export async function sendWhatsAppMessageDirect(to: string, body: string, phoneNumberId: string, logToConversation: boolean = true, inboundMessageId?: string): Promise<string> {
+  if (!inboundMessageId?.startsWith('wamid.') && (phoneNumberId !== process.env.WHATSAPP_PHONE_NUMBER_ID || !await hasOpenWhatsAppWindow(to))) {
+    throw new WhatsAppWindowClosedError()
+  }
   const token = process.env.WHATSAPP_TOKEN
   if (!token) throw new Error('Missing WHATSAPP_TOKEN env var')
 

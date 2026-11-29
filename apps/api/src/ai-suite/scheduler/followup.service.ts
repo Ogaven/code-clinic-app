@@ -1,3 +1,4 @@
+import { hasOpenWhatsAppWindow } from '../whatsapp/customer-service-window'
 import { acceptedWhatsAppMessage } from '../whatsapp/delivery-status'
 import OpenAI from 'openai'
 import { sendWhatsAppMessage, sendWhatsAppTemplate, notifyReceptionistUnreachable } from '../whatsapp/whatsapp.service'
@@ -681,11 +682,7 @@ export async function checkAndSendAppointmentConfirmations(forceRun = false): Pr
     // reported to the dashboard as needing template configuration instead of
     // falsely appearing sendable (see ai-reports.ts's confirmation-report,
     // which mirrors this exact same window+template check per appointment).
-    const lastInbound = await prisma.aiMessage.findFirst({
-      where: { conversation: { phoneNumber: patient.phone }, role: 'USER' },
-      orderBy: { createdAt: 'desc' },
-    })
-    const withinSessionWindow = !!lastInbound && (Date.now() - lastInbound.createdAt.getTime()) < 24 * 60 * 60 * 1000
+    const withinSessionWindow = await hasOpenWhatsAppWindow(recipientPhone)
     const templateName = process.env.WA_TEMPLATE_CONFIRMATION_NAME
 
     if (!withinSessionWindow && !templateName) {

@@ -69,7 +69,8 @@ function looksLikeActualAdvice(msg: string): boolean {
 export async function handleStaffReply(
   conversationId: string,
   staffMessage:   string,
-  meta:           AlertMeta
+  meta:           AlertMeta,
+  staffInboundMessageId?: string,
 ): Promise<'BOOKED' | 'RELAYED' | 'NO_SLOTS' | 'AMBIGUOUS'> {
   const { patientPhone, patientName, concernSummary } = meta
   const firstName = patientName.split(' ')[0] || patientName
@@ -77,7 +78,7 @@ export async function handleStaffReply(
   const isDismissal = /\b(leave it|never mind|forget it|no need|not needed|sorted|disregard|no thanks|don'?t bother|just leave|cancel that|ignore it)\b/i.test(staffMessage.trim())
   if (isDismissal) {
     console.log(`[StaffRelay] Dismissal detected — not re-prompting`)
-    await sendWhatsAppMessage(STAFF_NUMBER, `Got it, no problem! Let me know if anything comes up 😊`)
+    await sendWhatsAppMessage(STAFF_NUMBER, `Got it, no problem! Let me know if anything comes up 😊`, staffInboundMessageId)
     return 'AMBIGUOUS'
   }
 
@@ -93,7 +94,8 @@ export async function handleStaffReply(
     if (!slot) {
       await sendWhatsAppMessage(
         STAFF_NUMBER,
-        `No slots left today for ${firstName} — want me to offer them the earliest slot tomorrow instead?`
+        `No slots left today for ${firstName} — want me to offer them the earliest slot tomorrow instead?`,
+        staffInboundMessageId,
       )
       return 'NO_SLOTS'
     }
@@ -111,7 +113,7 @@ export async function handleStaffReply(
     const patientMsg  = `Good news, ${firstName}! Our team can fit you in TODAY at ${time} with Dr ${drFirstName} 😊 Please come in as soon as you're able. We're at Code Clinic, Kiira Road, Kamwokya 📍`
 
     await sendWhatsAppMessage(patientPhone, patientMsg)
-    await sendWhatsAppMessage(STAFF_NUMBER, `Booked ${firstName} in for ${time} today with Dr ${drFirstName} ✅`)
+    await sendWhatsAppMessage(STAFF_NUMBER, `Booked ${firstName} in for ${time} today with Dr ${drFirstName} ✅`, staffInboundMessageId)
 
     await prisma.aiMessage.create({
       data: { conversationId, role: 'AGENT', content: patientMsg },
@@ -128,7 +130,8 @@ export async function handleStaffReply(
       console.log(`[StaffRelay] Ambiguous message from staff — asking for clarification, not relaying`)
       await sendWhatsAppMessage(
         STAFF_NUMBER,
-        `Got it! Did you want me to pass something along to ${firstName}? Just send me the advice and I'll relay it in Sarah's voice, or reply "continue" to fast-track a booking 😊`
+        `Got it! Did you want me to pass something along to ${firstName}? Just send me the advice and I'll relay it in Sarah's voice, or reply "continue" to fast-track a booking 😊`,
+        staffInboundMessageId,
       )
       return 'AMBIGUOUS'
     }
@@ -156,7 +159,7 @@ export async function handleStaffReply(
     await prisma.aiMessage.create({
       data: { conversationId, role: 'AGENT', content: relayText },
     })
-    await sendWhatsAppMessage(STAFF_NUMBER, `Got it, I've let ${firstName} know 😊`)
+    await sendWhatsAppMessage(STAFF_NUMBER, `Got it, I've let ${firstName} know 😊`, staffInboundMessageId)
 
     return 'RELAYED'
   }

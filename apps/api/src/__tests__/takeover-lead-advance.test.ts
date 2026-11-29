@@ -46,7 +46,10 @@ beforeAll(async () => {
   origin = `http://127.0.0.1:${(server.address() as any).port}`
 })
 afterAll(async () => { await new Promise<void>((resolve, reject) => server.close(e => e ? reject(e) : resolve())) })
-beforeEach(() => { vi.clearAllMocks() })
+beforeEach(() => {
+  vi.clearAllMocks()
+  prismaMock.aiMessage.findFirst.mockResolvedValue({ createdAt: new Date() })
+})
 
 async function send(conversationId: string, text: string) {
   return fetch(`${origin}/conversations/${conversationId}/send`, {
@@ -85,6 +88,17 @@ describe('POST /ai-suite/conversations/:conversationId/send — wires the real r
 
     expect(res.status).toBe(200)
     expect(advanceLeadOnHumanReply).toHaveBeenCalledWith('fb:12345', 'staff-1')
+  })
+
+  it('blocks an expired WhatsApp window before saving or sending the staff reply', async () => {
+    prismaMock.aiConversation.findUnique.mockResolvedValue({ id: 'conv-1', channel: 'WHATSAPP', phoneNumber: '+256700000001' })
+    prismaMock.aiMessage.findFirst.mockResolvedValue(null)
+
+    const res = await send('conv-1', 'Hi there')
+    expect(res.status).toBe(422)
+    expect(await res.json()).toMatchObject({ code: 'WHATSAPP_TEMPLATE_REQUIRED' })
+    expect(prismaMock.aiMessage.create).not.toHaveBeenCalled()
+    expect(sendWhatsAppMessage).not.toHaveBeenCalled()
   })
 
   it('does not call advanceLeadOnHumanReply when the conversation does not exist', async () => {
