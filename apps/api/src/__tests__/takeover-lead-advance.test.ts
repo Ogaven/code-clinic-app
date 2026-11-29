@@ -96,7 +96,7 @@ describe('POST /ai-suite/conversations/:conversationId/send — wires the real r
 
     const res = await send('conv-1', 'Hi there')
     expect(res.status).toBe(422)
-    expect((await res.json()).code).toBe('WHATSAPP_TEMPLATE_REQUIRED')
+    expect(await res.json()).toMatchObject({ code: 'WHATSAPP_TEMPLATE_REQUIRED' })
     expect(prismaMock.aiMessage.create).not.toHaveBeenCalled()
     expect(sendWhatsAppMessage).not.toHaveBeenCalled()
   })
