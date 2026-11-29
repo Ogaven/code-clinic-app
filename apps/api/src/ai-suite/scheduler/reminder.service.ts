@@ -1,4 +1,4 @@
-import { DuplicateWhatsAppSendError } from '../whatsapp/outbound-claim'
+import { appointmentTemplateParams, sameDayTemplateParams } from '../whatsapp/verified-templates'
 import { acceptedWhatsAppMessage } from '../whatsapp/delivery-status'
 import { sendWhatsAppMessage, sendWhatsAppTemplate } from '../whatsapp/whatsapp.service'
 import { prisma } from '../../lib/prisma'
@@ -100,24 +100,17 @@ export async function checkAndSendReminders(): Promise<void> {
     }
 
     let wamid: string
+    let sentContent = message
     // ── Send ──────────────────────────────────────────────────────────────────
     try {
       const templateName = process.env.WA_TEMPLATE_REMINDER_NAME
-      if (templateName) {
-        try {
-          wamid = await sendWhatsAppTemplate(recipientPhone, templateName, [
-            templateAddr,
-            dayDate,
-            time,
-            appt.service.name,
-            doctor,
-          ], false)
-        } catch (error) {
-          if (error instanceof DuplicateWhatsAppSendError) continue
-          wamid = await sendWhatsAppMessage(recipientPhone, message, undefined, routing.recipient.isGuardian)
-        }
+      if (templateName === 'cc_appointment_reminder' && !routing.recipient.isGuardian) {
+        wamid = await sendWhatsAppTemplate(recipientPhone, templateName,
+          appointmentTemplateParams({ recipient: templateAddr, date: dayDate, time, doctor }), false,
+          undefined, `tomorrow-reminder:${appt.id}`)
+        sentContent = `WhatsApp appointment reminder sent for ${dayDate} at ${time}.`
       } else {
-        wamid = await sendWhatsAppMessage(recipientPhone, message, undefined, routing.recipient.isGuardian)
+        wamid = await sendWhatsAppMessage(recipientPhone, message, undefined, routing.recipient.isGuardian, `tomorrow-reminder:${appt.id}`)
       }
     } catch (err: any) {
       console.error(`[Reminder] Send failed for ${recipientPhone}:`, err.message ?? err)
@@ -132,7 +125,7 @@ export async function checkAndSendReminders(): Promise<void> {
         templateType: 'REMINDER',
         scheduledFor: appt.startAt,
         sent:         true,
-        content:      message,
+        content:      sentContent,
       },
     })
 
@@ -157,7 +150,7 @@ export async function checkAndSendReminders(): Promise<void> {
         conversationId: conv.id,
         ...acceptedWhatsAppMessage(wamid),
         role:           'AGENT',
-        content:        message,
+        content:        sentContent,
       },
     })
 
@@ -484,7 +477,8 @@ export async function checkAndSendSameDayReminders(): Promise<void> {
     // a structurally different sentence, not just a swapped name), so there
     // is no fallback between them, and neither ever falls back to freeform.
     const activeTemplateName = isGuardian ? guardianTemplateName : patientTemplateName
-    if (!activeTemplateName) {
+    const expectedTemplate = isGuardian ? 'cc_same_day_reminder_guardian' : 'cc_same_day_reminder'
+    if (activeTemplateName !== expectedTemplate) {
       console.log(`[SameDayReminder] Skipping ${patient.firstName} — ${isGuardian ? 'guardian' : 'patient'} template not configured`)
       continue
     }
@@ -502,10 +496,10 @@ export async function checkAndSendSameDayReminders(): Promise<void> {
     if (isGuardian) {
       const title = guardianTitle(routing.recipient.relation, recipientName)
       message        = `Good morning ${title} 😊 This is Sarah from Code Clinic. Just a kind reminder that ${greetName} has an appointment with ${doctor} today at ${time}. We look forward to seeing you.`
-      templateParams = [title, greetName, doctor, time]
+      templateParams = sameDayTemplateParams({ recipient: title, patient: greetName, doctor, time })
     } else {
       message        = `Good morning ${greetName} 😊 This is Sarah from Code Clinic. Just a kind reminder that you have an appointment with ${doctor} today at ${time}. We look forward to seeing you.`
-      templateParams = [greetName, doctor, time]
+      templateParams = sameDayTemplateParams({ recipient: greetName, doctor, time })
     }
 
     // ── PRE-SEND MARKER ──────────────────────────────────────────────────
@@ -542,7 +536,7 @@ export async function checkAndSendSameDayReminders(): Promise<void> {
       // design — see its own comment in whatsapp.service.ts); this call
       // simply does not catch-and-degrade to freeform the way the 24h/1h
       // reminders and notification.service.ts do for other message types.
-      wamid = await sendWhatsAppTemplate(recipientPhone, activeTemplateName, templateParams, false)
+      wamid = await sendWhatsAppTemplate(recipientPhone, activeTemplateName, templateParams, false, undefined, `same-day-reminder:${appt.id}`)
     } catch (err: any) {
       console.error(`[SameDayReminder] Template send failed for ${recipientPhone}:`, err.message ?? err)
       continue // leave sent:false — dedup check above prevents a same-day retry

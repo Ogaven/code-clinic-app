@@ -1,4 +1,4 @@
-import { DuplicateWhatsAppSendError } from '../whatsapp/outbound-claim'
+import { appointmentTemplateParams } from '../whatsapp/verified-templates'
 import { acceptedWhatsAppMessage } from '../whatsapp/delivery-status'
 import { sendWhatsAppMessage, sendWhatsAppTemplate } from '../whatsapp/whatsapp.service'
 import { prisma } from '../../lib/prisma'
@@ -118,17 +118,15 @@ export async function sendAppointmentNotification(
       }
       const templateName = process.env.WA_TEMPLATE_BOOKING_CONFIRM_NAME
       const templateAddr = recipientName ? recipientName.split(' ')[0] : toProperCase(p.firstName)
-      if (templateName) {
-        try {
-          templateWamid = await sendWhatsAppTemplate(recipientPhone, templateName, [
-            templateAddr, dayDate, time, svc, doc,
-          ], false)
-        } catch (tmplErr: any) {
-          if (tmplErr instanceof DuplicateWhatsAppSendError) return
-          console.warn(`[Notification] Template '${templateName}' failed, falling back to freeform:`, tmplErr?.message)
-        }
+      const intent = `booking-confirmation:${appointmentId}:${appt.startAt.toISOString()}`
+      if (templateName === 'cc_booking_confirmation' && !recipientName) {
+        templateWamid = await sendWhatsAppTemplate(recipientPhone, templateName,
+          appointmentTemplateParams({ recipient: templateAddr, date: dayDate, time, doctor: doc }),
+          false, undefined, intent)
+        message = `WhatsApp booking confirmation sent for ${dayDate} at ${time}.`
+      } else {
+        await sendWhatsAppMessage(recipientPhone, message, undefined, true, intent)
       }
-      if (!templateWamid) await sendWhatsAppMessage(recipientPhone, message)
     } else {
       // Dedup for rescheduled/cancelled: these go out freeform (not via a
       // distinctly-typed template), so classifyMessage() buckets them as generic
