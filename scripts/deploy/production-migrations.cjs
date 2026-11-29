@@ -14,7 +14,13 @@ const schema = path.join(work,'packages/database/prisma/schema.prisma');
 const dir = path.join(path.dirname(schema),'migrations');
 const dotenv = require(root+'/apps/api/node_modules/dotenv');
 const url = dotenv.parse(fs.readFileSync('.env')).DATABASE_URL;
-const u = new URL(url);
+let u;
+try {
+ u = new URL(url);
+} catch {
+ console.error('Database gate failed: invalid production database configuration');
+ process.exit(1);
+}
 if (u.protocol !== 'postgresql:' && u.protocol !== 'postgres:') throw Error('Unexpected database protocol');
 if (u.hostname !== 'codeclinic-db-do-user-37384972-0.i.db.ondigitalocean.com' || u.pathname !== '/defaultdb' || u.port !== '25060' || (u.searchParams.get('schema') || 'public') !== 'public') throw Error('Unexpected production database target');
 const env = Object.fromEntries(Object.entries(process.env).filter(([k])=>!k.startsWith('PG')));

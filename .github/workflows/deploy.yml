@@ -59,7 +59,6 @@ jobs:
 
   migrate-database:
     needs: classify
-    if: needs.classify.outputs.api_changed == 'true' || needs.classify.outputs.web_changed == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -74,8 +73,12 @@ jobs:
       - name: Verify database and apply reviewed migrations
         env:
           TARGET_SHA: ${{ needs.classify.outputs.target_sha }}
+          RUNTIME_CHANGED: ${{ needs.classify.outputs.api_changed == 'true' || needs.classify.outputs.web_changed == 'true' }}
         run: |
-          ssh "$DEPLOY_USER@$DEPLOY_HOST" "cd /var/www/codeclinic && git fetch origin --quiet && git show $TARGET_SHA:scripts/deploy/remote-migrate.sh | bash -s -- $TARGET_SHA"
+          [[ "$TARGET_SHA" =~ ^[0-9a-f]{40}$ ]]
+          mode=verify
+          if [[ "$RUNTIME_CHANGED" == true ]]; then mode=apply; fi
+          ssh "$DEPLOY_USER@$DEPLOY_HOST" "cd /var/www/codeclinic && git fetch origin --quiet && git show $TARGET_SHA:scripts/deploy/remote-migrate.sh | bash -s -- $TARGET_SHA $mode"
 
   deploy-api:
     # Both release scripts use the same server-side deployment lock. Wait for
