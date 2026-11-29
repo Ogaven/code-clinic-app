@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { completePublicWithFallback } from './public-provider-fallback'
+import { completePublicWithFallback, PublicProviderUnavailable } from './public-provider-fallback'
 import type { PublicRoutineFaq } from './safe-routing'
 
 const reply = { text: 'Please contact reception.', inputTokens: 12, outputTokens: 5 }
@@ -18,7 +18,7 @@ describe('public provider fallback', () => {
   })
   it('attempts each provider once on failure', async () => {
     const d = setup()
-    d.deepseek.mockRejectedValue(new Error('timeout'))
+    d.deepseek.mockRejectedValue(new PublicProviderUnavailable('outage'))
     expect(await completePublicWithFallback('clinic_hours', d)).toEqual({ provider: 'openai', reply, fallback: true })
     expect(d.deepseek).toHaveBeenCalledTimes(1)
     expect(d.openai).toHaveBeenCalledTimes(1)
@@ -26,7 +26,7 @@ describe('public provider fallback', () => {
   })
   it('does not fall back without permission', async () => {
     const d = setup()
-    d.deepseek.mockRejectedValue(new Error('timeout'))
+    d.deepseek.mockRejectedValue(new PublicProviderUnavailable('outage'))
     await expect(completePublicWithFallback('clinic_hours', { ...d, allowFallback: false })).rejects.toThrow()
     expect(d.openai).not.toHaveBeenCalled()
   })
@@ -38,12 +38,17 @@ describe('public provider fallback', () => {
     expect(d.deepseek).not.toHaveBeenCalled()
     expect(d.openai).not.toHaveBeenCalled()
   })
-  it('rejects invalid usage from both providers without retrying', async () => {
+  it('rejects invalid usage without fallback', async () => {
     const d = setup()
     d.deepseek.mockResolvedValue({ ...reply, inputTokens: 0 })
-    d.openai.mockResolvedValue({ ...reply, outputTokens: -1 })
     await expect(completePublicWithFallback('clinic_hours', d)).rejects.toThrow()
     expect(d.deepseek).toHaveBeenCalledTimes(1)
-    expect(d.openai).toHaveBeenCalledTimes(1)
+    expect(d.openai).not.toHaveBeenCalled()
+  })
+  it('does not fall back on budget or accounting errors', async () => {
+    const d = setup()
+    d.deepseek.mockRejectedValue(new Error('budget rejected'))
+    await expect(completePublicWithFallback('clinic_hours', d)).rejects.toThrow('budget rejected')
+    expect(d.openai).not.toHaveBeenCalled()
   })
 })
