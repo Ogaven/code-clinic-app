@@ -113,6 +113,7 @@ beforeEach(async () => {
 })
 
 afterEach(() => {
+  vi.unstubAllEnvs()
   vi.useRealTimers()
 })
 
@@ -130,6 +131,7 @@ describe('checkAndSendAppointmentConfirmations — fail-closed template gating',
   })
 
   it('outside the window WITH an approved template configured -> allowed (template send, never free text)', async () => {
+    vi.stubEnv('WA_ENABLE_PAID_NEXT_DAY_CONFIRMATION', 'true')
     process.env.WA_TEMPLATE_CONFIRMATION_NAME = 'cc_appointment_reminder'
     const appt = makeAppt()
     store.appointments.push(appt)
@@ -139,7 +141,7 @@ describe('checkAndSendAppointmentConfirmations — fail-closed template gating',
 
     expect(result).toEqual({ sent: 1, skipped: 0, blockedTemplateRequired: 0 })
     expect(sendWhatsAppTemplate).toHaveBeenCalledTimes(1)
-    expect(sendWhatsAppTemplate).toHaveBeenCalledWith(appt.patient.phone, 'cc_appointment_reminder', ['Jane', '15 September 2026', '9:00 am', 'scheduled', 'Dr Lois'], false)
+    expect(sendWhatsAppTemplate).toHaveBeenCalledWith(appt.patient.phone, 'cc_appointment_reminder', ['Jane', '15 September 2026', '9:00 am', 'scheduled', 'Dr Lois'], false, undefined, 'tomorrow-reminder:appt_1')
     expect(sendWhatsAppMessage).not.toHaveBeenCalled()
   })
 

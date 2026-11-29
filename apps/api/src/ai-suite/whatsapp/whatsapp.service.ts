@@ -845,8 +845,8 @@ export async function maybeNotifyStaff(
 }
 
 // Send a WhatsApp template message via Meta Cloud API directly.
-// All cc_* templates are APPROVED in Meta. Callers must provide their own freeform
-// fallback on throw — the throw-on-error contract is preserved from the old AT path.
+// Template names are purpose-mapped by callers. A send failure may be ambiguous,
+// so callers must not send a different message as an automatic retry.
 // Returns a valid Meta wamid so callers that suppress the internal
 // conversation log (logToConversation: false) can still attach it to their own
 // manually-created AiMessage row for delivery-status webhook correlation.
@@ -856,6 +856,7 @@ export async function sendWhatsAppTemplate(
   params: string[],
   logToConversation: boolean = true,
   phoneNumberIdOverride?: string,
+  intentKey?: string,
 ): Promise<string> {
   const token         = process.env.WHATSAPP_TOKEN
   const phoneNumberId = phoneNumberIdOverride ?? process.env.WHATSAPP_PHONE_NUMBER_ID
@@ -865,6 +866,7 @@ export async function sendWhatsAppTemplate(
 
   validateVerifiedTemplate(templateName, params)
   await claimWhatsAppSend(phoneNumberId, to, 'template', [templateName, params])
+  if (intentKey) await claimWhatsAppSend(phoneNumberId, to, 'intent', intentKey, 48 * 60 * 60 * 1000)
 
   const normalizedTo = to.startsWith('+') ? to.slice(1) : to
   const components   = params.length > 0 ? [{

@@ -1,3 +1,6 @@
+import { sendPostVisitMessage } from '../whatsapp/post-visit-message'
+import { WhatsAppWindowClosedError } from '../whatsapp/customer-service-window'
+import { appointmentTemplateParams } from '../whatsapp/verified-templates'
 import { DuplicateWhatsAppSendError } from '../whatsapp/outbound-claim'
 import { hasOpenWhatsAppWindow } from '../whatsapp/customer-service-window'
 import { acceptedWhatsAppMessage } from '../whatsapp/delivery-status'
@@ -225,11 +228,15 @@ export async function checkAndSendFollowups(): Promise<void> {
     }
     const recipientPhone = routing.recipient.phone
     if (await shouldPauseAutomatedFollowup(recipientPhone)) continue
-    let wamid: string
+    let sent: Awaited<ReturnType<typeof sendPostVisitMessage>>
     try {
-      wamid = await sendWhatsAppMessage(recipientPhone, message, undefined, routing.recipient.isGuardian, `post-visit:${appt.id}`)
+      sent = await sendPostVisitMessage({
+        to: recipientPhone, body: message, appointmentId: appt.id, recipient: greetName,
+        doctor, requiresGuardian: minor || routing.recipient.isGuardian,
+      })
     } catch (err: any) {
-      console.error(`[Followup] Send failed for ${recipientPhone}:`, err.message ?? err)
+      if (err instanceof WhatsAppWindowClosedError || err instanceof DuplicateWhatsAppSendError) continue
+      console.error('[Followup] WhatsApp send failed')
       continue
     }
 
@@ -241,7 +248,7 @@ export async function checkAndSendFollowups(): Promise<void> {
         templateType: 'FOLLOWUP',
         scheduledFor: appt.startAt,
         sent:         true,
-        content:      message,
+        content:      sent.timeline,
       },
     })
 
@@ -264,9 +271,9 @@ export async function checkAndSendFollowups(): Promise<void> {
     await prisma.aiMessage.create({
       data: {
         conversationId: conv.id,
-        ...acceptedWhatsAppMessage(wamid),
+        ...acceptedWhatsAppMessage(sent.wamid),
         role:           'AGENT',
-        content:        message,
+        content:        sent.timeline,
         metadata:       JSON.stringify({ type: 'followup', serviceName: naturalServiceName(appt.service?.name), doctorName: doctorFirst }),
       },
     })
@@ -364,7 +371,7 @@ export async function checkAndSendPostAppointmentFollowups(forceRun = false): Pr
     const addr         = minor && guardianFirstName
       ? guardianTitle(patient.nextOfKinRelation, guardianFirstName)
       : minor ? 'there' : greetName
-    let msg            = minor && guardianFirstName
+    const msg          = minor && guardianFirstName
       ? `Hello ${addr}, this is Sarah from Code Clinic 😊 As ${greetName}'s ${relation}, we noticed ${greetName} missed an appointment yesterday with Dr ${doctorFirst}. We hope everything is okay. Would you like to reschedule? We would love to see ${greetName}.`
       : `Hello ${addr}, we noticed you missed your appointment yesterday with Dr ${doctorFirst}. We hope everything is okay 😊 Would you like to reschedule? We would love to see you.`
 
@@ -523,16 +530,20 @@ export async function checkAndSendPostAppointmentFollowups(forceRun = false): Pr
     if (await shouldPauseAutomatedFollowup(recipientPhone)) { counts.skipped++; continue }
     const stage1SentAt = new Date()
     try {
-      const wamid = await sendWhatsAppMessage(recipientPhone, stage1, undefined, stage1Routing.recipient.isGuardian, `post-visit:${appt.id}`)
-      await prisma.aiMessage.create({ data: { conversationId: convId, role: 'AGENT', ...acceptedWhatsAppMessage(wamid), content: stage1 } })
+      const sent = await sendPostVisitMessage({
+        to: recipientPhone, body: stage1, appointmentId: appt.id, recipient: greetName,
+        doctor: `Dr ${doctorFirst}`, requiresGuardian: minor || stage1Routing.recipient.isGuardian,
+      })
+      await prisma.aiMessage.create({ data: { conversationId: convId, role: 'AGENT', ...acceptedWhatsAppMessage(sent.wamid), content: sent.timeline } })
       await prisma.appointment.update({ where: { id: appt.id }, data: { followUpSent: true } })
       await prisma.aiScheduledMessage.create({
-        data: { patientId: patient.id, channel: 'WHATSAPP', templateType: 'POST_APPOINTMENT', scheduledFor: appt.startAt, sent: true, content: stage1 },
+        data: { patientId: patient.id, channel: 'WHATSAPP', templateType: 'POST_APPOINTMENT', scheduledFor: appt.startAt, sent: true, content: sent.timeline },
       })
       counts.sent++
       console.log(`[PostApptFollowup] Stage 1 sent to ${patient.firstName} ${patient.lastName}`)
+      if (sent.usedTemplate) continue
     } catch (err: any) {
-      if (err instanceof DuplicateWhatsAppSendError) continue
+      if (err instanceof DuplicateWhatsAppSendError || err instanceof WhatsAppWindowClosedError) continue
       console.error(`[PostApptFollowup] Stage 1 failed for ${recipientPhone}:`, err.message)
       await notifyReceptionistUnreachable(`${patient.firstName} ${patient.lastName}`, patient.phone)
       continue
@@ -687,7 +698,9 @@ export async function checkAndSendAppointmentConfirmations(forceRun = false): Pr
     // falsely appearing sendable (see ai-reports.ts's confirmation-report,
     // which mirrors this exact same window+template check per appointment).
     const withinSessionWindow = await hasOpenWhatsAppWindow(recipientPhone)
-    const templateName = process.env.WA_TEMPLATE_CONFIRMATION_NAME
+    const templateName = process.env.WA_ENABLE_PAID_NEXT_DAY_CONFIRMATION === 'true'
+      ? process.env.WA_TEMPLATE_CONFIRMATION_NAME
+      : undefined
 
     if (!withinSessionWindow && !templateName) {
       console.warn(`[ApptConfirmation] BLOCKED_TEMPLATE_REQUIRED for ${recipientPhone} — outside the 24h WhatsApp session window and no approved confirmation template configured (WA_TEMPLATE_CONFIRMATION_NAME). No send attempted.`)
@@ -698,7 +711,7 @@ export async function checkAndSendAppointmentConfirmations(forceRun = false): Pr
     let msgId: string | undefined
     try {
       if (withinSessionWindow) {
-        msgId = await sendWhatsAppMessage(recipientPhone, msg, undefined, false)
+        msgId = await sendWhatsAppMessage(recipientPhone, msg, undefined, false, `tomorrow-reminder:${appt.id}`)
       } else {
         // Outside the window, only a template send is attempted — a failure
         // here must NOT fall back to free text (that's exactly the send Meta
@@ -713,7 +726,7 @@ export async function checkAndSendAppointmentConfirmations(forceRun = false): Pr
         const dateStr = start.toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'Africa/Kampala' })
         const service = 'scheduled'
         const doctor = `Dr ${doctorFirst}`
-        msgId = await sendWhatsAppTemplate(recipientPhone, templateName, [addr, dateStr, timeStr, service, doctor], false)
+        msgId = await sendWhatsAppTemplate(recipientPhone, templateName, appointmentTemplateParams({ recipient: addr, date: dateStr, time: timeStr, doctor }), false, undefined, `tomorrow-reminder:${appt.id}`)
         msg = `Hi ${addr}😊 \n\nJust a kind reminder of your ${service} appointment with ${doctor} at Code Clinic tomorrow, ${dateStr} at ${timeStr}.\n\nWill you be able to make it?`
       }
     } catch (err: any) {
