@@ -364,7 +364,7 @@ export async function checkAndSendPostAppointmentFollowups(forceRun = false): Pr
     const addr         = minor && guardianFirstName
       ? guardianTitle(patient.nextOfKinRelation, guardianFirstName)
       : minor ? 'there' : greetName
-    const msg          = minor && guardianFirstName
+    let msg            = minor && guardianFirstName
       ? `Hello ${addr}, this is Sarah from Code Clinic 😊 As ${greetName}'s ${relation}, we noticed ${greetName} missed an appointment yesterday with Dr ${doctorFirst}. We hope everything is okay. Would you like to reschedule? We would love to see ${greetName}.`
       : `Hello ${addr}, we noticed you missed your appointment yesterday with Dr ${doctorFirst}. We hope everything is okay 😊 Would you like to reschedule? We would love to see you.`
 
@@ -703,7 +703,18 @@ export async function checkAndSendAppointmentConfirmations(forceRun = false): Pr
         // Outside the window, only a template send is attempted — a failure
         // here must NOT fall back to free text (that's exactly the send Meta
         // is expected to reject outside the window).
-        msgId = await sendWhatsAppTemplate(recipientPhone, templateName!, [addr, timeStr, `Dr ${doctorFirst}`], false)
+        // Only the verified tomorrow-reminder wording matches this workflow.
+        // New fallback routing remains opt-in; never disclose a minor's
+        // appointment details through an adult-only template.
+        if (templateName !== 'cc_appointment_reminder' || minor || confirmRouting.recipient.isGuardian) {
+          counts.blockedTemplateRequired++
+          continue
+        }
+        const dateStr = start.toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'Africa/Kampala' })
+        const service = 'scheduled'
+        const doctor = `Dr ${doctorFirst}`
+        msgId = await sendWhatsAppTemplate(recipientPhone, templateName, [addr, dateStr, timeStr, service, doctor], false)
+        msg = `Hi ${addr}😊 \n\nJust a kind reminder of your ${service} appointment with ${doctor} at Code Clinic tomorrow, ${dateStr} at ${timeStr}.\n\nWill you be able to make it?`
       }
     } catch (err: any) {
       console.error(`[ApptConfirmation] Send failed for ${recipientPhone}:`, err.message)
