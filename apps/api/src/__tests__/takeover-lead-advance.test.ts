@@ -14,6 +14,7 @@ import type { Server } from 'node:http'
 const { prismaMock, sendWhatsAppMessage, advanceLeadOnHumanReply } = vi.hoisted(() => ({
   prismaMock: {
     aiConversation: { findUnique: vi.fn() },
+    processedWamid: { createMany: vi.fn().mockResolvedValue({ count: 1 }), updateMany: vi.fn().mockResolvedValue({ count: 0 }) },
     aiMessage: { create: vi.fn(), update: vi.fn(), findFirst: vi.fn() },
   },
   sendWhatsAppMessage: vi.fn().mockResolvedValue('wamid-1'),

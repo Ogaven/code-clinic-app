@@ -1,3 +1,4 @@
+import { claimWhatsAppSend, DuplicateWhatsAppSendError } from '../whatsapp/outbound-claim'
 import { hasOpenWhatsAppWindow, WhatsAppWindowClosedError } from '../whatsapp/customer-service-window'
 import { Router } from 'express'
 import { takeoverConversation, handbackConversation } from './takeover.service'
@@ -699,6 +700,15 @@ router.post('/conversations/:conversationId/send', adminAndReceptionist, async (
         code: 'WHATSAPP_TEMPLATE_REQUIRED',
         error: 'The WhatsApp window has closed. Use an approved template or wait for a new patient reply.',
       })
+    }
+
+    if (conversation.channel === 'WHATSAPP') {
+      try {
+        await claimWhatsAppSend(conversation.id, conversation.phoneNumber, 'staff-reply', text.trim())
+      } catch (error) {
+        if (!(error instanceof DuplicateWhatsAppSendError)) throw error
+        return res.status(409).json({ error: error.message, code: 'WHATSAPP_DUPLICATE_SEND' })
+      }
     }
 
     const msgRecord = await prisma.aiMessage.create({

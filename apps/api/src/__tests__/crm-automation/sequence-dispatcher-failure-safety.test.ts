@@ -9,7 +9,7 @@ import { describe, expect, it, vi, beforeEach } from 'vitest'
 
 const { prismaMock, sendOrSimulate } = vi.hoisted(() => ({
   prismaMock: {
-    scheduledTouch: { findMany: vi.fn(), update: vi.fn(), count: vi.fn().mockResolvedValue(0) },
+    scheduledTouch: { findMany: vi.fn(), update: vi.fn(), updateMany: vi.fn().mockResolvedValue({ count: 1 }), count: vi.fn().mockResolvedValue(0) },
     sequenceEnrollment: { update: vi.fn() },
     lead: { findUnique: vi.fn() },
     nurtureLog: { create: vi.fn() },

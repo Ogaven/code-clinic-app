@@ -394,7 +394,7 @@ function MsgStatus({ status, errorCode }: { status?: string | null; errorCode?: 
   if (normalized === 'failed') return (
     <details className="relative">
       <summary aria-label="Show delivery failure reason" title="Show delivery failure reason" className="cursor-pointer list-none rounded text-red-500 focus-visible:outline [&::-webkit-details-marker]:hidden">
-        <X size={12} aria-hidden="true" />
+        <span aria-hidden="true" className="inline-flex h-3 w-3 items-center justify-center rounded-full bg-red-100 text-[9px] font-bold leading-none text-red-700">!</span>
       </summary>
       <div className="absolute right-0 z-10 mt-1 w-56 rounded-md border border-gray-200 bg-white p-2 text-left text-xs text-gray-800 shadow-md">
         {deliveryFailureExplanation(errorCode)}

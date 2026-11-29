@@ -1,3 +1,4 @@
+import { claimWhatsAppSend } from './outbound-claim'
 import { hasOpenWhatsAppWindow, WhatsAppWindowClosedError } from './customer-service-window'
 import { sendTrackedWhatsAppReply } from './delivery-status'
 import { classifyNonPatientEnquiry, JOB_ENQUIRY_REPLY, SUPPLIER_ENQUIRY_REPLY } from '../../crm-automation/non-patient-enquiry'
@@ -721,21 +722,24 @@ async function processInboundLocked(from: string, text: string, wamid: string, p
 
 // Exported so schedulers (reminder, followup) can send outbound WhatsApp messages.
 // Routes through Meta Cloud API directly. Throws on failure — callers must catch.
-export async function sendWhatsAppMessage(to: string, body: string, replyToMessageId?: string, logToConversation: boolean = true): Promise<string> {
+export async function sendWhatsAppMessage(to: string, body: string, replyToMessageId?: string, logToConversation: boolean = true, intentKey?: string): Promise<string> {
   const phoneNumberId = process.env.WHATSAPP_PHONE_NUMBER_ID
   if (!phoneNumberId) throw new Error('Missing WHATSAPP_PHONE_NUMBER_ID env var')
-  return sendWhatsAppMessageDirect(to, body, phoneNumberId, logToConversation, replyToMessageId)
+  return sendWhatsAppMessageDirect(to, body, phoneNumberId, logToConversation, replyToMessageId, intentKey)
 }
 
 // Direct Meta Cloud API send — used for numbers not provisioned on Africa's Talking.
 // Sends from the given phoneNumberId using WHATSAPP_TOKEN. Zero AT involvement.
 // Throws on any failure (Meta API error or network error) so callers can surface it.
-export async function sendWhatsAppMessageDirect(to: string, body: string, phoneNumberId: string, logToConversation: boolean = true, inboundMessageId?: string): Promise<string> {
+export async function sendWhatsAppMessageDirect(to: string, body: string, phoneNumberId: string, logToConversation: boolean = true, inboundMessageId?: string, intentKey?: string): Promise<string> {
   if (!inboundMessageId?.startsWith('wamid.') && (phoneNumberId !== process.env.WHATSAPP_PHONE_NUMBER_ID || !await hasOpenWhatsAppWindow(to))) {
     throw new WhatsAppWindowClosedError()
   }
   const token = process.env.WHATSAPP_TOKEN
   if (!token) throw new Error('Missing WHATSAPP_TOKEN env var')
+
+  await claimWhatsAppSend(phoneNumberId, to, 'text', body.trim())
+  if (intentKey) await claimWhatsAppSend(phoneNumberId, to, 'intent', intentKey, 48 * 60 * 60 * 1000)
 
   const normalizedTo = to.startsWith('+') ? to.slice(1) : to
 
@@ -857,6 +861,8 @@ export async function sendWhatsAppTemplate(
   if (!token || !phoneNumberId) {
     throw new Error('Missing WHATSAPP_TOKEN or WHATSAPP_PHONE_NUMBER_ID')
   }
+
+  await claimWhatsAppSend(phoneNumberId, to, 'template', [templateName, params])
 
   const normalizedTo = to.startsWith('+') ? to.slice(1) : to
   const components   = params.length > 0 ? [{

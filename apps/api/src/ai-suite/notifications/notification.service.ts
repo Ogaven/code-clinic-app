@@ -1,3 +1,4 @@
+import { DuplicateWhatsAppSendError } from '../whatsapp/outbound-claim'
 import { acceptedWhatsAppMessage } from '../whatsapp/delivery-status'
 import { sendWhatsAppMessage, sendWhatsAppTemplate } from '../whatsapp/whatsapp.service'
 import { prisma } from '../../lib/prisma'
@@ -123,6 +124,7 @@ export async function sendAppointmentNotification(
             templateAddr, dayDate, time, svc, doc,
           ], false)
         } catch (tmplErr: any) {
+          if (tmplErr instanceof DuplicateWhatsAppSendError) return
           console.warn(`[Notification] Template '${templateName}' failed, falling back to freeform:`, tmplErr?.message)
         }
       }

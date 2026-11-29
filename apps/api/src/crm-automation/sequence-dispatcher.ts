@@ -201,6 +201,15 @@ export async function processDueScheduledTouches(limit = 200): Promise<{ process
       }
     }
 
+    if (channel === 'WHATSAPP') {
+      const claimed = await prisma.scheduledTouch.updateMany({
+        where: { id: touch.id, status: 'PENDING' },
+        data: { status: 'PROCESSING', resultDetail: 'whatsapp_attempt_claimed' },
+      })
+      // Never automatically retry a claimed touch after an ambiguous crash.
+      if (!claimed.count) continue
+    }
+
     let result
     try {
       const feature = touch.touchTemplate.sequence.isMarketing ? 'MARKETING' : 'OPERATIONAL'
@@ -238,7 +247,7 @@ export async function processDueScheduledTouches(limit = 200): Promise<{ process
     }
 
     const remaining = await prisma.scheduledTouch.count({
-      where: { enrollmentId: touch.enrollmentId, status: 'PENDING' },
+      where: { enrollmentId: touch.enrollmentId, status: { in: ['PENDING', 'PROCESSING'] } },
     })
     if (remaining === 0) {
       await prisma.sequenceEnrollment.update({
