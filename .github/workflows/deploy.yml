@@ -141,6 +141,15 @@ jobs:
           [[ "$TARGET_SHA" =~ ^[0-9a-f]{40}$ ]]
           ssh "$DEPLOY_USER@$DEPLOY_HOST" "cd /var/www/codeclinic || exit 1; if git diff --quiet $TARGET_SHA^ $TARGET_SHA -- scripts/deepseek-sarah-live-smoke.cjs; then exit 0; fi; umask 077; mkdir -p /root/codeclinic-ai-smoke || exit 1; if ! mkdir /root/codeclinic-ai-smoke/$TARGET_SHA; then exit 0; fi; node scripts/deepseek-sarah-live-smoke.cjs; smoke_rc=\$?; node scripts/deepseek-ai-usage-summary.cjs; usage_rc=\$?; exit \$((smoke_rc || usage_rc))"
 
+      - name: Compare production AI usage around PR 510
+        continue-on-error: true
+        env:
+          TARGET_SHA: ${{ needs.classify.outputs.target_sha }}
+        run: |
+          [[ "$TARGET_SHA" =~ ^[0-9a-f]{40}$ ]]
+          git diff --quiet "$TARGET_SHA^" "$TARGET_SHA" -- scripts/sarah-usage-since-510.cjs && exit 0
+          ssh "$DEPLOY_USER@$DEPLOY_HOST" "cd /var/www/codeclinic && node -" < scripts/sarah-usage-since-510.cjs
+
       - name: Verify Luna tool compatibility and inspect AI budget readiness
         continue-on-error: true
         env:

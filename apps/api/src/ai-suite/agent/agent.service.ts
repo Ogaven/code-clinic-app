@@ -1,4 +1,4 @@
-import { isRoutineServiceQuestion, readSarahRouting } from './live-provider-routing'
+import { isRoutineAvailabilityQuestion, isRoutineServiceQuestion, matchLocalCourtesyReply, readSarahRouting } from './live-provider-routing'
 import { notifyStaffInApp } from '../../services/agent/guards/escalation'
 import { matchPublicRoutineFaq } from './safe-routing'
 import OpenAI from 'openai'
@@ -2828,10 +2828,15 @@ export async function getAgentReplyV2OpenAI(
     // made for this reply, so a wrong patient here can't cross-contaminate.
     // Staff handback notes belong to the conversation, even when a website or
     // social visitor has not yet been matched to a patient record.
-    const [guardianContext, patientContextSummary, handoffNote] = await Promise.all([
+    const handoffNote = await getPendingHandoffNote(conversationId, patient?.id)
+    if (supportsPublicFaq && !handoffNote && getBookingState(from).state === 'IDLE') {
+      const courtesyReply = matchLocalCourtesyReply(latestMessage, Boolean(lastAgentMsg))
+      if (courtesyReply) return courtesyReply
+    }
+
+    const [guardianContext, patientContextSummary] = await Promise.all([
       patient ? getGuardianDependentsContext(patient.id) : Promise.resolve(''),
       patient ? buildPatientContextSummary(patient.id) : Promise.resolve(''),
-      getPendingHandoffNote(conversationId, patient?.id),
     ])
 
     const patientIsMinor = !isPlaceholderName && patient?.dob ? isMinor(patient.dob) : false
@@ -2872,6 +2877,17 @@ export async function getAgentReplyV2OpenAI(
     const hoursTable = allHours.length > 0
       ? allHours.map(h => `${DAY_NAMES[h.dayOfWeek]}: ${h.isOpen ? `${h.openTime} – ${h.closeTime}` : 'Closed'}`).join('\n')
       : '(clinic hours not configured)'
+
+    const bookingState = getBookingState(from).state
+    const availabilityEnquiry = isRoutineAvailabilityQuestion(latestMessage, bookingState)
+    routedRoutine = supportsPublicFaq && !handoffNote && !patientIsMinor &&
+      (availabilityEnquiry || isRoutineServiceQuestion(latestMessage, bookingState)) &&
+      (await readSarahRouting()).routineLuna
+    if (routedRoutine) selectedModel = 'gpt-5.6-luna'
+    const routineTools = availabilityEnquiry ? ['search_services', 'check_availability'] : ['search_services']
+    const permittedTools = routedRoutine
+      ? OPENAI_V2_TOOLS.filter(tool => routineTools.includes(tool.name))
+      : OPENAI_V2_TOOLS
 
     const dynamicSystemPrompt = [
       ...(channel === 'FACEBOOK_COMMENT' || channel === 'INSTAGRAM_COMMENT' ? [
@@ -2932,11 +2948,15 @@ export async function getAgentReplyV2OpenAI(
         }
         return ['CLINIC KNOWLEDGE BASE (use this for questions about the clinic, services, procedures, policies):', entries, '']
       })()),
-      'AVAILABLE SERVICES (use search_services to get IDs for check_availability):',
-      menu.services,
-      '',
-      'AVAILABLE DOCTORS (use search_doctors to get IDs for check_availability):',
-      menu.doctors,
+      ...(routedRoutine
+        ? ['This turn is read-only. Use search_services for service and pricing facts. Never confirm, cancel or change a booking.']
+        : [
+          'AVAILABLE SERVICES (use search_services to get IDs for check_availability):',
+          menu.services,
+          '',
+          'AVAILABLE DOCTORS (use search_doctors to get IDs for check_availability):',
+          menu.doctors,
+        ]),
     ].join('\n')
 
     const history = dbMessages.filter(m => m.role !== 'SYSTEM')
@@ -2973,14 +2993,9 @@ export async function getAgentReplyV2OpenAI(
       }).catch((e: any) => console.error('[V2-OpenAI] Human escalation alert failed:', e?.message))
     }
 
-    routedRoutine = supportsPublicFaq && !handoffNote && !patientIsMinor &&
-      isRoutineServiceQuestion(latestMessage, getBookingState(from).state) &&
-      (await readSarahRouting()).routineLuna
-    if (routedRoutine) selectedModel = 'gpt-5.6-luna'
-    const permittedTools = routedRoutine ? OPENAI_V2_TOOLS.filter(tool => tool.name === 'search_services') : OPENAI_V2_TOOLS
     console.log('[SarahRouting]', JSON.stringify({
       channel: channel ?? 'WHATSAPP', provider: 'openai', model: selectedModel,
-      reason: routedRoutine ? 'read_only_service_enquiry' : 'existing_conversation_route',
+      reason: routedRoutine ? (availabilityEnquiry ? 'read_only_availability' : 'read_only_service_enquiry') : 'existing_conversation_route',
     }))
     const client = new OpenAI({ apiKey, maxRetries: 0, timeout: 20_000 })
     const shownSlots: AvailableSlot[] = []
@@ -3049,6 +3064,8 @@ export async function getAgentReplyV2OpenAI(
           if (!guard.safe) {
             console.warn(`[GUARD-FIRED-OPENAI] conv=${conversationId} phone=${from} reason="${guard.reason}"`)
             console.warn(`[GUARD-FIRED-OPENAI] Blocked reply: "${rawReply.slice(0, 120)}"`)
+
+            if (routedRoutine) throw new Error('Read-only reply failed verification')
 
             if (shownSlots.length === 0) {
               const cachedForRetry = await redis.get(`v2:slots:${conversationId}`).catch(() => null)
@@ -3119,7 +3136,7 @@ export async function getAgentReplyV2OpenAI(
         console.log(`[AgentV2-OpenAI] Tool: ${call.name}`)
         let args: Record<string, unknown> = {}
         try { args = JSON.parse(call.arguments || '{}') } catch { /* leave empty on parse failure */ }
-        if (routedRoutine && call.name !== 'search_services') throw new Error('Routine tool outside permitted scope')
+        if (routedRoutine && !routineTools.includes(call.name)) throw new Error('Routine tool outside permitted scope')
         const deduplicateIntent = routedRoutine || ['book_appointment', 'cancel_appointment', 'reschedule_appointment', 'flag_clinical_concern'].includes(call.name)
         const toolKey = deduplicateIntent
           ? `${call.name}:${JSON.stringify(Object.entries(args).sort(([a], [b]) => a.localeCompare(b)))}`
