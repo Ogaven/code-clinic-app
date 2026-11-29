@@ -846,7 +846,7 @@ export async function maybeNotifyStaff(
 // Send a WhatsApp template message via Meta Cloud API directly.
 // All cc_* templates are APPROVED in Meta. Callers must provide their own freeform
 // fallback on throw — the throw-on-error contract is preserved from the old AT path.
-// Returns the Meta wamid (or 'unknown') so callers that suppress the internal
+// Returns a valid Meta wamid so callers that suppress the internal
 // conversation log (logToConversation: false) can still attach it to their own
 // manually-created AiMessage row for delivery-status webhook correlation.
 export async function sendWhatsAppTemplate(
@@ -892,7 +892,10 @@ export async function sendWhatsAppTemplate(
     throw new Error(detail)
   }
 
-  const msgId = json.messages?.[0]?.id ?? 'unknown'
+  const msgId = json.messages?.[0]?.id
+  if (!msgId || !msgId.startsWith('wamid.')) {
+    throw new Error('WhatsApp template acceptance unconfirmed: Meta returned no valid message ID')
+  }
   console.log(`[WhatsApp] Template '${templateName}' sent to +${normalizedTo} (wamid: ${msgId})`)
   const logText = `[Template: ${templateName}] ${params.join(' | ')}`
   logOutboundMessage(to, logText, templateName)
