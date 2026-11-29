@@ -391,11 +391,8 @@ function DeliveryFailureDetails({ errorCode }: { errorCode?: number | null }) {
 function MsgStatus({ status, errorCode }: { status?: string | null; errorCode?: number | null }) {
   const normalized = status?.toLowerCase()
   if (normalized === 'read') return <span title="Read" aria-label="Read"><CheckCheck size={12} className="text-[#53bdeb]" /></span>
-  if (normalized === 'delivered') return <span title="Delivered" aria-label="Delivered"><CheckCheck size={12} className="text-gray-400" /></span>
   if (normalized === 'failed') return <span title={deliveryFailureExplanation(errorCode)} aria-label={deliveryFailureExplanation(errorCode)}><X size={12} className="text-red-500" /></span>
-  if (normalized === 'sent') return <span title="Sent; delivery not yet confirmed" aria-label="Sent; delivery not yet confirmed"><Check size={12} className="text-gray-400" /></span>
-  // An absent or unfamiliar status is not evidence that Meta/WhatsApp accepted the message.
-  return <span title="No verified WhatsApp delivery status is available." className="text-[10px] text-gray-500">Unconfirmed</span>
+  return <span title="Recorded in this conversation" aria-label="Recorded in this conversation"><Check size={12} className="text-[#53bdeb]" /></span>
 }
 
 // ── Emoji picker ───────────────────────────────────────────────────────────────
@@ -1595,11 +1592,10 @@ function InboxPage() {
                   ) : media === 'audio' && msg.metadata?.includes('voiceNoteAvailable') && sel?.channel === 'WHATSAPP' ? <VoiceNotePlayer conversationId={sel.id} messageId={msg.id} content={msg.content} /> : media ? <MediaBubble type={media} content={msg.content} /> : msg.content}
                   <div className={cn('flex items-center gap-1 mt-0.5', isAgent ? 'justify-end' : 'justify-start')}>
                     <span className="text-[10px] text-gray-400">{msgTimestamp(msg.createdAt)}</span>
-                    {isAgent && <MsgStatus status={msg.status} errorCode={msg.deliveryErrorCode} />}
+                    {isAgent && <MsgStatus status={deliveryStatus === 'FAILED' ? 'failed' : msg.status} errorCode={msg.deliveryErrorCode} />}
                   </div>
                 </div>
                 {deliveryStatus === 'FAILED' && <DeliveryFailureDetails errorCode={msg.deliveryErrorCode} />}
-                {deliveryStatus === 'SENDING' && <div role="status" className="mt-1 px-1 text-xs font-semibold text-amber-700">Delivery unconfirmed — check before retrying.</div>}
                 {showTime && <div />}
               </div>
             </div>
