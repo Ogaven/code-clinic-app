@@ -66,11 +66,12 @@ async function generatePersonalizedFollowup(params: {
   childName?: string
 }): Promise<string | null> {
   const apiKey = process.env.OPENAI_API_KEY
-  if (!apiKey) return null
+  const note = params.noteContent?.trim()
+  // Below the existing note threshold there is no aftercare context to
+  // personalize. The caller already has an approved deterministic message.
+  if (!apiKey || !note || note.length < 20) return null
 
-  const noteSection = params.noteContent && params.noteContent.trim().length >= 20
-    ? `Clinical note:\n"""\n${params.noteContent.slice(0, 3000)}\n"""`
-    : `(No clinical note available — write based on the treatment name only.)`
+  const noteSection = `Clinical note:\n"""\n${note.slice(0, 3000)}\n"""`
 
   const prompt = `You are Sarah, a warm WhatsApp assistant for Code Clinic dental clinic in Uganda. Write a SHORT follow-up message (2-3 sentences max) to a patient after yesterday's appointment.
 
@@ -96,7 +97,7 @@ Rules:
 - Output ONLY the message text, nothing else`
 
   try {
-    const client = new OpenAI({ apiKey })
+    const client = new OpenAI({ apiKey, maxRetries: 0, timeout: 15_000 })
     const response = await client.responses.create({
       model: 'gpt-5.6-luna',
       input: [{ role: 'user', content: prompt }],
