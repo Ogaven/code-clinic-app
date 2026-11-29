@@ -133,6 +133,14 @@ jobs:
         run: |
           ssh "$DEPLOY_USER@$DEPLOY_HOST" "cd /var/www/codeclinic && node -" < scripts/deploy/whatsapp-template-inventory.cjs
 
+      - name: Verify DeepSeek using synthetic data and report aggregate token usage
+        continue-on-error: true
+        env:
+          TARGET_SHA: ${{ needs.classify.outputs.target_sha }}
+        run: |
+          [[ "$TARGET_SHA" =~ ^[0-9a-f]{40}$ ]]
+          ssh "$DEPLOY_USER@$DEPLOY_HOST" "cd /var/www/codeclinic || exit 1; if git diff --quiet $TARGET_SHA^ $TARGET_SHA -- scripts/deepseek-sarah-live-smoke.cjs; then exit 0; fi; umask 077; mkdir -p /root/codeclinic-ai-smoke || exit 1; if ! mkdir /root/codeclinic-ai-smoke/$TARGET_SHA; then exit 0; fi; node scripts/deepseek-sarah-live-smoke.cjs; smoke_rc=\$?; node scripts/deepseek-ai-usage-summary.cjs; usage_rc=\$?; exit \$((smoke_rc || usage_rc))"
+
   deploy-web:
     needs: [classify, migrate-database]
     if: needs.migrate-database.result == 'success' && needs.classify.outputs.web_changed == 'true'
