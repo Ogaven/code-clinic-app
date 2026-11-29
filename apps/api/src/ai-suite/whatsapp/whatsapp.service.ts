@@ -1,3 +1,4 @@
+import { validateVerifiedTemplate } from './verified-templates'
 import { claimWhatsAppSend } from './outbound-claim'
 import { hasOpenWhatsAppWindow, WhatsAppWindowClosedError } from './customer-service-window'
 import { sendTrackedWhatsAppReply } from './delivery-status'
@@ -862,6 +863,7 @@ export async function sendWhatsAppTemplate(
     throw new Error('Missing WHATSAPP_TOKEN or WHATSAPP_PHONE_NUMBER_ID')
   }
 
+  validateVerifiedTemplate(templateName, params)
   await claimWhatsAppSend(phoneNumberId, to, 'template', [templateName, params])
 
   const normalizedTo = to.startsWith('+') ? to.slice(1) : to
