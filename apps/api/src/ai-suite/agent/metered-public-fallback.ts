@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type { PrismaClient } from '@prisma/client'
 import { reserveBudgetAtomic, settleBudgetAtomic, markBudgetOutcomeUnknown } from './ai-budget-postgres'
-import { completePublicWithFallback } from './public-provider-fallback'
+import { completePublicWithFallback, PublicProviderUnavailable } from './public-provider-fallback'
 import { completePublicWithLuna } from './public-luna-client'
 import { completeRoutineWithDeepSeek } from './deepseek-client'
 import type { PublicRoutineFaq } from './safe-routing'
@@ -25,7 +25,14 @@ export async function runMeteredPublicFallback(
         requestId, provider, estimatedUsd: price.reserveUsd,
       })
       try {
-        const reply = await complete(prompt)
+        const reply = await complete(prompt).catch(async (error: unknown) => {
+          const status = (error as { status?: number } | null)?.status
+          if (provider === 'deepseek' && (status === 502 || status === 503 || status === 504)) {
+            await markBudgetOutcomeUnknown(db, { requestId, month: reservation.month })
+            throw new PublicProviderUnavailable('DeepSeek temporarily unavailable')
+          }
+          throw error
+        })
         if (!reply.text.trim() || !Number.isSafeInteger(reply.inputTokens) || reply.inputTokens <= 0 ||
             !Number.isSafeInteger(reply.outputTokens) || reply.outputTokens < 0) {
           throw new Error('Invalid provider usage')
