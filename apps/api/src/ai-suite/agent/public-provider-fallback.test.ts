@@ -8,7 +8,7 @@ function setup() {
   vi.stubEnv('DEEPSEEK_API_KEY', 'synthetic')
   return { deepseek: vi.fn().mockResolvedValue(reply), openai: vi.fn().mockResolvedValue(reply), allowFallback: true }
 }
-afterEach(() => vi.unstubAllEnvs())
+afterEach(() => { vi.unstubAllEnvs() })
 describe('public provider fallback', () => {
   it('uses only the approved prompt and skips fallback on success', async () => {
     const d = setup()
