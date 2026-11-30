@@ -70,7 +70,7 @@ await as('coordinator', '/receptionist/crm/treatment-followup', 'Treatment coord
   await d.getByRole('button', { name: 'Save changes' }).click()
   await d.waitFor({ state: 'detached', timeout: 15000 })
   await tab(page, 'Upcoming')
-  check('Decision, owner, next action and Kampala deadline saved', await row(page, 'Achieng').count() === 1)
+  check('Decision, owner, next action and Kampala deadline saved', await row(page, 'Achieng').first().waitFor({ timeout: 15000 }).then(() => true, () => false))
 
   await tab(page, 'Due today')
   await row(page, 'Nakato').getByRole('button', { name: /Record outcome/i }).click()
@@ -118,7 +118,10 @@ await as('manager', '/receptionist/crm/treatment-followup', 'Practice manager', 
   await snap('assign-responsible-staff')
   await d.getByRole('button', { name: 'Save changes' }).click()
   await d.waitFor({ state: 'detached', timeout: 15000 })
-  check('Manager assigned owner and next action', await row(page, 'Ssemakula').getByText(/Maria Practice Manager/).count() === 1)
+  // The list refreshes after saving: wait for the updated row.
+  const assigned = await row(page, 'Ssemakula').getByText(/Maria Practice Manager/).first().waitFor({ timeout: 15000 }).then(() => true, () => false)
+  check('Manager assigned owner and next action', assigned && await row(page, 'Ssemakula').getByText('Arrange second-opinion consultation').count() === 1)
+  await snap('responsible-staff-assigned')
 })
 
 // 3. Front desk without treatment access: refused.
@@ -140,7 +143,7 @@ await as('dentist', '/doctor/reports/treatment-followup', 'Dentist', async (page
   await d.getByRole('button', { name: 'Save changes' }).click()
   await d.waitFor({ state: 'detached', timeout: 15000 })
   await tab(page, 'Current cases')
-  check('Reviewed case returns to current work', await row(page, 'Byaruhanga').count() === 1)
+  check('Reviewed case returns to current work', await row(page, 'Byaruhanga').first().waitFor({ timeout: 15000 }).then(() => true, () => false))
 })
 
 // 5. Administrator: clinic-wide metrics after the session's work.
