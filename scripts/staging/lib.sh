@@ -39,7 +39,7 @@ as_staging() {
 
 # Snapshot of the production application's processes, for before/after proof.
 prod_fingerprint() {
-  pm2 jlist 2>/dev/null | node -e 'let d="";process.stdin.on("data",c=>d+=c).on("end",()=>{try{console.log(JSON.parse(d).map(p=>p.name+":"+p.pid+":"+p.pm2_env.restart_time+":"+p.pm2_env.status).sort().join(" "))}catch{console.log("pm2-unavailable")}})'
+  { pm2 jlist 2>/dev/null || echo '[]'; } | node -e 'let d="";process.stdin.on("data",c=>d+=c).on("end",()=>{try{console.log(JSON.parse(d).map(p=>p.name+":"+p.pid+":"+p.pm2_env.restart_time+":"+p.pm2_env.status).sort().join(" "))}catch{console.log("pm2-unavailable")}})'
 }
 prod_health() {
   curl -s -o /dev/null -m 15 -w '%{http_code}' https://codeclinicemr.com/ || echo 000
