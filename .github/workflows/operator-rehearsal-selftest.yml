@@ -92,10 +92,11 @@ jobs:
       - name: "Case 1: full rehearsal must PASS"
         run: |
           set -uo pipefail
+          rc=0
           sudo env PATH="$PATH" CODECLINIC_ROOT="$PWD" CODECLINIC_BACKUP_ROOT="$RT" CODECLINIC_HEALTH_URL=skip \
-            bash scripts/deploy/operator/stage1-restore-rehearsal.sh "$(git rev-parse HEAD)" host codeclinic-migration.OK > case1.txt 2>&1
-          rc=$?; cat case1.txt
-          [[ $rc == 0 ]] && grep -q '^STAGE1_RESTORE_REHEARSAL=PASS' case1.txt && grep -q '^CLEANUP_VERIFIED=PASS' case1.txt
+            bash scripts/deploy/operator/stage1-restore-rehearsal.sh "$(git rev-parse HEAD)" host codeclinic-migration.OK > case1.txt 2>&1 || rc=$?
+          cat case1.txt
+          [[ $rc == 0 ]] && grep -q '^STAGE1_RESTORE_REHEARSAL=PASS' case1.txt && grep -q '^CLEANUP_VERIFIED=PASS' case1.txt || { echo "CASE CHECK FAILED"; exit 1; }
           for k in RESTORE_ERRORS_CLASSIFIED RESTORE_SCHEMA_FIDELITY RESTORE_DATA_COMPLETE RESTORE_SEQUENCES RESTORE_CONSTRAINTS_VALID \
                    RESTORE_INDEXES_VALID EXTENSIONS_MATCH RESTORE_VERIFIED LEDGER_MATCHES_PRODUCTION SCHEMA_MATCHES_PRODUCTION STAGE1_LEDGER \
                    DRIFT_CHECK ROW_COUNTS_UNCHANGED NO_FABRICATED_HISTORY HISTORY_UPDATE_BLOCKED HISTORY_DELETE_BLOCKED \
@@ -104,30 +105,37 @@ jobs:
           done
           ! ls -d /var/tmp/codeclinic-rehearsal.* 2>/dev/null
       - name: "Case 2: unknown restore error must FAIL (and clean up)"
+        if: ${{ !cancelled() }}
         run: |
           set -uo pipefail
+          rc=0
           sudo env PATH="$PATH" CODECLINIC_ROOT="$PWD" CODECLINIC_BACKUP_ROOT="$RT" CODECLINIC_HEALTH_URL=skip \
-            bash scripts/deploy/operator/stage1-restore-rehearsal.sh "$(git rev-parse HEAD)" host codeclinic-migration.BADROLE > case2.txt 2>&1
-          rc=$?; cat case2.txt
-          [[ $rc != 0 ]] && grep -q '^RESTORE_ERRORS_CLASSIFIED=FAIL' case2.txt && grep -q '^REHEARSAL_FAILED' case2.txt && grep -q '^CLEANUP_VERIFIED=PASS' case2.txt
+            bash scripts/deploy/operator/stage1-restore-rehearsal.sh "$(git rev-parse HEAD)" host codeclinic-migration.BADROLE > case2.txt 2>&1 || rc=$?
+          cat case2.txt
+          [[ $rc != 0 ]] && grep -q '^RESTORE_ERRORS_CLASSIFIED=FAIL' case2.txt && grep -q '^REHEARSAL_FAILED' case2.txt && grep -q '^CLEANUP_VERIFIED=PASS' case2.txt || { echo "CASE CHECK FAILED"; exit 1; }
           ! grep -q '^STAGE1_RESTORE_REHEARSAL=PASS' case2.txt
           ! ls -d /var/tmp/codeclinic-rehearsal.* 2>/dev/null
       - name: "Case 3: production ledger mismatch must FAIL (and clean up)"
+        if: ${{ !cancelled() }}
         run: |
           set -uo pipefail
+          rc=0
           psql "$PROD" -q -c "INSERT INTO _prisma_migrations VALUES (md5('x'), repeat('1',64), now(), '20991231000000_unknown', NULL, NULL, now(), 1)"
           sudo env PATH="$PATH" CODECLINIC_ROOT="$PWD" CODECLINIC_BACKUP_ROOT="$RT" CODECLINIC_HEALTH_URL=skip \
-            bash scripts/deploy/operator/stage1-restore-rehearsal.sh "$(git rev-parse HEAD)" host codeclinic-migration.OK > case3.txt 2>&1
-          rc=$?; cat case3.txt
+            bash scripts/deploy/operator/stage1-restore-rehearsal.sh "$(git rev-parse HEAD)" host codeclinic-migration.OK > case3.txt 2>&1 || rc=$?
+          cat case3.txt
           psql "$PROD" -q -c "DELETE FROM _prisma_migrations WHERE migration_name='20991231000000_unknown'"
-          [[ $rc != 0 ]] && grep -q '^LEDGER_MATCHES_PRODUCTION=FAIL' case3.txt && grep -q '^CLEANUP_VERIFIED=PASS' case3.txt
+          [[ $rc != 0 ]] && grep -q '^LEDGER_MATCHES_PRODUCTION=FAIL' case3.txt && grep -q '^CLEANUP_VERIFIED=PASS' case3.txt || { echo "CASE CHECK FAILED"; exit 1; }
           ! ls -d /var/tmp/codeclinic-rehearsal.* 2>/dev/null
       - name: "Case 4: managed target is refused"
+        if: ${{ !cancelled() }}
         run: |
           set -uo pipefail
-          sudo env PATH="$PATH" CODECLINIC_ROOT="$PWD" CODECLINIC_BACKUP_ROOT="$RT" bash scripts/deploy/operator/stage1-restore-rehearsal.sh "$(git rev-parse HEAD)" managed > case4.txt 2>&1
-          rc=$?; cat case4.txt; [[ $rc == 2 ]] && grep -q '^REHEARSAL_BLOCKED' case4.txt
+          rc=0
+          sudo env PATH="$PATH" CODECLINIC_ROOT="$PWD" CODECLINIC_BACKUP_ROOT="$RT" bash scripts/deploy/operator/stage1-restore-rehearsal.sh "$(git rev-parse HEAD)" managed > case4.txt 2>&1 || rc=$?
+          cat case4.txt; [[ $rc == 2 ]] && grep -q '^REHEARSAL_BLOCKED' case4.txt || { echo "CASE CHECK FAILED"; exit 1; }
       - name: Public log filter shows only fixed words (same filter as the operator workflow)
+        if: ${{ !cancelled() }}
         run: |
           set -euo pipefail
           for f in case1.txt case2.txt case3.txt; do
