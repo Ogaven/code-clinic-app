@@ -11,13 +11,15 @@
 - [ ] Verify the retention migration `20261130130000_treatment_followup_audit_retention` and approve the policy that preserves treatment plans with recorded history. Verify intended behavior for plan and patient deletion on an isolated copy.
 - [ ] Confirm the production deployment operator has a documented rollback route and maintenance window.
 
-## Deployment automation finding (verified from repository)
+## Deployment automation (re-verified 30 Nov 2026)
 
-The production workflow `.github/workflows/deploy.yml` triggers on pushes to `main`, targets the existing production server, and **does not automatically apply Prisma migrations**. Its classification step warns when schema or migration files change and requires migrations to be applied separately first. Web/API releases use server-side locking and rollback checks, but application rollback does not undo database migrations. **Do not merge this PR expecting the new schema to be applied automatically.** Confirm the migration operator, database credentials, backup evidence and deployment sequence before approval.
+Every push to `main` runs `.github/workflows/deploy.yml`:
 
-## Deployment classifier and migration sequencing
+1. **classify.** Compares the target with the SHAs recorded in the server's `.deploy-state.json`. It then runs `scripts/deploy/stage1-release-guard.sh`. If any Stage 1 migration differs from the deployed API, the guard blocks unless the repository variable `STAGE1_RELEASE_APPROVED_SHA` names the **reviewed PR head commit** and the merged result's source tree is **byte-identical** to it. GitHub always creates a new commit when merging (merge, squash or rebase), so an exact-SHA rule could never be satisfied in advance. Tree identity also proves that nothing unreviewed was merged. Tested against all three merge strategies and seven rejection cases.
+2. **migrate-database** (`remote-migrate.sh` → `production-migrations.cjs`, under the server deploy lock). Verifies the production ledger: a finished `0_init` plus every repository migration, with matching checksums. Pending migrations auto-apply **only** if `scripts/deploy/approved-migrations.json` holds their exact text. Before applying, it takes and verifies a private `pg_dump` backup on the server. It then runs `prisma migrate deploy` and confirms that exactly the pending migrations were added and that existing ledger rows are unchanged.
+3. **deploy-api / deploy-web** run only if those parts changed, with smoke tests and release-directory rollback.
 
-The existing `scripts/deploy/classify.sh` reads `/var/www/codeclinic/.deploy-state.json` from production and fails closed if the API/web deployed SHAs cannot be resolved. It detects schema changes, and the proposed Stage 1 workflow guard **blocks the Stage 1 migration diff by default**. The guard permits release only if repository variable `STAGE1_RELEASE_APPROVED_SHA` exactly matches the target Git SHA. **This is a manual release-approval marker, not a database-state check**: the operator must verify backup recovery, actual migration status, retention policy and clinical approval before setting it. Do not set the variable early or reuse it for a different commit. After release, clear the variable to avoid leaving a stale authorization. Confirm exact deployed SHAs and migration status as release evidence.
+The three Stage 1 migrations are now in `approved-migrations.json`. **Do not apply them by hand with `psql`.** A hand-applied migration is missing from `_prisma_migrations`, and the next deploy's gate would then refuse every release. The approval variable is the human gate. The deploy gate applies the SQL itself, with its own fresh backup.
 
 ## Historical migration baseline and restore rehearsal
 
@@ -41,16 +43,17 @@ The pending SQL adds five columns to `treatment_plans`, two indexes there, and t
 
 Before executing SQL: check `_prisma_migrations` for prior attempts and checksums, verify expected `treatment_plans` structure, ensure none of the new fields/table/indexes already exist under conflicting definitions, and rehearse on a separately isolated baseline with a recoverable backup. Do not automatically resolve migration conflicts or reset production data.
 
-## 2. Preflight and deployment order
+## 2. Release order
 
-1. Record the currently deployed Git SHA and current API/web health checks.
-2. Verify database recovery and capture the migration baseline; do not proceed if the backup or schema state is uncertain.
-3. Complete the retention-policy review, including any needed migration changes, and rerun Type Check, Unit Tests and Build on the final exact commit.
-4. Obtain clinical acceptance using a **non-production** environment with de-identified test records.
-5. Obtain explicit production release authorization.
-6. Apply the reviewed additive database migration using the existing approved deployment workflow. **Do not run `prisma migrate reset`, `db push --force-reset`, or destructive database commands in production.**
-7. Deploy the approved API and web build through the existing DigitalOcean process, without changing billing or infrastructure.
-8. Confirm health checks and perform limited, authorized production smoke tests without sending test patient communications.
+1. Run the **Treatment Stage 1 operator** workflow with `task=readonly-evidence` on the exact review SHA. Record the results: ledger and `0_init` baseline, schema fingerprint, backups, aggregate counts.
+2. Run the same workflow with `task=restore-rehearsal` and `confirm=REHEARSE-ISOLATED-COPY`, outside 08:00–19:00 Kampala. It must end with `STAGE1_RESTORE_REHEARSAL=PASS`, including `DRIFT_CHECK=PASS`.
+3. Obtain management sign-off on `treatment-stage1-management-acceptance.md` and clinical acceptance from the synthetic demonstration. Apply the agreed per-person Treatment Pipeline permissions.
+4. Confirm CI is green on the PR head. Make sure the PR branch already contains the latest `main`; if `main` moves, merge it in and repeat steps 1–3 for the new head.
+5. Set `STAGE1_RELEASE_APPROVED_SHA` to the PR head SHA. Merge the PR outside clinic hours. The deploy workflow backs up, applies the three approved migrations, deploys API and web, and runs smoke tests.
+6. Check the Actions log for `Migration verification passed: 2026…coordination, …retention, …deferred_contact` and healthy smoke tests. Then run `readonly-evidence` again to confirm the ledger.
+7. **Clear `STAGE1_RELEASE_APPROVED_SHA`.** Do authorized smoke checks without sending patient messages.
+
+Never run `prisma migrate reset`, `db push` or destructive commands in production.
 
 ## Staging safety finding
 
