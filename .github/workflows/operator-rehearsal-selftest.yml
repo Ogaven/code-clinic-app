@@ -53,7 +53,9 @@ jobs:
           sudo systemctl stop postgresql || true
           sudo git config --system --add safe.directory '*'
           ls /usr/lib/postgresql/18/bin/initdb /usr/share/postgresql/18/extension/vector.control
-          pg_dump --version
+          # The droplet's client tools are PostgreSQL 18; the runner image defaults to 16.
+          echo /usr/lib/postgresql/18/bin >> "$GITHUB_PATH"
+          /usr/lib/postgresql/18/bin/pg_dump --version
       - name: DigitalOcean-like synthetic production and backup
         run: |
           set -euo pipefail
