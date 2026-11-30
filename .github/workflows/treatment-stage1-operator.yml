@@ -1,0 +1,81 @@
+name: Treatment Stage 1 operator
+
+# Manually dispatched production operator for PR #435 / issue #462.
+# Runs ONE allow-listed script, taken from a reviewed commit, on the production
+# host through the existing deploy key. Nothing here deploys, restarts,
+# migrates production or reads patient rows into logs:
+#   readonly-evidence  read-only session: ledger/baseline, preflight,
+#                      aggregate reconciliation, backup + host metadata
+#   restore-rehearsal  restores the private on-host backup into an ISOLATED
+#                      target (host temp cluster or a temporary database on the
+#                      managed cluster), rehearses Stage 1, then removes it
+on:
+  workflow_dispatch:
+    inputs:
+      review_sha:
+        description: Full 40-character reviewed commit SHA on the PR #435 branch
+        required: true
+      task:
+        description: Operator task
+        type: choice
+        options: [readonly-evidence, restore-rehearsal]
+        default: readonly-evidence
+      restore_target:
+        description: Isolated restore target (restore-rehearsal only)
+        type: choice
+        options: [host, managed]
+        default: host
+      confirm:
+        description: For restore-rehearsal type REHEARSE-ISOLATED-COPY
+        required: false
+
+permissions:
+  contents: read
+
+# Never overlap a production deploy or another operator run.
+concurrency:
+  group: production-deploy
+  cancel-in-progress: false
+
+jobs:
+  operate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      DEPLOY_HOST: 46.101.255.243
+      REVIEW_SHA: ${{ inputs.review_sha }}
+      TASK: ${{ inputs.task }}
+      RESTORE_TARGET: ${{ inputs.restore_target }}
+      CONFIRM: ${{ inputs.confirm }}
+    steps:
+      - name: Validate request
+        run: |
+          set -euo pipefail
+          [[ $REVIEW_SHA =~ ^[0-9a-f]{40}$ ]] || { echo '::error::review_sha must be a full commit SHA'; exit 1; }
+          [[ $TASK =~ ^(readonly-evidence|restore-rehearsal)$ && $RESTORE_TARGET =~ ^(host|managed)$ ]]
+          if [[ $TASK == restore-rehearsal && $CONFIRM != REHEARSE-ISOLATED-COPY ]]; then
+            echo '::error::restore-rehearsal requires confirm=REHEARSE-ISOLATED-COPY'; exit 1
+          fi
+          # Kampala routine hours (09:00-18:00 EAT) are reserved for clinic work.
+          hour=$(TZ=Africa/Kampala date +%H)
+          if [[ $TASK == restore-rehearsal && 10#$hour -ge 8 && 10#$hour -lt 19 ]]; then
+            echo '::error::Run restore rehearsals outside 08:00-19:00 Kampala time'; exit 1
+          fi
+      - name: Set up SSH
+        env:
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+        run: |
+          set -euo pipefail
+          mkdir -p ~/.ssh
+          printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/id_ed25519
+          chmod 600 ~/.ssh/id_ed25519
+          ssh-keyscan -H "$DEPLOY_HOST" >> ~/.ssh/known_hosts 2>/dev/null
+      - name: Run allow-listed script from the reviewed commit on the production host
+        run: |
+          set -euo pipefail
+          case $TASK in
+            readonly-evidence) script=scripts/deploy/operator/stage1-readonly-evidence.sh; args="$REVIEW_SHA" ;;
+            restore-rehearsal) script=scripts/deploy/operator/stage1-restore-rehearsal.sh; args="$REVIEW_SHA $RESTORE_TARGET" ;;
+          esac
+          ssh -o BatchMode=yes "root@$DEPLOY_HOST" \
+            "cd /var/www/codeclinic && git fetch origin --quiet && git cat-file -e $REVIEW_SHA^{commit} && git show $REVIEW_SHA:$script | bash -s -- $args"
