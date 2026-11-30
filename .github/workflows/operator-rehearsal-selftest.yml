@@ -1,0 +1,133 @@
+name: Operator rehearsal self-test
+
+# Runs the real Stage 1 restore-rehearsal script (host mode, as root) on a
+# disposable runner set up like the production host: PostgreSQL 18 + pgvector
+# from PGDG, and a DigitalOcean-like synthetic "production" (owned by doadmin,
+# ledger with a recorded-only 0_init, backup taken before the latest
+# migration). Exercises the success path and failure paths. Synthetic data
+# only; no secrets, no production access.
+on:
+  pull_request:
+    paths:
+      - 'scripts/deploy/**'
+      - 'packages/database/prisma/**'
+      - '.github/workflows/operator-rehearsal-selftest.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  rehearsal:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    services:
+      managed:
+        image: pgvector/pgvector:pg18
+        env:
+          POSTGRES_PASSWORD: selftest-super
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      SUPER: postgresql://postgres:selftest-super@localhost:5432
+      PROD: postgresql://doadmin:selftest-doadmin@localhost:5432/defaultdb?sslmode=disable
+      RT: /root/rt
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '20'
+      - name: Install app dependencies (Prisma CLI as on the host)
+        run: |
+          npm install -g pnpm@9 >/dev/null
+          pnpm install --frozen-lockfile >/dev/null
+          pnpm rebuild prisma @prisma/engines @prisma/client >/dev/null
+      - name: Host imitation — PostgreSQL 18 server + pgvector (PGDG), as on the droplet
+        run: |
+          set -euo pipefail
+          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y >/dev/null
+          sudo apt-get install -y -qq postgresql-18 postgresql-18-pgvector >/dev/null
+          sudo systemctl stop postgresql || true
+          sudo git config --system --add safe.directory '*'
+          ls /usr/lib/postgresql/18/bin/initdb /usr/share/postgresql/18/extension/vector.control
+          pg_dump --version
+      - name: DigitalOcean-like synthetic production and backup
+        run: |
+          set -euo pipefail
+          psql "$SUPER/postgres" -q -c "CREATE ROLE doadmin LOGIN PASSWORD 'selftest-doadmin' CREATEDB" -c 'CREATE DATABASE defaultdb OWNER doadmin' -c 'CREATE ROLE clinic_reporting NOLOGIN'
+          psql "$SUPER/defaultdb" -q -c 'CREATE EXTENSION vector' -c 'ALTER SCHEMA public OWNER TO doadmin'
+          main=$(git rev-parse origin/main)
+          git show "$main:packages/database/prisma/schema.prisma" > "$RUNNER_TEMP/main.prisma"
+          (cd packages/database && pnpm exec prisma migrate diff --from-empty --to-schema-datamodel "$RUNNER_TEMP/main.prisma" --script) > "$RUNNER_TEMP/base.sql"
+          psql "$PROD" -q -v ON_ERROR_STOP=1 -1 -f "$RUNNER_TEMP/base.sql"
+          psql "$PROD" -q -v ON_ERROR_STOP=1 -f scripts/deploy/fixtures/stage1-rehearsal-synthetic-rows.sql
+          psql "$PROD" -q -c 'CREATE TABLE "_prisma_migrations" (id varchar(36) PRIMARY KEY, checksum varchar(64) NOT NULL, finished_at timestamptz, migration_name varchar(255) NOT NULL, logs text, rolled_back_at timestamptz, started_at timestamptz NOT NULL DEFAULT now(), applied_steps_count integer NOT NULL DEFAULT 0)' \
+            -c "INSERT INTO _prisma_migrations VALUES (md5('0_init'), md5('baseline')||md5('x'), now(), '0_init', NULL, NULL, now() - interval '200 days', 0)"
+          last=20261130120000_ai_usage_attribution
+          for m in $(git ls-tree --name-only "$main" packages/database/prisma/migrations/ | xargs -n1 basename | grep -v toml); do
+            [[ $m == "$last" ]] && continue
+            sum=$(git show "$main:packages/database/prisma/migrations/$m/migration.sql" | sha256sum | cut -d' ' -f1)
+            psql "$PROD" -q -c "INSERT INTO _prisma_migrations VALUES (md5('$m'), '$sum', now(), '$m', NULL, NULL, now(), 1)"
+          done
+          # Like the real backup: taken just before the latest migration was applied.
+          psql "$PROD" -q -c 'ALTER TABLE ai_usage_logs DROP COLUMN provider, DROP COLUMN workload, DROP COLUMN "durationMs"'
+          sudo install -d -m 700 "$RT" "$RT/codeclinic-migration.OK" "$RT/codeclinic-migration.BADROLE"
+          pg_dump -Fc "$PROD" | sudo tee "$RT/codeclinic-migration.OK/production.dump" >/dev/null
+          # A backup containing an object that names a role the rehearsal cluster lacks.
+          psql "$SUPER/postgres" -q -c 'CREATE DATABASE badrole TEMPLATE defaultdb OWNER doadmin'
+          psql "$SUPER/badrole" -q -c 'ALTER TABLE patients ENABLE ROW LEVEL SECURITY' -c 'CREATE POLICY reporting_read ON patients FOR SELECT TO clinic_reporting USING (true)'
+          pg_dump -Fc "$SUPER/badrole" | sudo tee "$RT/codeclinic-migration.BADROLE/production.dump" >/dev/null
+          # Now apply the latest migration to production, as happened after the real backup.
+          psql "$PROD" -q -v ON_ERROR_STOP=1 -f "packages/database/prisma/migrations/$last/migration.sql"
+          sum=$(sha256sum < "packages/database/prisma/migrations/$last/migration.sql" | cut -d' ' -f1)
+          psql "$PROD" -q -c "INSERT INTO _prisma_migrations VALUES (md5('$last'), '$sum', now(), '$last', NULL, NULL, now(), 1)"
+          echo "DATABASE_URL=$PROD" > .env
+          echo "{\"api_sha\":\"$main\",\"web_sha\":\"$main\"}" > .deploy-state.json
+          mkdir -p apps/api/node_modules && [ -d apps/api/node_modules/dotenv ] || npm install --silent --prefix apps/api dotenv@16 >/dev/null
+      - name: "Case 1: full rehearsal must PASS"
+        run: |
+          set -uo pipefail
+          sudo env PATH="$PATH" CODECLINIC_ROOT="$PWD" CODECLINIC_BACKUP_ROOT="$RT" CODECLINIC_HEALTH_URL=skip \
+            bash scripts/deploy/operator/stage1-restore-rehearsal.sh "$(git rev-parse HEAD)" host codeclinic-migration.OK > case1.txt 2>&1
+          rc=$?; cat case1.txt
+          [[ $rc == 0 ]] && grep -q '^STAGE1_RESTORE_REHEARSAL=PASS' case1.txt && grep -q '^CLEANUP_VERIFIED=PASS' case1.txt
+          for k in RESTORE_ERRORS_CLASSIFIED RESTORE_SCHEMA_FIDELITY RESTORE_DATA_COMPLETE RESTORE_SEQUENCES RESTORE_CONSTRAINTS_VALID \
+                   RESTORE_INDEXES_VALID EXTENSIONS_MATCH RESTORE_VERIFIED LEDGER_MATCHES_PRODUCTION SCHEMA_MATCHES_PRODUCTION STAGE1_LEDGER \
+                   DRIFT_CHECK ROW_COUNTS_UNCHANGED NO_FABRICATED_HISTORY HISTORY_UPDATE_BLOCKED HISTORY_DELETE_BLOCKED \
+                   PLAN_WITH_HISTORY_DELETE_BLOCKED DEFERRED_CONTACT_CONSTRAINT DEFERRED_CONTACT_ALLOWED_WHEN_DEFERRED ROLLBACK_COMPATIBILITY; do
+            grep -q "^$k=PASS" case1.txt || { echo "missing $k=PASS"; exit 1; }
+          done
+          ! ls -d /var/tmp/codeclinic-rehearsal.* 2>/dev/null
+      - name: "Case 2: unknown restore error must FAIL (and clean up)"
+        run: |
+          set -uo pipefail
+          sudo env PATH="$PATH" CODECLINIC_ROOT="$PWD" CODECLINIC_BACKUP_ROOT="$RT" CODECLINIC_HEALTH_URL=skip \
+            bash scripts/deploy/operator/stage1-restore-rehearsal.sh "$(git rev-parse HEAD)" host codeclinic-migration.BADROLE > case2.txt 2>&1
+          rc=$?; cat case2.txt
+          [[ $rc != 0 ]] && grep -q '^RESTORE_ERRORS_CLASSIFIED=FAIL' case2.txt && grep -q '^REHEARSAL_FAILED' case2.txt && grep -q '^CLEANUP_VERIFIED=PASS' case2.txt
+          ! grep -q '^STAGE1_RESTORE_REHEARSAL=PASS' case2.txt
+          ! ls -d /var/tmp/codeclinic-rehearsal.* 2>/dev/null
+      - name: "Case 3: production ledger mismatch must FAIL (and clean up)"
+        run: |
+          set -uo pipefail
+          psql "$PROD" -q -c "INSERT INTO _prisma_migrations VALUES (md5('x'), repeat('1',64), now(), '20991231000000_unknown', NULL, NULL, now(), 1)"
+          sudo env PATH="$PATH" CODECLINIC_ROOT="$PWD" CODECLINIC_BACKUP_ROOT="$RT" CODECLINIC_HEALTH_URL=skip \
+            bash scripts/deploy/operator/stage1-restore-rehearsal.sh "$(git rev-parse HEAD)" host codeclinic-migration.OK > case3.txt 2>&1
+          rc=$?; cat case3.txt
+          psql "$PROD" -q -c "DELETE FROM _prisma_migrations WHERE migration_name='20991231000000_unknown'"
+          [[ $rc != 0 ]] && grep -q '^LEDGER_MATCHES_PRODUCTION=FAIL' case3.txt && grep -q '^CLEANUP_VERIFIED=PASS' case3.txt
+          ! ls -d /var/tmp/codeclinic-rehearsal.* 2>/dev/null
+      - name: "Case 4: managed target is refused"
+        run: |
+          set -uo pipefail
+          sudo env PATH="$PATH" CODECLINIC_ROOT="$PWD" CODECLINIC_BACKUP_ROOT="$RT" bash scripts/deploy/operator/stage1-restore-rehearsal.sh "$(git rev-parse HEAD)" managed > case4.txt 2>&1
+          rc=$?; cat case4.txt; [[ $rc == 2 ]] && grep -q '^REHEARSAL_BLOCKED' case4.txt
+      - name: Public log filter shows only fixed words (same filter as the operator workflow)
+        run: |
+          set -euo pipefail
+          for f in case1.txt case2.txt case3.txt; do
+            echo "== $f"; grep -aoE '^[A-Z][A-Z0-9_]{1,60}=(PASS|FAIL|FAILED|DIFF|BLOCKED|COMPLETE|OK)\b|^REHEARSAL_(FAILED|BLOCKED)\b' "$f" | sort -u
+          done
