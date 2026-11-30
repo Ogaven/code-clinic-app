@@ -43,6 +43,26 @@ export default function SchedulingPage() {
   const [prefillPatient,  setPrefillPatient]  = useState<{ id: string; firstName: string; lastName: string; phone: string } | undefined>()
   const [selectedAppt,    setSelectedAppt]    = useState<any | null>(null)
   const [toast,           setToast]           = useState<string | null>(null)
+  const [linkedDate,      setLinkedDate]      = useState<Date | undefined>()
+
+  // Deep links from Practice Intelligence: ?date=YYYY-MM-DD&appointment=<id>
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search)
+    const day = params.get('date')
+    if (day && /^\d{4}-\d{2}-\d{2}$/.test(day)) {
+      const parsed = new Date(day + 'T12:00:00+03:00')
+      if (!Number.isNaN(parsed.getTime())) setLinkedDate(parsed)
+    }
+    const appointmentId = params.get('appointment')
+    if (appointmentId && /^[a-zA-Z0-9-]{1,64}$/.test(appointmentId)) {
+      fetch(`/api-proxy/scheduling/appointments/${encodeURIComponent(appointmentId)}`, {
+        headers: { Authorization: `Bearer ${localStorage.getItem('cc_token')}` },
+      })
+        .then(r => (r.ok ? r.json() : null))
+        .then(appt => { if (appt?.id) setSelectedAppt(appt) })
+        .catch(() => {})
+    }
+  }, [])
 
   useEffect(() => {
     if (!toast) return
@@ -95,6 +115,8 @@ export default function SchedulingPage() {
       <div className="flex-1 overflow-hidden flex flex-col">
         {tab === 'calendar' && (
           <MultiDoctorCalendar
+            key={linkedDate?.toISOString() ?? 'today'}
+            initialDate={linkedDate}
             onBookSlot={handleBookSlot}
             onClickAppointment={setSelectedAppt}
           />

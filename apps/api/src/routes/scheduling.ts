@@ -18,6 +18,10 @@ import { isValidKampalaCalendarDate } from '../utils/practice-kampala-date'
 import { summarizeBookedIntervals } from '../utils/practice-appointment-metrics'
 import { availableMinutes, configuredShift, kampalaClockInstant } from '../utils/practice-capacity-metrics'
 import { logAudit } from '../services/audit.service'
+import { noShowAllowed, stageTimestampUpdates } from '../services/practice-intelligence/lifecycle'
+
+// Statuses that no longer occupy a dentist's time.
+const LIVE_BOOKING_EXCLUDED_STATUSES = ['CANCELLED', 'CANCELLED_RESCHEDULED', 'RESCHEDULED', 'NO_SHOW', 'IMPORTED'] as const
 import { appointmentVisibleToUser, authenticatedDoctorId } from '../lib/doctor-access'
 import { deleteAppointmentPermanently } from '../services/appointment-delete.service'
 import { recordVisitFlag } from '../crm-automation/patient-tags.service'
@@ -301,6 +305,7 @@ const createApptSchema = z.object({
   notes:     z.string().optional(),
   treatmentPlanId: z.string().cuid().optional(),
   notify:    z.boolean().optional(),             // staff toggle — defaults to true (send) when omitted
+  allowOverlap: z.boolean().optional(),          // explicit staff override, e.g. an emergency walk-in
 })
 
 router.post('/appointments', requireAuth, clinicalStaff, validate(createApptSchema), auditLog('appointments'), async (req, res) => {
@@ -333,6 +338,22 @@ router.post('/appointments', requireAuth, clinicalStaff, validate(createApptSche
   })
   if (blocked) { res.status(409).json({ error: 'Doctor is unavailable during this time', reason: blocked.reason }); return }
 
+  // Booking Settings' conflict checking previously applied only to
+  // rescheduling. New bookings now follow the same rule; staff can still
+  // double-book deliberately (e.g. an emergency) with an explicit override.
+  let overlapOverrideOf: string | null = null
+  const overlapSetting = await prisma.appSetting.findUnique({ where: { key: 'allow_overlapping_appointments' } })
+  if (overlapSetting?.value !== 'true') {
+    const conflict = await prisma.appointment.findFirst({
+      where: { doctorId, status: { notIn: [...LIVE_BOOKING_EXCLUDED_STATUSES] }, startAt: { lt: end }, endAt: { gt: start } },
+      select: { id: true, startAt: true, endAt: true },
+    })
+    if (conflict && req.body.allowOverlap !== true) {
+      res.status(409).json({ error: 'This dentist already has a booking at this time', code: 'DOCTOR_CONFLICT', conflictId: conflict.id }); return
+    }
+    overlapOverrideOf = conflict?.id ?? null
+  }
+
   const appointment = await prisma.appointment.create({
     data: { patientId, doctorId, serviceId, startAt: start, endAt: end, notes, createdById: req.user!.id, treatmentPlanId: treatmentPlanId || null },
     include: {
@@ -361,6 +382,9 @@ router.post('/appointments', requireAuth, clinicalStaff, validate(createApptSche
     .catch((e: any) => console.error('[CrmAutomation] exitActiveEnrollments(recall, booked) failed:', e?.message))
 
   logAudit({ userId: req.user!.id, actionType: 'CREATE', entityType: 'APPOINTMENT', entityId: appointment.id, entityName: `${appointment.patient.firstName} ${appointment.patient.lastName} — ${appointment.service.name}`, req })
+  if (overlapOverrideOf) {
+    logAudit({ userId: req.user!.id, actionType: 'CREATE', entityType: 'APPOINTMENT', entityId: appointment.id, entityName: 'Overlapping booking approved by staff', notes: `Overlaps appointment ${overlapOverrideOf}`, severity: 'WARNING', req })
+  }
   res.status(201).json({ ...appointment, service: { ...appointment.service, priceUGX: Number(appointment.service.priceUGX) } })
 })
 
@@ -374,6 +398,7 @@ const rescheduleSchema = z.object({
   notes:       z.string().optional(),
   status:      z.string().optional(),
   notify:      z.boolean().optional(),             // staff toggle — defaults to true (send) when omitted
+  reason:      z.string().max(500).optional(),
 })
 
 const PATCH_VALID_STATUSES = [
@@ -395,6 +420,10 @@ router.patch('/appointments/:id', requireAuth, clinicalStaff, validate(reschedul
 
   if (req.body.status && !PATCH_VALID_STATUSES.includes(req.body.status)) {
     res.status(400).json({ error: 'Invalid status' }); return
+  }
+  if (req.body.status === 'NO_SHOW' && existing.status !== 'NO_SHOW') {
+    const check = noShowAllowed(existing)
+    if (!check.allowed) { res.status(409).json({ error: check.reason, code: 'NO_SHOW_TOO_EARLY' }); return }
   }
 
   const serviceId = req.body.serviceId || existing.serviceId
@@ -418,7 +447,7 @@ router.patch('/appointments/:id', requireAuth, clinicalStaff, validate(reschedul
       const conflict = await prisma.appointment.findFirst({
         where: {
           id: { not: req.params.id },
-          doctorId, status: { notIn: ['CANCELLED'] },
+          doctorId, status: { notIn: [...LIVE_BOOKING_EXCLUDED_STATUSES] },
           startAt: { lt: end }, endAt: { gt: start },
         },
       })
@@ -450,6 +479,13 @@ router.patch('/appointments/:id', requireAuth, clinicalStaff, validate(reschedul
   syncAppointmentToGCal(updated).catch(() => {})
 
   const apptName = `${updated.patient.firstName} ${updated.patient.lastName} — ${updated.service.name}`
+  if (req.body.status && req.body.status !== existing.status) {
+    await recordStatusEvent({
+      appointmentId: updated.id, userId: req.user!.id, from: existing.status, to: req.body.status,
+      reason: typeof req.body.reason === 'string' ? req.body.reason : null,
+      patientName: `${updated.patient.firstName} ${updated.patient.lastName}`,
+    })
+  }
 
   // WhatsApp patient notification + staff notification (fire-and-forget)
   if (req.body.status === 'CANCELLED') {
@@ -471,6 +507,23 @@ router.patch('/appointments/:id', requireAuth, clinicalStaff, validate(reschedul
   res.json({ ...updated, service: { ...updated.service, priceUGX: Number(updated.service.priceUGX) } })
 })
 
+// Structured status history for Practice Intelligence: one row per real
+// transition with the previous status, the new status, actor, time and reason.
+async function recordStatusEvent(params: { appointmentId: string; userId: string; from: string; to: string; reason?: string | null; patientName?: string }) {
+  try {
+    await prisma.auditLog.create({ data: {
+      userId: params.userId, action: 'STATUS_CHANGE', resource: 'APPOINTMENT_STATUS', resourceId: params.appointmentId,
+      entityType: 'APPOINTMENT', entityId: params.appointmentId, entityName: params.patientName ?? null,
+      actionType: 'STATUS_CHANGE',
+      fieldChanges: JSON.stringify({ before: { status: params.from }, after: { status: params.to } }),
+      notes: params.reason?.trim().slice(0, 500) || null,
+      severity: params.to === 'CANCELLED' || params.to === 'NO_SHOW' ? 'WARNING' : 'INFO',
+    } })
+  } catch (error) {
+    console.error('[StatusEvent] Unable to record status history:', (error as Error)?.message)
+  }
+}
+
 // ─── Status change ────────────────────────────────────────────────────────────
 router.patch('/appointments/:id/status', requireAuth, auditLog('appointments'), async (req, res) => {
   // New clinical flow stages + legacy statuses for backward compat
@@ -485,7 +538,10 @@ router.patch('/appointments/:id/status', requireAuth, auditLog('appointments'), 
   const { status } = req.body
   if (!validStatuses.includes(status)) { res.status(400).json({ error: 'Invalid status' }); return }
 
-  const existing = await prisma.appointment.findUnique({ where: { id: req.params.id }, select: { id: true, status: true, doctorId: true } })
+  const existing = await prisma.appointment.findUnique({
+    where: { id: req.params.id },
+    select: { id: true, status: true, doctorId: true, startAt: true, arrivedAt: true, withProviderAt: true, departedAt: true },
+  })
   if (!existing || !(await appointmentVisibleToUser(prisma, req.user!, req.params.id))) {
     res.status(404).json({ error: 'Appointment not found' }); return
   }
@@ -501,12 +557,32 @@ router.patch('/appointments/:id/status', requireAuth, auditLog('appointments'), 
     res.status(409).json({ error: `Transition from ${existing.status} to ${status} is not allowed` }); return
   }
 
-  // Record stage timestamps as patient progresses through the flow
+  // A no-show can only be recorded after the start time plus a grace period,
+  // and never for a patient who has already arrived.
+  if (status === 'NO_SHOW') {
+    const check = noShowAllowed(existing)
+    if (!check.allowed) { res.status(409).json({ error: check.reason, code: 'NO_SHOW_TOO_EARLY' }); return }
+  }
+
+  // Re-submitting the current status (double click, retry) changes nothing and
+  // repeats no notification, invoice or attendance side effect.
+  if (existing.status === status) {
+    const current = await prisma.appointment.findUnique({
+      where: { id: req.params.id },
+      include: {
+        patient: { select: { id: true, firstName: true, lastName: true, phone: true } },
+        doctor:  { include: { user: { select: { id: true, firstName: true, lastName: true, email: true } } } },
+        service: true,
+      },
+    })
+    res.json({ ...current, service: current ? { ...current.service, priceUGX: Number(current.service.priceUGX) } : null, unchanged: true })
+    return
+  }
+
+  // Record stage timestamps as the patient progresses. The first arrival and
+  // seating instants are preserved; checkout records the final departure.
   const now = new Date()
-  const timestampData: Record<string, Date> = {}
-  if (status === 'ARRIVED' || status === 'CHECKED_IN') timestampData.arrivedAt = now
-  if (status === 'WITH_PROVIDER' || status === 'IN_CHAIR') timestampData.withProviderAt = now
-  if (status === 'DEPARTED' || status === 'COMPLETED' || status === 'SESSION_COMPLETE') timestampData.departedAt = now
+  const timestampData = stageTimestampUpdates(status, existing, now)
 
   let appointment: any
   try {
@@ -524,6 +600,12 @@ router.patch('/appointments/:id/status', requireAuth, auditLog('appointments'), 
     if (e?.code === 'P2025') { res.status(404).json({ error: 'Appointment not found' }); return }
     res.status(500).json({ error: 'Failed to update appointment status' }); return
   }
+
+  await recordStatusEvent({
+    appointmentId: appointment.id, userId: req.user!.id, from: existing.status, to: status,
+    reason: typeof req.body.reason === 'string' ? req.body.reason : null,
+    patientName: `${appointment.patient.firstName} ${appointment.patient.lastName}`,
+  })
 
   // ─── Log to PatientActivity ─────────────────────────────────────────────
   const statusLabels: Record<string, string> = {

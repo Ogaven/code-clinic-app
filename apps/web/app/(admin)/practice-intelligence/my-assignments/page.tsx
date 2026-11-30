@@ -19,6 +19,7 @@ export default function MyPracticeIntelligenceAssignments() {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [findings, setFindings] = useState<Record<string, string>>({})
+  const [outcomes, setOutcomes] = useState<Record<string, string>>({})
   const [busy, setBusy] = useState<string | null>(null)
   const load = useCallback(async () => {
     const token = localStorage.getItem('cc_token')
@@ -56,7 +57,7 @@ export default function MyPracticeIntelligenceAssignments() {
       const response = await fetch('/api-proxy/practice-intelligence-tasks/my-assignments/' + encodeURIComponent(task.id) + '/complete', {
         method: 'POST',
         headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ findings: notes }),
+        body: JSON.stringify({ findings: notes, ...(outcomes[task.id] ? { outcome: outcomes[task.id] } : {}) }),
       })
       if (!response.ok) throw new Error('Unable to complete investigation (' + response.status + ').')
       await load()
@@ -89,6 +90,16 @@ export default function MyPracticeIntelligenceAssignments() {
               <div className="mt-3 space-y-2">
                 <label className="block text-sm font-medium">Investigation findings (required)
                   <textarea maxLength={2000} rows={3} value={findings[task.id] ?? ''} onChange={event => setFindings(previous => ({ ...previous, [task.id]: event.target.value }))} className="mt-1 block w-full rounded-lg border border-gray-300 bg-transparent p-2" />
+                </label>
+                <label className="block text-sm font-medium">Outcome
+                  <select value={outcomes[task.id] ?? ''} onChange={event => setOutcomes(previous => ({ ...previous, [task.id]: event.target.value }))} className="mt-1 block w-full rounded-lg border border-gray-300 bg-transparent p-2 text-sm">
+                    <option value="">Not specified</option>
+                    <option value="RESOLVED">Resolved</option>
+                    <option value="BOOKED">Appointment booked</option>
+                    <option value="CONTACTED">Patient contacted</option>
+                    <option value="NO_RESPONSE">No response</option>
+                    <option value="NOT_APPLICABLE">Not applicable</option>
+                  </select>
                 </label>
                 <button type="button" disabled={busy !== null || !findings[task.id]?.trim()} onClick={() => void complete(task)} className="rounded-lg border border-clinic-blue px-4 py-2 text-sm font-semibold text-clinic-blue disabled:opacity-50">Mark investigation completed</button>
                 <p className="text-xs text-gray-500">Only mark complete after investigating. This records findings without changing clinic operations.</p>

@@ -131,11 +131,18 @@ export default function BookingDrawer({ open, onClose, prefillDoctorId, prefillS
     try {
       const startAt = new Date(`${selDate}T${selTime}:00+03:00`).toISOString()
       const endAt   = new Date(new Date(startAt).getTime() + selDuration * 60000).toISOString()
-      const res  = await fetch(`${API}/scheduling/appointments`, {
+      const book = (allowOverlap: boolean) => fetch(`${API}/scheduling/appointments`, {
         method: 'POST', headers,
-        body: JSON.stringify({ patientId: selPatient.id, doctorId: selDoctor.id, serviceId: selService.id, startAt, endAt, notes, notify: notifyPatient }),
+        body: JSON.stringify({ patientId: selPatient.id, doctorId: selDoctor.id, serviceId: selService.id, startAt, endAt, notes, notify: notifyPatient, ...(allowOverlap ? { allowOverlap: true } : {}) }),
       })
-      const data = await res.json()
+      let res  = await book(false)
+      let data = await res.json()
+      // Conflict checking is on: staff may still double-book deliberately (e.g. an emergency walk-in).
+      if (res.status === 409 && data.code === 'DOCTOR_CONFLICT' &&
+          window.confirm(`${data.error}. Book this overlapping appointment anyway (for example, an emergency walk-in)?`)) {
+        res  = await book(true)
+        data = await res.json()
+      }
       if (!res.ok) { setError(data.error || 'Booking failed'); return }
       window.dispatchEvent(new Event('appointment-updated'))
       onBooked?.()
