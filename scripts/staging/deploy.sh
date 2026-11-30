@@ -15,7 +15,7 @@ exec 9>"$LOCK"; flock -n 9 || fail 'another staging operation is running'
 prod_before=$(prod_fingerprint)
 status "PROD_BEFORE health=$(prod_health)"
 mem_avail=$(awk '/MemAvailable/{print int($2/1024)}' /proc/meminfo)
-(( mem_avail >= 1800 )) || blocked "only ${mem_avail} MB RAM available; not building next to production now"
+(( mem_avail >= ${STAGING_BUILD_MIN_MEM_MB:-3500} )) || blocked "only ${mem_avail} MB RAM available; not building next to production now"
 
 # 1. Source: a staging-only mirror (production's git checkout is not used).
 [[ -d $STAGING_REPO ]] || git clone --quiet --mirror "$GITHUB_REPO" "$STAGING_REPO"
@@ -27,14 +27,14 @@ git --git-dir="$STAGING_REPO" archive "$sha" | tar -x -C "$release"
 chown -R "$STAGING_USER:$STAGING_USER" "$release"
 status "RELEASE ${release##*/}"
 
-# 2. Build inside a capped sandbox (2.5 GB RAM, 1.5 CPUs, idle I/O priority).
+# 2. Build inside a capped sandbox (3 GB RAM, 1.5 CPUs, idle I/O priority); same 2 GB heap as production builds.
 set -a; source "$STAGING_ENV_DIR/web.env"; set +a
-as_staging 2500M 150% --working-directory="$release" /bin/bash -euo pipefail -c "
+as_staging 3000M 150% --working-directory="$release" --setenv=NODE_OPTIONS=--max-old-space-size=2048 /bin/bash -euo pipefail -c "
   pnpm install --frozen-lockfile --prefer-offline >/dev/null
   pnpm rebuild prisma @prisma/engines @prisma/client >/dev/null
   pnpm --filter database exec prisma generate >/dev/null
   pnpm --filter api build >/dev/null
-  cd apps/web && API_URL='$API_URL' NEXT_PUBLIC_APP_ENV=staging NODE_OPTIONS=--max-old-space-size=1536 ./node_modules/.bin/next build >/dev/null
+  cd apps/web && API_URL='$API_URL' NEXT_PUBLIC_APP_ENV=staging ./node_modules/.bin/next build >/dev/null
 " || fail 'build failed (see sealed output)'
 ln -sfn "$STAGING_UPLOADS" "$release/apps/api/uploads"
 status 'STAGING_BUILD=OK'
