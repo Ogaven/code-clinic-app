@@ -1,3 +1,8 @@
+import { validateVerifiedTemplate } from './verified-templates'
+import { claimWhatsAppSend } from './outbound-claim'
+import { hasOpenWhatsAppWindow, WhatsAppWindowClosedError } from './customer-service-window'
+import { sendTrackedWhatsAppReply } from './delivery-status'
+import { classifyNonPatientEnquiry, JOB_ENQUIRY_REPLY, SUPPLIER_ENQUIRY_REPLY } from '../../crm-automation/non-patient-enquiry'
 import { getAgentReplyV2OpenAI } from '../agent/agent.service'
 import { isAgentEnabled, takeoverConversation } from '../takeover/takeover.service'
 import { setBookingState } from '../booking/booking.state'
@@ -232,7 +237,8 @@ async function processInboundLocked(from: string, text: string, wamid: string, p
         await recordConsent({ patientId: patient.id, channel: 'WHATSAPP', status: 'OPT_OUT', source: 'INBOUND_KEYWORD' })
       }
       await sendWhatsAppMessage(from,
-        `You've been unsubscribed from automated appointment reminders and updates from Code Clinic.\n\nIf you change your mind, reply START at any time. You can still message us whenever you need help 😊`
+        `You've been unsubscribed from automated appointment reminders and updates from Code Clinic.\n\nIf you change your mind, reply START at any time. You can still message us whenever you need help 😊`,
+        wamid
       )
       return
     }
@@ -245,7 +251,8 @@ async function processInboundLocked(from: string, text: string, wamid: string, p
         await recordConsent({ patientId: patient.id, channel: 'WHATSAPP', status: 'OPT_IN', source: 'INBOUND_KEYWORD' })
       }
       await sendWhatsAppMessage(from,
-        `Welcome back! 😊 You've been re-subscribed to appointment reminders and updates from Code Clinic.`
+        `Welcome back! 😊 You've been re-subscribed to appointment reminders and updates from Code Clinic.`,
+        wamid
       )
       return
     }
@@ -255,7 +262,7 @@ async function processInboundLocked(from: string, text: string, wamid: string, p
       where: {
         phoneNumber: from,
         channel:     'WHATSAPP',
-        status:      'ACTIVE',
+        status:      { in: ['ACTIVE', 'HUMAN_TAKEOVER'] },
       },
       orderBy: { createdAt: 'desc' },
     })
@@ -296,7 +303,7 @@ async function processInboundLocked(from: string, text: string, wamid: string, p
     // agent) already replies to this same inbound message in real time
     // through the normal pipeline; sending a second "thanks for reaching
     // out" would be a duplicate.
-    if (!patient) {
+    if (!patient && !classifyNonPatientEnquiry(text)) {
       await findOrCreateLeadForChannel({
         where:      { phone: from, status: { notIn: ['CONVERTED', 'LOST'] } },
         createData: { phone: from, source: 'WHATSAPP', status: 'NEW', stage: 'NEW', lastMessage: text },
@@ -384,10 +391,10 @@ async function processInboundLocked(from: string, text: string, wamid: string, p
         return
       }
       const greeting = `Hello 😊 Thanks for reaching out to Code Clinic, this is Sarah. How may I brighten your smile today?`
-      await prisma.aiMessage.create({
+      const outgoing = await prisma.aiMessage.create({
         data: { conversationId: conversation.id, role: 'AGENT', content: greeting },
       })
-      await sendWhatsAppMessage(from, greeting, wamid, false)
+      await sendTrackedWhatsAppReply(outgoing.id, () => sendWhatsAppMessage(from, greeting, wamid, false))
       return
     }
 
@@ -415,14 +422,14 @@ async function processInboundLocked(from: string, text: string, wamid: string, p
       if (confirmationClassification) {
         const pending = await findPendingConfirmation(patient.id)
         if (pending) {
-          const { replyText } = await applyConfirmationReply({
+          const { replyText, messageId } = await applyConfirmationReply({
             classification: confirmationClassification,
             conversationId: conversation.id,
             appointmentId:  pending.appointmentId,
             patientName:    `${patient.firstName} ${patient.lastName}`,
             phone:          from,
           })
-          await sendWhatsAppMessage(from, replyText, wamid, false)
+          await sendTrackedWhatsAppReply(messageId, () => sendWhatsAppMessage(from, replyText, wamid, false))
           console.log(`[ApptConfirmation] Reply fast-path: ${patient.firstName} ${patient.lastName} -> ${confirmationClassification}`)
           return
         }
@@ -480,10 +487,10 @@ async function processInboundLocked(from: string, text: string, wamid: string, p
           }
 
           const reply = `Great! We'll see you tomorrow 😊 If anything changes, just let me know!`
-          await prisma.aiMessage.create({
+          const outgoing = await prisma.aiMessage.create({
             data: { conversationId: conversation.id, role: 'AGENT', content: reply },
           })
-          await sendWhatsAppMessage(from, stripMarkdown(reply), wamid, false)
+          await sendTrackedWhatsAppReply(outgoing.id, () => sendWhatsAppMessage(from, stripMarkdown(reply), wamid, false))
           return
         }
 
@@ -511,10 +518,10 @@ async function processInboundLocked(from: string, text: string, wamid: string, p
           }
 
           const reply = `No problem! Let me help you find another time. What day works best for you? 😊`
-          await prisma.aiMessage.create({
+          const outgoing = await prisma.aiMessage.create({
             data: { conversationId: conversation.id, role: 'AGENT', content: reply },
           })
-          await sendWhatsAppMessage(from, stripMarkdown(reply), wamid, false)
+          await sendTrackedWhatsAppReply(outgoing.id, () => sendWhatsAppMessage(from, stripMarkdown(reply), wamid, false))
           notifyJulian(from, `📅 ${patient.firstName} ${patient.lastName} wants to reschedule — replied to reminder: "${text.slice(0, 200)}". Sarah is handling rebooking.`).catch(() => {})
           return
         }
@@ -538,10 +545,10 @@ async function processInboundLocked(from: string, text: string, wamid: string, p
           }
 
           const reply = `Understood! I've cancelled your appointment. If you'd like to book again in the future, just let us know 😊`
-          await prisma.aiMessage.create({
+          const outgoing = await prisma.aiMessage.create({
             data: { conversationId: conversation.id, role: 'AGENT', content: reply },
           })
-          await sendWhatsAppMessage(from, stripMarkdown(reply), wamid, false)
+          await sendTrackedWhatsAppReply(outgoing.id, () => sendWhatsAppMessage(from, stripMarkdown(reply), wamid, false))
 
           // Mandatory safeguard (2026-08-27): a real appointment was auto-cancelled
           // via a misread reminder reply and went unnoticed until the patient
@@ -598,16 +605,18 @@ async function processInboundLocked(from: string, text: string, wamid: string, p
       const buttonHandler = buttonReplies[btLower]
       if (buttonHandler) {
         const buttonResponse = await buttonHandler()
-        await prisma.aiMessage.create({
+        const outgoing = await prisma.aiMessage.create({
           data: { conversationId: conversation.id, role: 'AGENT', content: buttonResponse },
         })
-        await sendWhatsAppMessage(from, stripMarkdown(buttonResponse), undefined, false)
+        await sendTrackedWhatsAppReply(outgoing.id, () => sendWhatsAppMessage(from, stripMarkdown(buttonResponse), wamid, false))
         return
       }
     }
 
     // ── 7. Get Sarah's reply from OpenAI ───────────────────────────────────────
-    const agentReply = await getAgentReplyV2OpenAI(conversation.id, from, text)
+    const agentReply = classifyNonPatientEnquiry(text) === 'JOB' ? JOB_ENQUIRY_REPLY
+      : classifyNonPatientEnquiry(text) === 'SUPPLIER' ? SUPPLIER_ENQUIRY_REPLY
+      : await getAgentReplyV2OpenAI(conversation.id, from, text)
 
     // ── 7b. Rating detection ─────────────────────────────────────────────────
     // If patient sends a bare 1–5 number (or "X stars"), persist as PatientFeedback.
@@ -677,8 +686,22 @@ async function processInboundLocked(from: string, text: string, wamid: string, p
       }
     }
 
+    // A provider failure can race with a staff takeover. In that case the
+    // agent deliberately returns an empty response; never persist or send it.
+    if (!agentReply?.trim()) return
+
+    // Re-check ownership after the asynchronous AI request. Staff may have
+    // taken over while Sarah was generating her reply.
+    const currentConversation = await prisma.aiConversation.findUnique({
+      where: { id: conversation.id },
+      select: { agentEnabled: true },
+    })
+    // Staff ownership always wins, including when the AI provider returns
+    // a generic fallback. Never send automated replies during human takeover.
+    if (!currentConversation?.agentEnabled) return
+
     // ── 9. Persist Sarah's reply ──────────────────────────────────────────────
-    await prisma.aiMessage.create({
+    const outgoing = await prisma.aiMessage.create({
       data: {
         conversationId: conversation.id,
         role:           'AGENT',
@@ -689,11 +712,9 @@ async function processInboundLocked(from: string, text: string, wamid: string, p
     // ── 10. Deliver Sarah's reply ─────────────────────────────────────────────
     // Kenya number gets its own phone_number_id; Uganda (and all others) go through
     // sendWhatsAppMessage which now routes via Meta Cloud API directly.
-    if (phoneNumberId === '1163288503545718') {
-      await sendWhatsAppMessageDirect(from, stripMarkdown(agentReply), phoneNumberId, false)
-    } else {
-      await sendWhatsAppMessage(from, stripMarkdown(agentReply), wamid, false)
-    }
+    await sendTrackedWhatsAppReply(outgoing.id, () => phoneNumberId === '1163288503545718'
+      ? sendWhatsAppMessageDirect(from, stripMarkdown(agentReply), phoneNumberId, false, wamid)
+      : sendWhatsAppMessage(from, stripMarkdown(agentReply), wamid, false))
 
   } catch (err) {
     console.error('[WhatsApp] processInbound error:', err)
@@ -702,18 +723,24 @@ async function processInboundLocked(from: string, text: string, wamid: string, p
 
 // Exported so schedulers (reminder, followup) can send outbound WhatsApp messages.
 // Routes through Meta Cloud API directly. Throws on failure — callers must catch.
-export async function sendWhatsAppMessage(to: string, body: string, _replyToMessageId?: string, logToConversation: boolean = true): Promise<string> {
+export async function sendWhatsAppMessage(to: string, body: string, replyToMessageId?: string, logToConversation: boolean = true, intentKey?: string): Promise<string> {
   const phoneNumberId = process.env.WHATSAPP_PHONE_NUMBER_ID
   if (!phoneNumberId) throw new Error('Missing WHATSAPP_PHONE_NUMBER_ID env var')
-  return sendWhatsAppMessageDirect(to, body, phoneNumberId, logToConversation)
+  return sendWhatsAppMessageDirect(to, body, phoneNumberId, logToConversation, replyToMessageId, intentKey)
 }
 
 // Direct Meta Cloud API send — used for numbers not provisioned on Africa's Talking.
 // Sends from the given phoneNumberId using WHATSAPP_TOKEN. Zero AT involvement.
 // Throws on any failure (Meta API error or network error) so callers can surface it.
-export async function sendWhatsAppMessageDirect(to: string, body: string, phoneNumberId: string, logToConversation: boolean = true): Promise<string> {
+export async function sendWhatsAppMessageDirect(to: string, body: string, phoneNumberId: string, logToConversation: boolean = true, inboundMessageId?: string, intentKey?: string): Promise<string> {
+  if (!inboundMessageId?.startsWith('wamid.') && (phoneNumberId !== process.env.WHATSAPP_PHONE_NUMBER_ID || !await hasOpenWhatsAppWindow(to))) {
+    throw new WhatsAppWindowClosedError()
+  }
   const token = process.env.WHATSAPP_TOKEN
   if (!token) throw new Error('Missing WHATSAPP_TOKEN env var')
+
+  await claimWhatsAppSend(phoneNumberId, to, 'text', body.trim())
+  if (intentKey) await claimWhatsAppSend(phoneNumberId, to, 'intent', intentKey, 48 * 60 * 60 * 1000)
 
   const normalizedTo = to.startsWith('+') ? to.slice(1) : to
 
@@ -727,14 +754,22 @@ export async function sendWhatsAppMessageDirect(to: string, body: string, phoneN
     error?:    { message: string; code: number; error_subcode?: number }
   }
 
-  // Meta can return HTTP 200 with an error object — treat this as a real failure
-  if (json.error) {
-    const detail = `#${json.error.code} ${json.error.message}`
+  // Meta may reject a send with a non-2xx response, an error object,
+  // or an unexpected success payload lacking the accepted message ID.
+  // None of these is proof that the recipient received the message.
+  if (!res.ok || json.error) {
+    const detail = json.error
+      ? `#${json.error.code} ${json.error.message}`
+      : `HTTP ${res.status} (no Meta message acceptance confirmed)`
     console.error(`[WhatsApp Direct] FAILED to +${normalizedTo}:`, detail)
     throw new Error(detail)
   }
 
-  const msgId = json.messages?.[0]?.id ?? 'unknown'
+  const msgId = json.messages?.[0]?.id
+  if (!msgId) {
+    console.error('[WhatsApp Direct] Meta response missing accepted message ID')
+    throw new Error('WhatsApp delivery not confirmed: Meta returned no message ID')
+  }
   console.log(`[WhatsApp Direct] Sent to +${normalizedTo}: ${body.slice(0, 60)}… (msgId: ${msgId})`)
   logOutboundMessage(to, body, classifyMessage(body))
   if (logToConversation) logAgentMessageToConversation(to, body, msgId !== 'unknown' ? msgId : undefined)
@@ -793,9 +828,11 @@ export async function maybeNotifyStaff(
 
     await Promise.all(
       staff.map(async u => {
+        const inboxChannel = channel.toLowerCase()
+        const destination = `?channel=${encodeURIComponent(inboxChannel)}&conv=${encodeURIComponent(conversationId)}`
         const href = u.role === 'RECEPTIONIST'
-          ? `/receptionist/ai-suite/inbox?phone=${encodeURIComponent(phone)}`
-          : `/ai-suite/inbox?phone=${encodeURIComponent(phone)}`
+          ? `/receptionist/ai-suite/inbox${destination}`
+          : `/ai-suite/inbox${destination}`
         await prisma.notification.create({
           data: { userId: u.id, type: 'MESSAGE', title, body, href, isRead: false },
         })
@@ -808,9 +845,9 @@ export async function maybeNotifyStaff(
 }
 
 // Send a WhatsApp template message via Meta Cloud API directly.
-// All cc_* templates are APPROVED in Meta. Callers must provide their own freeform
-// fallback on throw — the throw-on-error contract is preserved from the old AT path.
-// Returns the Meta wamid (or 'unknown') so callers that suppress the internal
+// Template names are purpose-mapped by callers. A send failure may be ambiguous,
+// so callers must not send a different message as an automatic retry.
+// Returns a valid Meta wamid so callers that suppress the internal
 // conversation log (logToConversation: false) can still attach it to their own
 // manually-created AiMessage row for delivery-status webhook correlation.
 export async function sendWhatsAppTemplate(
@@ -819,12 +856,17 @@ export async function sendWhatsAppTemplate(
   params: string[],
   logToConversation: boolean = true,
   phoneNumberIdOverride?: string,
+  intentKey?: string,
 ): Promise<string> {
   const token         = process.env.WHATSAPP_TOKEN
   const phoneNumberId = phoneNumberIdOverride ?? process.env.WHATSAPP_PHONE_NUMBER_ID
   if (!token || !phoneNumberId) {
     throw new Error('Missing WHATSAPP_TOKEN or WHATSAPP_PHONE_NUMBER_ID')
   }
+
+  validateVerifiedTemplate(templateName, params)
+  await claimWhatsAppSend(phoneNumberId, to, 'template', [templateName, params])
+  if (intentKey) await claimWhatsAppSend(phoneNumberId, to, 'intent', intentKey, 48 * 60 * 60 * 1000)
 
   const normalizedTo = to.startsWith('+') ? to.slice(1) : to
   const components   = params.length > 0 ? [{
@@ -848,13 +890,16 @@ export async function sendWhatsAppTemplate(
     error?:    { message: string; code: number }
   }
 
-  if (json.error) {
-    const detail = `#${json.error.code} ${json.error.message}`
+  if (!res.ok || json.error) {
+    const detail = json.error ? `#${json.error.code} ${json.error.message}` : `HTTP ${res.status} (no Meta template acceptance confirmed)`
     console.error(`[WhatsApp] Template '${templateName}' failed:`, detail)
     throw new Error(detail)
   }
 
-  const msgId = json.messages?.[0]?.id ?? 'unknown'
+  const msgId = json.messages?.[0]?.id
+  if (!msgId || !msgId.startsWith('wamid.')) {
+    throw new Error('WhatsApp template acceptance unconfirmed: Meta returned no valid message ID')
+  }
   console.log(`[WhatsApp] Template '${templateName}' sent to +${normalizedTo} (wamid: ${msgId})`)
   const logText = `[Template: ${templateName}] ${params.join(' | ')}`
   logOutboundMessage(to, logText, templateName)

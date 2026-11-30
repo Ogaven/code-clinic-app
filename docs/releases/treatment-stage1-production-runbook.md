@@ -8,7 +8,7 @@
 - [ ] Confirm the exact production droplet, app revision, database connection target and migration status without exposing credentials in logs.
 - [ ] Verify a **current** patient database backup (not just an older VM snapshot), successful backup completion, restore instructions and a non-production restore validation. Do not create paid infrastructure or enable paid backups without explicit approval.
 - [ ] Review the Stage 1 migration `20261026102000_treatment_stage1_coordination` against production migration history and current schema; confirm it has not already been applied.
-- [ ] Resolve the event-retention decision: `treatment_follow_up_events.treatmentPlanId` currently has `ON DELETE CASCADE`. Deleting a treatment plan therefore also deletes its event history. Choose and review a policy before changing either the SQL migration or Prisma relation.
+- [ ] Verify the retention migration `20261130130000_treatment_followup_audit_retention` and approve the policy that preserves treatment plans with recorded history. Verify intended behavior for plan and patient deletion on an isolated copy.
 - [ ] Confirm the production deployment operator has a documented rollback route and maintenance window.
 
 ## Deployment automation finding (verified from repository)
@@ -27,7 +27,7 @@ The separate SQL Migration Replay job still fails on an empty database: the earl
 
 ## Stage 1 SQL review — static findings only
 
-The pending SQL adds five columns to `treatment_plans`, two indexes there, and the `treatment_follow_up_events` table with two further indexes. It does not include a data backfill, delete existing rows or modify the existing treatment status and appointment columns. The new non-null `clinicalReviewRequired` flag has a `DEFAULT false`, so historical rows receive a default value when the migration applies. The new event table has an FK to `treatment_plans` with `ON DELETE CASCADE`; clinical retention approval remains required. This is **source review**, not a successful migration rehearsal, schema drift assessment or production verification.
+The pending SQL adds five columns to `treatment_plans`, two indexes there, and the `treatment_follow_up_events` table with two further indexes. It does not include a data backfill, delete existing rows or modify the existing treatment status and appointment columns. The new non-null `clinicalReviewRequired` flag has a `DEFAULT false`, so historical rows receive a default value when the migration applies. The retention migration replaces the initial cascading foreign key with a restrictive foreign key and adds a trigger rejecting edits, deletes and truncation of the event table. Apply both reviewed migrations before the application release. This is **source review**, not a successful migration rehearsal, schema drift assessment or production verification.
 
 Before executing SQL: check `_prisma_migrations` for prior attempts and checksums, verify expected `treatment_plans` structure, ensure none of the new fields/table/indexes already exist under conflicting definitions, and rehearse on a separately isolated baseline with a recoverable backup. Do not automatically resolve migration conflicts or reset production data.
 
@@ -45,6 +45,14 @@ Before executing SQL: check `_prisma_migrations` for prior attempts and checksum
 ## Staging safety finding
 
 The repository also has `.github/workflows/staging.yml`, triggered by pushes to `staging`. It uses a separate staging host and executes `git reset --hard origin/staging`, builds API/web and runs `pm2 restart all`. **Do not push or merge this branch into staging yet.** Before using staging for clinical acceptance, verify its database URL is separate from production, it contains only authorized/de-identified test data, its migration state is understood, and the staging server's existing changes can safely be replaced. A separate host alone does not prove database isolation.
+
+## Queue reconciliation and metrics
+
+- Overview counts the pipeline response’s scheduled `followUps`. Before Stage 1 this included every scheduled plan with a status other than Completed, Cancelled or Declined. The existing Treatment Pipeline’s Needs Review badge adds Consulted plans created over 60 days ago and specified later stages last updated over 90 days ago. Those are separate calculations with different criteria.
+- Run `scripts/deploy/treatment-followup-readonly-counts.sql` to reconcile both legacy counts on the approved production database. Historical figures from October are unverified today.
+- The current-case candidate rule uses scheduled cases, recent nonterminal cases within 30 Kampala calendar days, and cases with coordination history. Decisions of Declined or Deferred and clinical holds are outside the routine assignment denominator. Verify this candidate rule and treatment eligibility with clinic leadership before using the figures as performance measures.
+- The assignment denominator is every current unresolved routine case, regardless of whether a deadline exists. The numerator requires an active eligible owner and a documented next action.
+- On-time performance uses elapsed deadlines in the past 30 Kampala calendar days. It includes verified on-time and late completions, overdue open cases and original deadlines changed after they elapsed. Historical completions without recorded deadline evidence are unavailable.
 
 ## 3. Clinical acceptance scenarios
 

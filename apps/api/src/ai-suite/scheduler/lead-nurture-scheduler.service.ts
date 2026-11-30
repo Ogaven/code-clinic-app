@@ -1,3 +1,4 @@
+import { acceptedWhatsAppMessage } from '../whatsapp/delivery-status'
 import { sendWhatsAppMessage } from '../whatsapp/whatsapp.service'
 import { prisma } from '../../lib/prisma'
 
@@ -25,7 +26,25 @@ export async function checkAndSendLeadNurtureMessages(): Promise<void> {
 
   for (const msg of due) {
     try {
-      await sendWhatsAppMessage(msg.patient.phone, msg.content)
+      // Never send a generic nurture nudge over an unanswered patient question.
+      // The lead may have replied after this reminder was originally scheduled.
+      const conversations = await prisma.aiConversation.findMany({
+        where: { patientId: msg.patient.id, channel: 'WHATSAPP' },
+        select: { id: true, agentEnabled: true, status: true },
+      })
+      const activeIds = conversations.filter(c => c.status === 'ACTIVE').map(c => c.id)
+      const staffControlled = conversations.some(c => c.status === 'ACTIVE' && !c.agentEnabled)
+      const latestMessage = activeIds.length ? await prisma.aiMessage.findFirst({
+        where: { conversationId: { in: activeIds }, role: { in: ['USER', 'AGENT'] } },
+        orderBy: { createdAt: 'desc' },
+        select: { role: true, createdAt: true },
+      }) : null
+      if (staffControlled || (latestMessage?.role === 'USER')) {
+        console.log('[LeadNurture] Skipping scheduled reminder: patient replied or staff controls conversation')
+        await prisma.aiScheduledMessage.update({ where: { id: msg.id }, data: { sent: true } })
+        continue
+      }
+      const wamid = await sendWhatsAppMessage(msg.patient.phone, msg.content, undefined, false)
 
       await prisma.aiScheduledMessage.update({
         where: { id: msg.id },
@@ -50,7 +69,7 @@ export async function checkAndSendLeadNurtureMessages(): Promise<void> {
       }
 
       await prisma.aiMessage.create({
-        data: { conversationId: conv.id, role: 'AGENT', content: msg.content },
+        data: { conversationId: conv.id, role: 'AGENT', content: msg.content, ...acceptedWhatsAppMessage(wamid) },
       })
 
       console.log(`[LeadNurture] Sent to ${msg.patient.firstName} (${msg.patient.phone})`)

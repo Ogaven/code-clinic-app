@@ -33,6 +33,13 @@ git reset --hard "$TARGET_SHA" --quiet || die "could not check out $TARGET_SHA"
 ACTUAL_SHA=$(git rev-parse HEAD)
 [ "$ACTUAL_SHA" = "$TARGET_SHA" ] || die "checked-out SHA $ACTUAL_SHA does not match requested $TARGET_SHA"
 
+# Recheck the exact ledger before cutover, allowing only the known historical baseline.
+log "Checking database migration ledger before API cutover..."
+umask 077
+verify_dir=$(mktemp -d /root/codeclinic-migration-verify.XXXXXX) || die "cannot create private verification directory"
+git archive "$TARGET_SHA" packages/database/prisma scripts/deploy/production-migrations.cjs | tar -x -C "$verify_dir" || die "cannot stage migration verification"
+node "$verify_dir/scripts/deploy/production-migrations.cjs" "$verify_dir" verify || die "database ledger verification failed; live API untouched"
+
 log "Regenerating Prisma client against current schema..."
 packages/database/node_modules/.bin/prisma generate --schema=packages/database/prisma/schema.prisma \
   || die "prisma generate failed — live API dist untouched"

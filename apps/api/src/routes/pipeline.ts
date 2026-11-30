@@ -159,7 +159,7 @@ router.get('/treatment', requireAuth, async (req, res) => {
     const plans = await prisma.treatmentPlan.findMany({
       where: doctorId ? { doctorId } : {},
       include: {
-        patient: { select: { id: true, firstName: true, lastName: true, patientNumber: true } },
+        patient: { select: { id: true, firstName: true, lastName: true, patientNumber: true, phone: true } },
         doctor: { include: { user: { select: { firstName: true, lastName: true } } } },
         appointments: { select: { status: true, createdAt: true } },
       },
@@ -168,13 +168,13 @@ router.get('/treatment', requireAuth, async (req, res) => {
 
     // Batch-fetch services referenced by any plan
     const serviceIds = [...new Set(plans.map(p => p.serviceId).filter(Boolean))] as string[]
-    const serviceMap = new Map<string, string>()
+    const serviceMap = new Map<string, { name: string; category: string }>()
     if (serviceIds.length > 0) {
       const services = await prisma.service.findMany({
         where:  { id: { in: serviceIds } },
-        select: { id: true, name: true },
+        select: { id: true, name: true, category: true },
       })
-      services.forEach(s => serviceMap.set(s.id, s.name))
+      services.forEach(s => serviceMap.set(s.id, s))
     }
 
     // Batch-fetch most recent non-cancelled appointment per patient to surface doctor name
@@ -207,13 +207,14 @@ router.get('/treatment', requireAuth, async (req, res) => {
       const value     = Number(p.costPerUnit) * p.quantity - Number(p.discount)
       const daysSince = Math.floor((now.getTime() - new Date(p.createdAt).getTime()) / 86_400_000)
       const treatmentName = p.serviceId
-        ? (serviceMap.get(p.serviceId) || 'Unknown Service')
+        ? (serviceMap.get(p.serviceId)?.name || 'Unknown Service')
         : (p.notes?.split('\n')[0]?.slice(0, 60) || 'General')
       return {
         ...p,
         costPerUnit:   Number(p.costPerUnit),
         discount:      Number(p.discount),
         treatmentName,
+        treatmentCategory: p.serviceId ? serviceMap.get(p.serviceId)?.category ?? null : null,
         doctorName:    p.doctor ? `Dr. ${p.doctor.user.firstName} ${p.doctor.user.lastName}` : 'Unassigned',
         value,
         daysSince,
@@ -292,60 +293,66 @@ router.get('/treatment', requireAuth, async (req, res) => {
       .filter(p => p.followUpAt && !NON_ACTIONABLE_STATUSES.includes(p.status) && p.patientDecision !== 'Declined' && p.patientDecision !== 'Deferred' && !p.clinicalReviewRequired)
       .sort((a, b) => new Date(a.followUpAt!).getTime() - new Date(b.followUpAt!).getTime())
 
-    // Stage 1 accountability uses only explicitly scheduled, actionable cases.
-    // No historical auto-enrolment or fabricated denominators.
-    const assigned = followUps.filter(p => !!p.coordinatorId && !!p.nextAction?.trim())
-    // Calendar-day accountability: a follow-up due later today is due today,
-    // not overdue until the next Kampala calendar day begins.
     const today = kampalaYMD(now)
-    const todayStart = kampalaMidnightUTC(today.y, today.m, today.day).getTime()
-    const tomorrowStart = kampalaMidnightUTC(today.y, today.m, today.day + 1).getTime()
-    const due = followUps.filter(p => new Date(p.followUpAt!).getTime() < tomorrowStart)
-    const overdue = followUps.filter(p => new Date(p.followUpAt!).getTime() < todayStart)
-    // The event log records the due-date snapshot for every new resolution.
-    // Count only these verified events; historical audit entries lack this evidence.
-    const resolutionEvents = await prisma.treatmentFollowUpEvent.findMany({
-      where: { eventType: 'FOLLOW_UP_COMPLETED', ...(doctorId ? { treatmentPlan: { doctorId } } : {}) },
-      select: { createdAt: true, previousValues: true },
-      orderBy: { createdAt: 'desc' },
-      take: 1000,
-    })
-    const assessedCompletions = resolutionEvents.map(event => {
-      const values = event.previousValues
-      if (!values || typeof values !== 'object' || Array.isArray(values)) return null
-      const dueAt = (values as Record<string, unknown>).followUpAt
-      if (typeof dueAt !== 'string' || !Number.isFinite(Date.parse(dueAt))) return null
-      const dueDay = kampalaYMD(new Date(dueAt))
-      const completedDay = kampalaYMD(event.createdAt)
-      const dueKey = Date.UTC(dueDay.y, dueDay.m, dueDay.day)
-      const completedKey = Date.UTC(completedDay.y, completedDay.m, completedDay.day)
-      return { onTime: completedKey <= dueKey }
-    }).filter((event): event is { onTime: boolean } => event !== null)
-    const completedOnTime = assessedCompletions.filter(event => event.onTime).length
+    const todayStart = kampalaMidnightUTC(today.y, today.m, today.day)
+    const tomorrowStart = kampalaMidnightUTC(today.y, today.m, today.day + 1)
+    const assessmentStart = kampalaMidnightUTC(today.y, today.m, today.day - 29)
+    const [eligibleOwners, coordinationEvents] = await Promise.all([
+      prisma.user.findMany({
+        where: { isActive: true, role: { in: ['ADMIN', 'RECEPTIONIST'] } },
+        select: { id: true },
+      }),
+      prisma.treatmentFollowUpEvent.findMany({
+        where: { ...(doctorId ? { treatmentPlan: { doctorId } } : {}) },
+        select: { treatmentPlanId: true, eventType: true, createdAt: true, previousValues: true, newValues: true },
+      }),
+    ])
+    const ownerIds = new Set(eligibleOwners.map(owner => owner.id))
+    const followedUpIds = new Set(coordinationEvents.map(event => event.treatmentPlanId))
+    const isUnresolved = (p: typeof enriched[number]) => !NON_ACTIONABLE_STATUSES.includes(p.status)
+    const isRoutine = (p: typeof enriched[number]) =>
+      isUnresolved(p) && !p.clinicalReviewRequired && p.patientDecision !== 'Declined' && p.patientDecision !== 'Deferred'
+    const currentCases = enriched.filter(p => isRoutine(p) &&
+      (p.followUpAt || p.createdAt >= assessmentStart || followedUpIds.has(p.id)))
+    const hasOwner = (p: typeof enriched[number]) => !!p.coordinatorId && ownerIds.has(p.coordinatorId)
+    const assigned = currentCases.filter(p => hasOwner(p) && !!p.nextAction?.trim())
+    const due = followUps.filter(p => p.followUpAt! >= todayStart && p.followUpAt! < tomorrowStart)
+    const overdue = followUps.filter(p => p.followUpAt! < now)
+    const dueWithinWindow = (deadline: Date) => deadline >= assessmentStart && deadline <= now
+    let completedOnTime = 0
+    let assessedFollowUps = overdue.filter(p => dueWithinWindow(p.followUpAt!)).length
+    for (const event of coordinationEvents) {
+      if (!event.previousValues || typeof event.previousValues !== 'object' || Array.isArray(event.previousValues)) continue
+      const previousDeadline = event.previousValues.followUpAt
+      if (typeof previousDeadline !== 'string' || !dueWithinWindow(new Date(previousDeadline))) continue
+      if (event.eventType === 'FOLLOW_UP_COMPLETED') {
+        assessedFollowUps++
+        if (event.createdAt.getTime() <= Date.parse(previousDeadline)) completedOnTime++
+        continue
+      }
+      const next = event.newValues
+      if (!next || typeof next !== 'object' || Array.isArray(next) || !('followUpAt' in next)) continue
+      // A deadline changed after it elapsed remains a missed commitment.
+      if (next.followUpAt !== previousDeadline && event.createdAt.getTime() > Date.parse(previousDeadline)) assessedFollowUps++
+    }
     const coordinationMetrics = {
-      active: followUps.length,
+      active: currentCases.length,
       assignedWithNextAction: assigned.length,
-      assignmentCoveragePct: followUps.length ? Math.round(assigned.length / followUps.length * 100) : null,
+      assignmentCoveragePct: currentCases.length ? Math.round(assigned.length / currentCases.length * 100) : null,
       due: due.length,
       overdue: overdue.length,
-      unassigned: followUps.filter(p => !p.coordinatorId).length,
-      clinicalReviewHeld: enriched.filter(p => p.clinicalReviewRequired && !NON_ACTIONABLE_STATUSES.includes(p.status)).length,
-      onTimeCompletionPct: assessedCompletions.length ? Math.round(completedOnTime / assessedCompletions.length * 100) : null,
-      verifiedCompletions: assessedCompletions.length,
+      unassigned: currentCases.filter(p => !hasOwner(p)).length,
+      clinicalReviewHeld: enriched.filter(p => p.clinicalReviewRequired && isUnresolved(p)).length,
+      onTimeCompletionPct: assessedFollowUps ? Math.round(completedOnTime / assessedFollowUps * 100) : null,
+      assessedFollowUps,
       completedOnTime,
-      completionSampleLimit: 1000,
     }
-
-    // Manual triage only: recently created, actionable unscheduled plans.
-    // This is read-only discovery, never enrollment or automated patient contact.
-    const triageCutoff = new Date(now.getTime() - 30 * 86_400_000)
-    const coordinationNeedsAttention = enriched
-      .filter(p => new Date(p.createdAt) >= triageCutoff && !p.followUpAt &&
-        !NON_ACTIONABLE_STATUSES.includes(p.status) &&
-        p.patientDecision !== 'Declined' && p.patientDecision !== 'Deferred' &&
-        (!p.coordinatorId || !p.nextAction?.trim() || !p.patientDecision || p.clinicalReviewRequired))
-      .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
-      .slice(0, 100)
+    const scheduledIds = new Set(followUps.map(p => p.id))
+    const currentIds = new Set(currentCases.map(p => p.id))
+    const coordinationNeedsAttention = enriched.filter(p => isUnresolved(p) && !scheduledIds.has(p.id)).map(p => ({
+      ...p,
+      historicalReviewRequired: isRoutine(p) && !currentIds.has(p.id),
+    }))
 
     res.json({
       plans:   inPeriod,
@@ -556,9 +563,13 @@ router.patch('/treatment/:id/coordination', requireAuth, async (req, res) => {
     }
     if (!Object.keys(changes).length) { res.status(400).json({ error: 'No coordination fields provided' }); return }
     const where = { id: req.params.id, ...(doctorId ? { doctorId } : {}) }
-    const before = await prisma.treatmentPlan.findFirst({ where, select: { id: true, doctorId: true, status: true, patientDecision: true, decisionReason: true, coordinatorId: true, nextAction: true, clinicalReviewRequired: true, followUpAt: true } })
+    const before = await prisma.treatmentPlan.findFirst({ where, select: { id: true, doctorId: true, status: true, patientDecision: true, decisionReason: true, coordinatorId: true, nextAction: true, clinicalReviewRequired: true, followUpAt: true, updatedAt: true } })
     if (!before) { res.status(404).json({ error: 'Treatment plan not found' }); return }
     const effectiveDecision = changes.patientDecision !== undefined ? changes.patientDecision : before.patientDecision
+    const effectiveReason = changes.decisionReason !== undefined ? changes.decisionReason : before.decisionReason
+    if (['Undecided', 'Deferred', 'Declined'].includes(effectiveDecision ?? '') && !effectiveReason) {
+      res.status(400).json({ error: 'Document the reason for the patient decision' }); return
+    }
     const effectiveDate = changes.followUpAt !== undefined ? changes.followUpAt : before.followUpAt
     const effectiveHold = changes.clinicalReviewRequired !== undefined ? changes.clinicalReviewRequired : before.clinicalReviewRequired
     if (effectiveDate && NON_ACTIONABLE_STATUSES.includes(before.status)) {
@@ -575,6 +586,7 @@ router.patch('/treatment/:id/coordination', requireAuth, async (req, res) => {
       const count = await tx.treatmentPlan.updateMany({
         where: {
           ...where,
+          updatedAt: before.updatedAt,
           doctorId: before.doctorId,
           status: before.status,
           patientDecision: before.patientDecision,
@@ -587,7 +599,7 @@ router.patch('/treatment/:id/coordination', requireAuth, async (req, res) => {
         data: changes,
       })
       if (count.count !== 1) throw new Error('COORDINATION_CHANGED')
-      await tx.treatmentFollowUpEvent.create({ data: { treatmentPlanId: before.id, actorId: req.user!.id, eventType: 'COORDINATION_UPDATED', previousValues: { ...before, followUpAt: before.followUpAt?.toISOString() ?? null }, newValues: { ...changes, ...(changes.followUpAt instanceof Date ? { followUpAt: changes.followUpAt.toISOString() } : {}) } } })
+      await tx.treatmentFollowUpEvent.create({ data: { treatmentPlanId: before.id, actorId: req.user!.id, eventType: 'COORDINATION_UPDATED', previousValues: { ...before, updatedAt: before.updatedAt?.toISOString() ?? null, followUpAt: before.followUpAt?.toISOString() ?? null }, newValues: { ...changes, ...(changes.followUpAt instanceof Date ? { followUpAt: changes.followUpAt.toISOString() } : {}) } } })
       return tx.treatmentPlan.findUniqueOrThrow({ where: { id: before.id } })
     })
     res.json({ id: updated.id, patientDecision: updated.patientDecision, decisionReason: updated.decisionReason, coordinatorId: updated.coordinatorId, nextAction: updated.nextAction, clinicalReviewRequired: updated.clinicalReviewRequired, followUpAt: updated.followUpAt })
@@ -696,7 +708,7 @@ router.post('/treatment/:id/follow-up/resolve', requireAuth, async (req, res) =>
 
     const plan = await prisma.treatmentPlan.findFirst({
       where: { id: req.params.id, ...(doctorId ? { doctorId } : {}) },
-      select: { id: true, doctorId: true, patientId: true, toothNumber: true, followUpNote: true, followUpAt: true, status: true, patientDecision: true, clinicalReviewRequired: true },
+      select: { id: true, doctorId: true, patientId: true, toothNumber: true, followUpNote: true, followUpAt: true, status: true, patientDecision: true, clinicalReviewRequired: true, nextAction: true, coordinatorId: true, updatedAt: true },
     })
     if (!plan) { res.status(404).json({ error: 'Treatment plan not found' }); return }
 
@@ -740,7 +752,7 @@ router.post('/treatment/:id/follow-up/resolve', requireAuth, async (req, res) =>
       // the same scheduled date. The event is committed only with the update.
       const changed = await tx.treatmentPlan.updateMany({
         where: {
-          id: plan.id, doctorId: plan.doctorId,
+          id: plan.id, doctorId: plan.doctorId, updatedAt: plan.updatedAt,
           followUpAt: plan.followUpAt, followUpNote: plan.followUpNote,
           status: plan.status, patientDecision: plan.patientDecision,
           clinicalReviewRequired: plan.clinicalReviewRequired,
@@ -750,7 +762,14 @@ router.post('/treatment/:id/follow-up/resolve', requireAuth, async (req, res) =>
       if (changed.count !== 1) throw new Error('FOLLOW_UP_CHANGED')
       await tx.treatmentFollowUpEvent.create({ data: {
         treatmentPlanId: plan.id, actorId: req.user!.id, eventType: 'FOLLOW_UP_' + resolution,
-        previousValues: { followUpAt: plan.followUpAt?.toISOString() ?? null, followUpNote: plan.followUpNote },
+        previousValues: {
+          followUpAt: plan.followUpAt?.toISOString() ?? null,
+          followUpNote: plan.followUpNote,
+          patientDecision: plan.patientDecision,
+          coordinatorId: plan.coordinatorId,
+          nextAction: plan.nextAction,
+          updatedAt: plan.updatedAt?.toISOString() ?? null,
+        },
         newValues: { followUpAt: newFollowUpAt?.toISOString() ?? null, followUpNote: updatedNote }, outcome: note.trim(),
       } })
     })

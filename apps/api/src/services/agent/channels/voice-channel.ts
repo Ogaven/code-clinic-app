@@ -1,3 +1,4 @@
+import { trackProviderUsage } from '../../../lib/track-provider-usage'
 import { runAgent } from '../unified-agent'
 import { sendMissedCallWhatsApp } from './whatsapp-channel'
 import { uploadFile } from '../../storage/r2'
@@ -15,7 +16,7 @@ export async function generateTTS(text: string): Promise<Buffer | null> {
 
   if (apiKey && apiKey !== 'your-key') {
     try {
-      const response = await fetch(
+      const response = await trackProviderUsage({ provider: 'elevenlabs', workload: 'VOICE_SYNTHESIS', channel: 'VOICE', model: 'eleven_multilingual_v2' }, () => fetch(
         `https://api.elevenlabs.io/v1/text-to-speech/${voiceId}`,
         {
           method: 'POST',
@@ -29,7 +30,7 @@ export async function generateTTS(text: string): Promise<Buffer | null> {
             voice_settings: { stability: 0.5, similarity_boost: 0.75 },
           }),
         }
-      )
+      ))
       if (response.ok) {
         const arrayBuffer = await response.arrayBuffer()
         return Buffer.from(arrayBuffer)

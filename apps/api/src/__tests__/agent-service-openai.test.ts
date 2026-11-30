@@ -1,4 +1,4 @@
-import { describe, expect, it, vi, beforeEach } from 'vitest'
+import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest'
 
 // ── Mocks ────────────────────────────────────────────────────────────────────
 // All DB/Redis/WhatsApp/OpenAI dependencies of agent.service.ts are mocked —
@@ -6,16 +6,21 @@ import { describe, expect, it, vi, beforeEach } from 'vitest'
 // (enforced further by the global no-real-sends fetch guard).
 
 const responsesCreate = vi.fn()
+const chatCreate = vi.fn()
 
 vi.mock('openai', () => {
   return {
     default: vi.fn().mockImplementation(() => ({
       responses: { create: responsesCreate },
+      chat: { completions: { create: chatCreate } },
     })),
   }
 })
 
 const prismaMock = {
+  appSetting: { findUnique: vi.fn().mockResolvedValue(null) },
+  aiUsageLog: { create: vi.fn().mockResolvedValue({}), upsert: vi.fn().mockResolvedValue({}) },
+  aiConversation: { updateMany: vi.fn().mockResolvedValue({ count: 1 }) },
   aiMessage: {
     findFirst: vi.fn().mockResolvedValue(null), // no post-booking short-circuit, no prior failed fallback
     findMany:  vi.fn().mockResolvedValue([]),   // empty conversation history by default
@@ -51,9 +56,13 @@ vi.mock('../../services/agent/guards/anti-hallucination', () => ({
   antiHallucinationGuard: vi.fn().mockResolvedValue({ safe: true }),
 }))
 
+afterEach(() => { vi.unstubAllEnvs() })
+
 describe('getAgentReplyV2OpenAI — shared runtime used by every patient channel', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    responsesCreate.mockReset()
+    chatCreate.mockReset()
     process.env.OPENAI_API_KEY = 'test-key-not-real'
     prismaMock.aiMessage.findFirst.mockResolvedValue(null)
     prismaMock.aiMessage.findMany.mockResolvedValue([])
@@ -62,6 +71,50 @@ describe('getAgentReplyV2OpenAI — shared runtime used by every patient channel
     prismaMock.doctor.findMany.mockResolvedValue([])
     prismaMock.workingHours.findMany.mockResolvedValue([])
     prismaMock.aiKnowledgeBase.findMany.mockResolvedValue([])
+  })
+
+  it.each(['WHATSAPP', 'WEBSITE', 'FACEBOOK', 'INSTAGRAM'])('serves the approved %s address locally without an AI credential', async channel => {
+    vi.stubEnv('OPENAI_API_KEY', '')
+    vi.stubEnv('DEEPSEEK_API_KEY', '')
+    const { getAgentReplyV2OpenAI } = await import('../ai-suite/agent/agent.service')
+    expect(await getAgentReplyV2OpenAI('synthetic-conversation', 'synthetic-sender', 'What is your address?!', channel))
+      .toContain('Kiira Road')
+    expect(responsesCreate).not.toHaveBeenCalled()
+    expect(chatCreate).not.toHaveBeenCalled()
+    expect(prismaMock.aiUsageLog.upsert).not.toHaveBeenCalled()
+    expect(prismaMock.aiUsageLog.create).toHaveBeenCalledWith({
+      data: { provider: 'local', workload: 'PUBLIC_FAQ', channel, model: 'local' },
+    })
+  })
+
+  it('reads current public hours from the schedule and makes no AI call', async () => {
+    prismaMock.workingHours.findMany.mockResolvedValueOnce(Array.from({ length: 7 }, (_, dayOfWeek) => ({
+      dayOfWeek, isOpen: dayOfWeek > 0, openTime: '08:00', closeTime: '17:00',
+    })))
+    const { getAgentReplyV2OpenAI } = await import('../ai-suite/agent/agent.service')
+    const reply = await getAgentReplyV2OpenAI('synthetic-hours', 'synthetic-sender', 'What are your opening hours?', 'WEBSITE')
+    expect(reply).toContain('Sunday: Closed')
+    expect(reply).toContain('Monday: 08:00–17:00')
+    expect(responsesCreate).not.toHaveBeenCalled()
+    expect(chatCreate).not.toHaveBeenCalled()
+  })
+
+  it('asks reception to confirm incomplete hours without calling a provider', async () => {
+    const { getAgentReplyV2OpenAI } = await import('../ai-suite/agent/agent.service')
+    const reply = await getAgentReplyV2OpenAI('missing-hours', 'synthetic-sender', 'What are your opening hours?', 'WEBSITE')
+    expect(reply).toContain('confirm our opening hours')
+    expect(responsesCreate).not.toHaveBeenCalled()
+    expect(chatCreate).not.toHaveBeenCalled()
+  })
+
+  it('keeps private booking requests on the existing runtime even with a configured DeepSeek key', async () => {
+    vi.stubEnv('HYBRID_AI_ENABLED', 'true')
+    vi.stubEnv('DEEPSEEK_API_KEY', 'synthetic-key')
+    responsesCreate.mockResolvedValueOnce({ output: [], output_text: 'How can I help with your booking?', usage: {} })
+    const { getAgentReplyV2OpenAI } = await import('../ai-suite/agent/agent.service')
+    await getAgentReplyV2OpenAI('booking-conversation', 'synthetic-sender', 'Can I change my existing appointment?', 'WHATSAPP')
+    expect(responsesCreate).toHaveBeenCalledTimes(1)
+    expect(chatCreate).not.toHaveBeenCalled()
   })
 
   it('calls OpenAI (never Anthropic) and returns the model reply, with prior conversation history included in the request', async () => {
@@ -113,7 +166,84 @@ describe('getAgentReplyV2OpenAI — shared runtime used by every patient channel
     // need to resolve that package — it's been removed from package.json/
     // node_modules by this same change, so any lingering import would throw
     // a module-resolution error here, not a normal mocked response.
-    await expect(getAgentReplyV2OpenAI('conv-2', '+256700000002', 'Hello', 'WHATSAPP')).resolves.toBe('Hello! 😊')
+    await expect(getAgentReplyV2OpenAI('conv-2', '+256700000002', 'Please tell me about clinic parking', 'WHATSAPP')).resolves.toBe('Hello! 😊')
+  })
+
+  it('answers an initial greeting and a standalone thank-you locally', async () => {
+    const { getAgentReplyV2OpenAI } = await import('../ai-suite/agent/agent.service')
+    await expect(getAgentReplyV2OpenAI('greeting', 'synthetic-sender', 'Hello!', 'FACEBOOK'))
+      .resolves.toContain('Sarah from Code Clinic')
+    prismaMock.aiMessage.findFirst.mockResolvedValueOnce({ content: 'Here are the opening hours.' })
+    await expect(getAgentReplyV2OpenAI('acknowledgement', 'synthetic-sender', 'Thank you!', 'INSTAGRAM'))
+      .resolves.toBe('You’re welcome! 😊')
+    expect(responsesCreate).not.toHaveBeenCalled()
+  })
+
+  it.each(['WHATSAPP', 'WEBSITE', 'FACEBOOK', 'INSTAGRAM'])(
+    'uses Luna with only the read-only service tool for an exact idle service question on %s',
+    async channel => {
+      responsesCreate.mockResolvedValueOnce({ output: [], output_text: '<reply>We can help with dental cleaning. 😊</reply>' })
+      const { getAgentReplyV2OpenAI } = await import('../ai-suite/agent/agent.service')
+      await getAgentReplyV2OpenAI('synthetic-service', 'synthetic-sender', 'How much does dental cleaning cost?', channel)
+      expect(responsesCreate).toHaveBeenCalledWith(expect.objectContaining({
+        model: 'gpt-5.6-luna', max_output_tokens: 512,
+        tools: [expect.objectContaining({ name: 'search_services' })],
+      }))
+    },
+  )
+
+  it('records one provider usage event without including message text', async () => {
+    responsesCreate.mockResolvedValueOnce({
+      output: [], output_text: 'Provider output stays out of usage records',
+      usage: { input_tokens: 100, output_tokens: 10, input_tokens_details: { cached_tokens: 40 } },
+    })
+    const { getAgentReplyV2OpenAI } = await import('../ai-suite/agent/agent.service')
+    await getAgentReplyV2OpenAI('synthetic-usage', 'synthetic-sender', 'How much does dental cleaning cost?', 'INSTAGRAM')
+    expect(prismaMock.aiUsageLog.upsert).toHaveBeenCalledTimes(1)
+    const item = prismaMock.aiUsageLog.upsert.mock.calls[0][0]
+    expect(item.where.id).toBe(item.create.id)
+    expect(item.create).toMatchObject({
+      channel: 'INSTAGRAM', workload: 'SARAH_CONVERSATION', provider: 'openai', model: 'gpt-5.6-luna',
+      inputTokens: 100, cachedInputTokens: 40, outputTokens: 10, totalTokens: 110, succeeded: true,
+    })
+    expect(item.create.durationMs).toBeGreaterThanOrEqual(0)
+    expect(JSON.stringify(item)).not.toMatch(/Provider output|How much does|synthetic-sender/)
+  })
+
+  it('rejects a booking tool call during a routine availability enquiry', async () => {
+    responsesCreate.mockResolvedValueOnce({
+      output: [{ type: 'function_call', name: 'book_appointment', call_id: 'synthetic', arguments: '{}' }],
+    })
+    const { getAgentReplyV2OpenAI } = await import('../ai-suite/agent/agent.service')
+    await getAgentReplyV2OpenAI('synthetic-availability', 'synthetic-sender',
+      'Do you have availability for dental cleaning?', 'INSTAGRAM')
+    expect(responsesCreate).toHaveBeenCalledTimes(1)
+    expect(responsesCreate.mock.calls[0][0].model).toBe('gpt-5.6-luna')
+    expect(responsesCreate.mock.calls[0][0].tools.map((tool: { name: string }) => tool.name))
+      .toEqual(['search_services', 'check_availability'])
+    expect(prismaMock.aiConversation.updateMany).toHaveBeenCalledWith(expect.objectContaining({
+      data: { agentEnabled: false, status: 'HUMAN_TAKEOVER' },
+    }))
+  })
+
+  it('honors an administrator disabling the routine model without a process restart', async () => {
+    prismaMock.appSetting.findUnique.mockResolvedValueOnce({ value: '{"routineLuna":false,"publicDeepSeek":false}' })
+    responsesCreate.mockResolvedValueOnce({ output: [], output_text: '<reply>Hello!</reply>' })
+    const { getAgentReplyV2OpenAI } = await import('../ai-suite/agent/agent.service')
+    await getAgentReplyV2OpenAI('synthetic-toggle', 'synthetic-sender', 'Do you offer dental cleaning?', 'INSTAGRAM')
+    expect(responsesCreate.mock.calls[0][0].tools).toEqual(expect.arrayContaining([
+      expect.objectContaining({ name: 'book_appointment' }),
+    ]))
+  })
+
+  it('does not replay a routine failure on a more expensive model', async () => {
+    responsesCreate.mockRejectedValueOnce(Object.assign(new Error('Synthetic timeout'), { status: 503 }))
+    const { getAgentReplyV2OpenAI } = await import('../ai-suite/agent/agent.service')
+    await getAgentReplyV2OpenAI('synthetic-handoff', 'synthetic-sender', 'Do you offer dental cleaning?', 'FACEBOOK')
+    expect(responsesCreate).toHaveBeenCalledTimes(1)
+    expect(prismaMock.aiConversation.updateMany).toHaveBeenCalledWith(expect.objectContaining({
+      data: { agentEnabled: false, status: 'HUMAN_TAKEOVER' },
+    }))
   })
 
   it('OPENAI_401_TEST — an authentication error from the provider falls back gracefully, does not throw, and logs internally rather than crashing the caller', async () => {
@@ -123,7 +253,7 @@ describe('getAgentReplyV2OpenAI — shared runtime used by every patient channel
     const { getAgentReplyV2OpenAI } = await import('../ai-suite/agent/agent.service')
     const reply = await getAgentReplyV2OpenAI('conv-3', '+256700000003', 'How much is a cleaning?', 'WHATSAPP')
 
-    expect(reply).toBe(`Sorry, I'm having a small issue right now. Please try again in a moment 😊`)
+    expect(reply).toBe(`Thank you for your message. Our reception team will assist you shortly.`)
   })
 
   it('OPENAI_429_TEST — a rate-limit error falls back gracefully without throwing', async () => {

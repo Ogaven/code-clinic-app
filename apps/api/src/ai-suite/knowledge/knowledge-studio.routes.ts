@@ -1,3 +1,4 @@
+import { trackProviderUsage } from '../../lib/track-provider-usage'
 import { Router, Request, Response } from 'express'
 import OpenAI from 'openai'
 import { requireAuth } from '../../middleware/auth'
@@ -295,14 +296,14 @@ router.post('/chat', requireAuth, clinicalStaff, async (req: Request, res: Respo
 
     let reply: string
     try {
-      const response = await openai.responses.create({
-        model: 'gpt-5.6-sol',
+      const response = await trackProviderUsage({ workload: 'KNOWLEDGE_STUDIO', channel: 'STAFF', model: 'gpt-5.6-luna' }, () => openai.responses.create({
+        model: 'gpt-5.6-luna',
         input: [
           { role: 'system', content: systemPrompt },
           ...providerMessages,
         ],
-        max_output_tokens: 1024,
-      })
+        max_output_tokens: 512,
+      }))
       reply = response.output_text || "Sorry, I couldn't generate a response."
     } catch (err: any) {
       console.error('[Knowledge Studio] chat error:', err.message)

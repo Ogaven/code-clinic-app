@@ -1,3 +1,4 @@
+import { trackProviderUsage } from '../../lib/track-provider-usage'
 import type { PrismaClient } from '@prisma/client'
 import { randomUUID } from 'node:crypto'
 import { markBudgetOutcomeUnknown, reserveBudgetAtomic, settleBudgetAtomic } from '../agent/ai-budget-postgres'
@@ -37,11 +38,11 @@ export async function transcribeWhisperMetered(
     const form = new FormData()
     form.append('file', audio, 'voice.ogg')
     form.append('model', 'whisper-1')
-    const response = await (args.fetchImpl ?? fetch)('https://api.openai.com/v1/audio/transcriptions', {
+    const response = await trackProviderUsage({ provider: 'openai', model: 'whisper-1', workload: 'TRANSCRIPTION', channel: 'WHATSAPP' }, () => (args.fetchImpl ?? fetch)('https://api.openai.com/v1/audio/transcriptions', {
       method: 'POST',
       headers: { Authorization: `Bearer ${apiKey}` },
       body: form,
-    })
+    }))
     if (!response.ok) throw new Error('Whisper provider request failed')
     const payload = await response.json() as { text?: unknown }
     if (typeof payload.text !== 'string') throw new Error('Whisper response missing transcription')

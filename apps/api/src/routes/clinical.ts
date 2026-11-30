@@ -1,3 +1,4 @@
+import { trackProviderUsage } from '../lib/track-provider-usage'
 import { Router } from 'express'
 import { requireAuth } from '../middleware/auth'
 import { doctorOrAdmin, clinicalStaff } from '../middleware/rbac'
@@ -111,14 +112,14 @@ router.post('/patients/:id/dental-chart/ai-summary', requireAuth, doctorOrAdmin,
       ? 'You are a periodontist. Analyze the periodontal chart data and provide a professional clinical summary. Include: BOP percentage, suggested 2017 AAP classification staging and grading, areas of concern, and recommended treatment priorities. Use clear clinical language suitable for a patient file.'
       : 'You are a dental assistant. Analyze the following dental chart data (in JSON format, using FDI notation) and provide a concise, professional summary for a patient file. Focus on active issues (caries, planned treatments), significant restorations (crowns, implants, root canals), and missing teeth. Be specific about tooth numbers.'
 
-    const message = await openai.responses.create({
+    const message = await trackProviderUsage({ workload: 'CLINICAL', channel: 'STAFF', model: 'gpt-5.6-sol' }, () => openai.responses.create({
       model: 'gpt-5.6-sol',
       input: [
         { role: 'system', content: systemPrompt },
         { role: 'user', content: JSON.stringify(chartData) },
       ],
       max_output_tokens: 1024,
-    })
+    }))
 
     const summary = message.output_text ?? ''
 
@@ -141,7 +142,7 @@ router.post('/dental-chart/smart-entry', requireAuth, doctorOrAdmin, async (req,
   try {
     const { command } = req.body
 
-    const message = await openai.responses.create({
+    const message = await trackProviderUsage({ workload: 'CLINICAL', channel: 'STAFF', model: 'gpt-5.6-luna' }, () => openai.responses.create({
       model: 'gpt-5.6-luna',
       input: [
         { role: 'system', content: `You are a dental charting assistant. Parse natural language into JSON commands. Use FDI notation. Return ONLY valid JSON with no markdown.
@@ -153,7 +154,7 @@ Input: "Crown on 25" -> {"commands":[{"toothNumber":"25","type":"condition","con
         { role: 'user', content: command },
       ],
       max_output_tokens: 512,
-    })
+    }))
 
     const text = message.output_text ?? '{}'
     const parsed = JSON.parse(text)

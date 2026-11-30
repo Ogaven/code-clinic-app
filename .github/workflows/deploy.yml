@@ -56,7 +56,8 @@ jobs:
           # API/web rollout. A warning alone is insufficient for clinical data.
           # Check against the deployed API SHA, not just the previous Git commit.
           STAGE1_MIGRATION="packages/database/prisma/migrations/20261026102000_treatment_stage1_coordination/migration.sql"
-          if git diff --name-only "$API_SHA_PREV" "$TARGET_SHA" -- "$STAGE1_MIGRATION" | grep -Fxq "$STAGE1_MIGRATION"; then
+          STAGE1_RETENTION_MIGRATION="packages/database/prisma/migrations/20261130130000_treatment_followup_audit_retention/migration.sql"
+          if ! git diff --quiet "$API_SHA_PREV" "$TARGET_SHA" -- "$STAGE1_MIGRATION" "$STAGE1_RETENTION_MIGRATION"; then
             if [ -z "$STAGE1_RELEASE_APPROVED_SHA" ] || [ "$STAGE1_RELEASE_APPROVED_SHA" != "$TARGET_SHA" ]; then
               echo "::error::Stage 1 migration changed. Blocked: set repository variable STAGE1_RELEASE_APPROVED_SHA to the exact reviewed target commit ONLY after verified backup, migration rehearsal/application and clinical release approval (PR #435, issue #462)."
               exit 1
@@ -68,15 +69,35 @@ jobs:
           echo "api_changed=$API_CHANGED" >> "$GITHUB_OUTPUT"
           echo "web_changed=$WEB_CHANGED" >> "$GITHUB_OUTPUT"
           echo "schema_changed=$SCHEMA_CHANGED" >> "$GITHUB_OUTPUT"
-          if [ "$SCHEMA_CHANGED" = "true" ]; then
-            echo "::warning::Schema/migration files changed. This workflow will NOT run prisma migrate deploy/db push — apply migrations manually first (see DEPLOYMENT.md)."
-          fi
+
+  migrate-database:
+    needs: classify
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.classify.outputs.target_sha }}
+      - name: Set up SSH
+        run: |
+          mkdir -p ~/.ssh
+          echo "${{ secrets.DEPLOY_SSH_KEY }}" > ~/.ssh/id_ed25519
+          chmod 600 ~/.ssh/id_ed25519
+          ssh-keyscan -H "$DEPLOY_HOST" >> ~/.ssh/known_hosts 2>/dev/null
+      - name: Verify database and apply reviewed migrations
+        env:
+          TARGET_SHA: ${{ needs.classify.outputs.target_sha }}
+          RUNTIME_CHANGED: ${{ needs.classify.outputs.api_changed == 'true' || needs.classify.outputs.web_changed == 'true' }}
+        run: |
+          [[ "$TARGET_SHA" =~ ^[0-9a-f]{40}$ ]]
+          mode=verify
+          if [[ "$RUNTIME_CHANGED" == true ]]; then mode=apply; fi
+          ssh "$DEPLOY_USER@$DEPLOY_HOST" "cd /var/www/codeclinic && git fetch origin --quiet && git show $TARGET_SHA:scripts/deploy/remote-migrate.sh | bash -s -- $TARGET_SHA $mode"
 
   deploy-api:
     # Both release scripts use the same server-side deployment lock. Wait for
     # the web release to finish instead of racing and aborting API deployment.
-    needs: [classify, deploy-web]
-    if: always() && needs.classify.result == 'success' && needs.classify.outputs.api_changed == 'true' && (needs.deploy-web.result == 'success' || needs.deploy-web.result == 'skipped')
+    needs: [classify, migrate-database, deploy-web]
+    if: always() && needs.classify.result == 'success' && needs.migrate-database.result == 'success' && needs.classify.outputs.api_changed == 'true' && (needs.deploy-web.result == 'success' || needs.deploy-web.result == 'skipped')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -118,11 +139,46 @@ jobs:
         env:
           TARGET_SHA: ${{ needs.classify.outputs.target_sha }}
         run: |
-          ssh "$DEPLOY_USER@$DEPLOY_HOST" "cd /var/www/codeclinic && bash scripts/deploy/remote-release-api.sh $TARGET_SHA $RELEASE_NAME"
+          ssh "$DEPLOY_USER@$DEPLOY_HOST" "cd /var/www/codeclinic && git fetch origin --quiet && git show $TARGET_SHA:scripts/deploy/remote-release-api.sh | bash -s -- $TARGET_SHA $RELEASE_NAME"
+
+      - name: Inspect approved WhatsApp templates and aggregate duplicate evidence
+        continue-on-error: true
+        run: |
+          ssh "$DEPLOY_USER@$DEPLOY_HOST" "cd /var/www/codeclinic && node -" < scripts/deploy/whatsapp-template-inventory.cjs
+
+      - name: Verify DeepSeek using synthetic data and report aggregate token usage
+        continue-on-error: true
+        env:
+          TARGET_SHA: ${{ needs.classify.outputs.target_sha }}
+        run: |
+          [[ "$TARGET_SHA" =~ ^[0-9a-f]{40}$ ]]
+          ssh "$DEPLOY_USER@$DEPLOY_HOST" "cd /var/www/codeclinic || exit 1; if git diff --quiet $TARGET_SHA^ $TARGET_SHA -- scripts/deepseek-sarah-live-smoke.cjs; then exit 0; fi; umask 077; mkdir -p /root/codeclinic-ai-smoke || exit 1; if ! mkdir /root/codeclinic-ai-smoke/$TARGET_SHA; then exit 0; fi; node scripts/deepseek-sarah-live-smoke.cjs; smoke_rc=\$?; node scripts/deepseek-ai-usage-summary.cjs; usage_rc=\$?; exit \$((smoke_rc || usage_rc))"
+
+      - name: Compare production AI usage around PR 510
+        continue-on-error: true
+        env:
+          TARGET_SHA: ${{ needs.classify.outputs.target_sha }}
+        run: |
+          [[ "$TARGET_SHA" =~ ^[0-9a-f]{40}$ ]]
+          git diff --quiet "$TARGET_SHA^" "$TARGET_SHA" -- scripts/sarah-usage-since-510.cjs && exit 0
+          ssh "$DEPLOY_USER@$DEPLOY_HOST" "cd /var/www/codeclinic && node -" < scripts/sarah-usage-since-510.cjs
+
+      - name: Verify Luna tool compatibility and inspect AI budget readiness
+        continue-on-error: true
+        env:
+          TARGET_SHA: ${{ needs.classify.outputs.target_sha }}
+        run: |
+          [[ "$TARGET_SHA" =~ ^[0-9a-f]{40}$ ]]
+          ssh "$DEPLOY_USER@$DEPLOY_HOST" "cd /var/www/codeclinic || exit 1; if git diff --quiet $TARGET_SHA^ $TARGET_SHA -- scripts/sarah-luna-runtime-smoke.cjs; then exit 0; fi; umask 077; mkdir -p /root/codeclinic-ai-smoke || exit 1; if ! mkdir /root/codeclinic-ai-smoke/luna-$TARGET_SHA; then exit 0; fi; node scripts/sarah-luna-runtime-smoke.cjs; smoke_rc=\$?; node scripts/deepseek-ai-usage-summary.cjs; usage_rc=\$?; exit \$((smoke_rc || usage_rc))"
+
+      - name: Check AI usage attribution in production
+        continue-on-error: true
+        run: |
+          ssh "$DEPLOY_USER@$DEPLOY_HOST" "cd /var/www/codeclinic && node -" < scripts/ai-usage-readiness.cjs
 
   deploy-web:
-    needs: classify
-    if: needs.classify.outputs.web_changed == 'true'
+    needs: [classify, migrate-database]
+    if: needs.migrate-database.result == 'success' && needs.classify.outputs.web_changed == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

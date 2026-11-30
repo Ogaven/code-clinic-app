@@ -12,7 +12,7 @@ const { prismaMock, findOrCreateLeadForChannel, getAgentReplyV2OpenAI, getCommen
   prismaMock: {
     aiAgentConfig: { findFirst: vi.fn() },
     aiConversation: { findFirst: vi.fn(), create: vi.fn(), update: vi.fn() },
-    aiMessage: { findFirst: vi.fn(), create: vi.fn() },
+    aiMessage: { findFirst: vi.fn(), create: vi.fn(), update: vi.fn() },
   },
   findOrCreateLeadForChannel: vi.fn().mockResolvedValue({ lead: { id: 'lead-1' }, isNew: true }),
   getAgentReplyV2OpenAI: vi.fn().mockResolvedValue('AI reply text'),
@@ -40,13 +40,14 @@ beforeEach(() => {
   prismaMock.aiConversation.create.mockImplementation(async ({ data }: any) => ({ id: 'conv-1', ...data }))
   prismaMock.aiConversation.update.mockResolvedValue({})
   prismaMock.aiMessage.findFirst.mockResolvedValue(null)
-  prismaMock.aiMessage.create.mockResolvedValue({})
+  prismaMock.aiMessage.create.mockResolvedValue({ id: 'msg-1' })
+  prismaMock.aiMessage.update.mockResolvedValue({})
   isAgentEnabled.mockResolvedValue(true)
   findOrCreateLeadForChannel.mockResolvedValue({ lead: { id: 'lead-1' }, isNew: true })
   process.env.FACEBOOK_PAGE_ACCESS_TOKEN = 'test-fb-page-token'
   process.env.INSTAGRAM_ACCESS_TOKEN = 'test-ig-token'
   process.env.INSTAGRAM_BUSINESS_ACCOUNT_ID = IG_ACCOUNT_ID
-  global.fetch = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ id: 'created-reply-1' }), text: async () => JSON.stringify({ id: 'created-reply-1' }) }) as any
+  global.fetch = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ id: 'created-reply-1', message_id: 'mid.accepted-1' }), text: async () => JSON.stringify({ id: 'created-reply-1', message_id: 'mid.accepted-1' }) }) as any
 })
 afterEach(() => { global.fetch = originalFetch })
 
@@ -96,10 +97,80 @@ describe('processSocialMessage — DM ingestion', () => {
     expect(getAgentReplyV2OpenAI).toHaveBeenCalledWith('conv-1', event.sender.id, event.message.text, 'FACEBOOK')
   })
 
+  it('preserves incoming image, audio, and video URLs in the inbox message metadata', async () => {
+    const attachments = [
+      { type: 'image', payload: { url: 'https://cdn.example.test/photo.jpg' } },
+      { type: 'audio', payload: { url: 'https://cdn.example.test/voice.mp3' } },
+      { type: 'video', payload: { url: 'https://cdn.example.test/clip.mp4' } },
+    ]
+    await processSocialMessage('sender-media', '[Customer sent attachments]', 'INSTAGRAM', 'mid.media', true, attachments)
+    expect(prismaMock.aiMessage.create).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({
+        role: 'USER',
+        metadata: expect.stringContaining('https://cdn.example.test/clip.mp4'),
+      }),
+    }))
+    expect(getAgentReplyV2OpenAI).not.toHaveBeenCalled()
+  })
+
+  it('stores a mixed text and image DM without asking text-only AI to inspect the image', async () => {
+    await processSocialMessage('sender-mixed', 'What does this photo show?', 'FACEBOOK', 'mid.mixed', true, [
+      { type: 'image', payload: { url: 'https://cdn.example.test/image.jpg' } },
+    ])
+    expect(prismaMock.aiMessage.create).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({
+        role: 'USER',
+        content: 'What does this photo show?',
+        metadata: expect.stringContaining('image.jpg'),
+      }),
+    }))
+    expect(getAgentReplyV2OpenAI).not.toHaveBeenCalled()
+  })
+
+  it('suppresses a DM reply when staff take over during AI generation', async () => {
+    isAgentEnabled.mockResolvedValueOnce(true).mockResolvedValueOnce(false)
+    await processSocialMessage('sender-1', 'Need an appointment', 'FACEBOOK', 'mid.takeover')
+    expect(getAgentReplyV2OpenAI).toHaveBeenCalled()
+    expect(prismaMock.aiMessage.create).not.toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ role: 'AGENT' }),
+    }))
+    expect(prismaMock.aiMessage.update).not.toHaveBeenCalled()
+  })
+
+  it('does not send or record an empty AI reply', async () => {
+    getAgentReplyV2OpenAI.mockResolvedValueOnce('   ')
+    await processSocialMessage('sender-1', 'Hello', 'FACEBOOK', 'mid.empty')
+    expect(prismaMock.aiMessage.create).not.toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ role: 'AGENT' }),
+    }))
+    expect(prismaMock.aiMessage.update).not.toHaveBeenCalled()
+  })
+
+  it('marks a definitively rejected Meta DM delivery as FAILED', async () => {
+    ;(global.fetch as any).mockResolvedValue({ ok: false, status: 403, text: async () => 'permission denied' })
+    await expect(processSocialMessage('sender-1', 'Hello', 'FACEBOOK', 'mid.rejected')).rejects.toThrow('Meta reply rejected: HTTP 403')
+    expect(prismaMock.aiMessage.update).toHaveBeenCalledWith(expect.objectContaining({
+      where: { id: 'msg-1' },
+      data: { metadata: expect.stringContaining('"deliveryStatus":"FAILED"') },
+    }))
+  })
+
+  it('keeps ambiguous Meta transport failures marked SENDING for manual review', async () => {
+    ;(global.fetch as any).mockImplementation(async (url: string) => {
+      if (url.includes('/me/messages')) throw new Error('connection reset after request')
+      return { ok: true, json: async () => ({ first_name: 'Patient', last_name: 'Test' }) }
+    })
+    await expect(processSocialMessage('sender-1', 'Hello', 'FACEBOOK', 'mid.uncertain')).rejects.toThrow('connection reset')
+    expect(prismaMock.aiMessage.create).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ role: 'AGENT', metadata: expect.stringContaining('"deliveryStatus":"SENDING"') }),
+    }))
+    expect(prismaMock.aiMessage.update).not.toHaveBeenCalled()
+  })
+
   it('does not persist Facebook user as a verified customer name', async () => {
-    (global.fetch as any) = vi.fn().mockResolvedValue({
-      ok: true,
-      json: async () => ({ first_name: 'Facebook', last_name: 'user', profile_pic: null }),
+    (global.fetch as any) = vi.fn(async (url: string) => {
+      if (url.includes('/me/messages')) return { ok: true, text: async () => JSON.stringify({ message_id: 'mid.accepted-generic' }) }
+      return { ok: true, json: async () => ({ first_name: 'Facebook', last_name: 'user', profile_pic: null }) }
     })
     await processSocialMessage('28540242905567428', 'Hello', 'FACEBOOK', 'mid.generic-name')
     expect(prismaMock.aiConversation.create).toHaveBeenCalledWith(expect.objectContaining({
@@ -124,7 +195,7 @@ describe('processSocialMessage — DM ingestion', () => {
 
     await processSocialMessage('sender-1', 'hello', 'FACEBOOK', 'mid.duplicate')
 
-    expect(prismaMock.aiMessage.findFirst).toHaveBeenCalledWith({ where: { metadata: { contains: '"messageId":"mid.duplicate"' } } })
+    expect(prismaMock.aiMessage.findFirst).toHaveBeenCalledWith({ where: { role: 'AGENT', metadata: { contains: '"messageId":"mid.duplicate"' } } })
     expect(prismaMock.aiConversation.create).not.toHaveBeenCalled()
     expect(prismaMock.aiConversation.findFirst).not.toHaveBeenCalled()
     expect(maybeNotifyStaff).not.toHaveBeenCalled()
@@ -172,6 +243,19 @@ describe('processComment — comment ingestion', () => {
       expect.stringContaining(`/${c.id}/replies`),
       expect.objectContaining({ method: 'POST' }),
     )
+  })
+
+  it('suppresses an Instagram comment reply when staff take over during generation', async () => {
+    isAgentEnabled.mockResolvedValueOnce(true).mockResolvedValueOnce(false)
+    await processComment('comment-takeover', 'media-1', 'user-1', 'Jane', 'Can I book?', 'INSTAGRAM_COMMENT')
+    expect(getCommentReplyOpenAI).toHaveBeenCalled()
+    expect(global.fetch).not.toHaveBeenCalledWith(
+      expect.stringContaining('/comment-takeover/replies'),
+      expect.objectContaining({ method: 'POST' }),
+    )
+    expect(prismaMock.aiMessage.create).not.toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ role: 'AGENT' }),
+    }))
   })
 
   it('scopes a commenter conversation to the originating post so the inbox groups comments under the correct post', async () => {
@@ -246,7 +330,7 @@ describe('outbound routing — never crosses channels, mocked fetch only, no rea
   it('does not send anything when no token is configured for the channel', async () => {
     prismaMock.aiAgentConfig.findFirst.mockResolvedValue(null)
     delete process.env.FACEBOOK_PAGE_ACCESS_TOKEN
-    await sendSocialReply('recipient-1', 'hello', 'FACEBOOK')
+    await expect(sendSocialReply('recipient-1', 'hello', 'FACEBOOK')).rejects.toThrow('No page access token')
     expect(global.fetch).not.toHaveBeenCalled()
   })
 
@@ -282,7 +366,7 @@ describe('Existing social DM placeholder recovery', () => {
       if (String(url).includes('/28540242905567428?')) {
         return { ok: true, json: async () => ({ username: 'real_patient', profile_pic: 'https://example.test/ig.jpg' }) } as any
       }
-      return { ok: true, json: async () => ({}), text: async () => '' } as any
+      return { ok: true, json: async () => ({}), text: async () => JSON.stringify({ message_id: 'mid.accepted-profile' }) } as any
     }) as any
 
     await processSocialMessage('28540242905567428', 'Hello', 'INSTAGRAM', 'mid-ig-placeholder')
@@ -309,7 +393,7 @@ describe('Facebook social identity enrichment', () => {
       if (String(url).includes('/psid-123?fields=first_name,last_name,profile_pic')) {
         return { ok: true, json: async () => ({ first_name: 'Jane', last_name: 'Doe', profile_pic: 'https://example.test/jane.jpg' }) } as any
       }
-      return { ok: true, json: async () => ({}), text: async () => '' } as any
+      return { ok: true, json: async () => ({}), text: async () => JSON.stringify({ message_id: 'mid.accepted-profile' }) } as any
     }) as any
 
     await processSocialMessage('psid-123', 'Hello', 'FACEBOOK', 'mid-profile-1')
@@ -329,7 +413,7 @@ describe('Facebook social identity enrichment', () => {
       if (value.includes('/post-1?fields=message')) {
         return { ok: true, json: async () => ({ message: 'Alcohol before the dentist? Tell us you are anxious instead.' }) } as any
       }
-      return { ok: true, json: async () => ({}), text: async () => '' } as any
+      return { ok: true, json: async () => ({ id: 'created-reply-1' }), text: async () => JSON.stringify({ id: 'created-reply-1', message_id: 'mid.accepted-custom' }) } as any
     }) as any
 
     await processComment('comment-1', 'post-1', 'commenter-1', 'Princess Priscilla', "What's this all about?", 'FACEBOOK_COMMENT')

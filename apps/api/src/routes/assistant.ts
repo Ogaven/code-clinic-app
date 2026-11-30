@@ -1,3 +1,4 @@
+import { recordLocalReply, trackProviderUsage } from '../lib/track-provider-usage'
 import { Router } from 'express'
 import { AppointmentStatus } from '@prisma/client'
 import OpenAI from 'openai'
@@ -244,6 +245,18 @@ router.post('/chat', requireAuth, async (req, res) => {
 
     // Fetch live context
     const stats = await get_today_stats()
+    const latestMessage = Array.isArray(messages) ? messages[messages.length - 1] : undefined
+    const question = latestMessage?.role === 'user' && typeof latestMessage.content === 'string'
+      ? latestMessage.content.trim().toLowerCase().replace(/[?.!]+$/, '')
+      : ''
+    if (question === 'how many appointments today' || question === 'how many appointments are there today') {
+      recordLocalReply('STAFF_APPOINTMENT_COUNT', 'STAFF')
+      res.json({
+        content: `There are ${stats.total} appointments today, including ${stats.confirmed} confirmed and ${stats.inProgress} in progress.`,
+        clientActions: [],
+      })
+      return
+    }
     const kampalaTime = new Date().toLocaleString('en-UG', {
       timeZone: 'Africa/Nairobi',
       weekday: 'long', day: 'numeric', month: 'long', year: 'numeric',
@@ -284,12 +297,12 @@ When using open_page or highlight_element tools, explain what you're doing in na
 
     for (let iter = 0; iter < 4; iter++) {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const response: any = await openai.responses.create({
+      const response: any = await trackProviderUsage({ workload: 'STAFF_ASSISTANT', channel: 'STAFF', model: 'gpt-5.6-sol' }, () => openai.responses.create({
         model: 'gpt-5.6-sol',
         input,
         tools: TOOLS,
         max_output_tokens: 1024,
-      })
+      }))
       console.log(`[ASSISTANT] call${iter + 1} in=${response.usage?.input_tokens ?? '?'} out=${response.usage?.output_tokens ?? '?'}`)
 
       // eslint-disable-next-line @typescript-eslint/no-explicit-any

@@ -180,7 +180,7 @@ describe('treatment coordination HTTP access and clinical holds', () => {
       nextAction: null, clinicalReviewRequired: false,
       followUpAt: new Date('2030-12-01T00:00:00.000Z'),
     })
-    const response = await coordinate({ patientDecision: 'Deferred' })
+    const response = await coordinate({ patientDecision: 'Deferred', decisionReason: 'Patient requested more time' })
     expect(response.status).toBe(409)
     expect(prismaMock.$transaction).not.toHaveBeenCalled()
   })
@@ -197,12 +197,12 @@ describe('treatment coordination HTTP access and clinical holds', () => {
       coordinatorId: null, nextAction: null, clinicalReviewRequired: false,
       followUpAt: null,
     })
-    const response = await coordinate({ patientDecision: 'Declined', followUpAt: null })
+    const response = await coordinate({ patientDecision: 'Declined', decisionReason: 'Patient declined', followUpAt: null })
     expect(response.status).toBe(200)
     expect(prismaMock.treatmentFollowUpEvent.create).toHaveBeenCalledWith(expect.objectContaining({
       data: expect.objectContaining({
         eventType: 'COORDINATION_UPDATED',
-        newValues: expect.objectContaining({ patientDecision: 'Declined', followUpAt: null }),
+        newValues: expect.objectContaining({ patientDecision: 'Declined', decisionReason: 'Patient declined', followUpAt: null }),
       }),
     }))
   })
@@ -366,7 +366,7 @@ describe('treatment coordination HTTP access and clinical holds', () => {
       nextAction: null, clinicalReviewRequired: false,
       followUpAt: new Date('2030-12-01T00:00:00.000Z'),
     })
-    expect((await coordinate({ patientDecision: 'Declined' })).status).toBe(409)
+    expect((await coordinate({ patientDecision: 'Declined', decisionReason: 'Patient declined' })).status).toBe(409)
     expect(prismaMock.$transaction).not.toHaveBeenCalled()
   })
 })

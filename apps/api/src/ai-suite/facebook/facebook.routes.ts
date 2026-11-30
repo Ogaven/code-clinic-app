@@ -139,35 +139,44 @@ export async function fetchInstagramUserInfo(
   igsid: string,
   token: string,
 ): Promise<{ name: string | null; pictureUrl: string | null }> {
-  try {
-    const url = new URL(`https://graph.facebook.com/${GRAPH_VERSION}/${encodeURIComponent(igsid)}`)
-    url.searchParams.set('fields', 'name,username,profile_pic')
-    url.searchParams.set('access_token', token)
-    const res = await fetch(url.toString())
-    const data = await res.json() as {
-      name?: string
-      username?: string
-      profile_pic?: string
-      error?: { code?: number; error_subcode?: number; type?: string }
-    }
-    if (!res.ok) {
-      // Log only Meta's numeric diagnostic codes and error type. Never log
-      // customer identifiers, request URLs, access tokens, or error messages.
+  // Instagram Business Login tokens use graph.instagram.com (as does our
+  // working Instagram send path). Facebook Login Page tokens may instead use
+  // graph.facebook.com. Try the Instagram host first, then the Facebook host
+  // only if the first request is rejected. Never log IDs or credentials.
+  for (const host of ['graph.instagram.com', 'graph.facebook.com'] as const) {
+    try {
+      const url = new URL(`https://${host}/${GRAPH_VERSION}/${encodeURIComponent(igsid)}`)
+      url.searchParams.set('fields', 'name,username,profile_pic')
+      const res = await fetch(url, {
+        headers: { Authorization: `Bearer ${token}` },
+        signal: AbortSignal.timeout(8000),
+      })
+      const data = await res.json() as {
+        name?: string
+        username?: string
+        profile_pic?: string
+        error?: { code?: number; error_subcode?: number; type?: string }
+      }
+      if (res.ok) {
+        return {
+          name: data.name?.trim() || (data.username ? `@${data.username.replace(/^@/, '')}` : null),
+          pictureUrl: data.profile_pic || null,
+        }
+      }
       console.warn('[Instagram] Profile lookup rejected', {
-        status: res.status,
+        host, status: res.status,
         metaCode: typeof data?.error?.code === 'number' ? data.error.code : null,
         metaSubcode: typeof data?.error?.error_subcode === 'number' ? data.error.error_subcode : null,
-        metaType: typeof data?.error?.type === 'string' ? data.error.type.slice(0, 80) : null,
       })
-      return { name: null, pictureUrl: null }
+      // An Instagram Business Login token and a Facebook Login Page token
+      // may be accepted on different Graph hosts. Error 190 on one host
+      // alone does not establish that the credential is revoked.
+      // Attempt the other supported host before concluding lookup failed.
+    } catch {
+      console.warn('[Instagram] Profile lookup network failure', { host })
     }
-    return {
-      name: data.name?.trim() || (data.username ? `@${data.username.replace(/^@/, '')}` : null),
-      pictureUrl: data.profile_pic || null,
-    }
-  } catch {
-    return { name: null, pictureUrl: null }
   }
+  return { name: null, pictureUrl: null }
 }
 
 // ── Facebook Messenger ────────────────────────────────────────────────────────
@@ -202,13 +211,19 @@ router.post('/facebook/webhook', async (req, res) => {
 
     for (const entry of body.entry ?? []) {
       for (const event of entry.messaging ?? []) {
-        if (!event.message?.text) continue
         if (event.message?.is_echo) continue // never process our own outbound sends mirrored back
+        const messageText = typeof event.message?.text === 'string' ? event.message.text.trim() : ''
+        const attachments = Array.isArray(event.message?.attachments) ? event.message.attachments : []
+        if (!messageText && !attachments.length) continue
+        const attachmentKinds = [...new Set(attachments.map((a: any) => String(a?.type || 'file')))]
+        const content = messageText || `[Customer sent ${attachmentKinds.join(', ')} attachment(s); content requires staff review]`
         await processSocialMessage(
           String(event.sender.id),
-          String(event.message.text),
+          content,
           'FACEBOOK',
           event.message.mid ? String(event.message.mid) : undefined,
+          attachments.length > 0,
+          attachments,
         )
       }
       // Page post comments arrive as entry.changes[] with field "feed".
@@ -277,13 +292,19 @@ router.post('/instagram/webhook', async (req, res) => {
     for (const entry of body.entry ?? []) {
       // DMs
       for (const event of entry.messaging ?? []) {
-        if (!event.message?.text) continue
         if (event.message?.is_echo) continue // never process our own outbound sends mirrored back
+        const messageText = typeof event.message?.text === 'string' ? event.message.text.trim() : ''
+        const attachments = Array.isArray(event.message?.attachments) ? event.message.attachments : []
+        if (!messageText && !attachments.length) continue
+        const attachmentKinds = [...new Set(attachments.map((a: any) => String(a?.type || 'file')))]
+        const content = messageText || `[Customer sent ${attachmentKinds.join(', ')} attachment(s); content requires staff review]`
         await processSocialMessage(
           String(event.sender.id),
-          String(event.message.text),
+          content,
           'INSTAGRAM',
           event.message.mid ? String(event.message.mid) : undefined,
+          attachments.length > 0,
+          attachments,
         )
       }
       // Post comments
@@ -314,6 +335,20 @@ router.post('/instagram/webhook', async (req, res) => {
 function isDirectedAtUs(text: string): boolean {
   return /code.?clinic|@code_clinic|@codeclinic|tooth|teeth|dental|dentist|appointment|book|cost|price|how much|whiten|brac|implant|filling|cavity|gum|pain|extract|bleach|veneer|crown|root.?canal|braces|invisalign/i.test(text)
 }
+
+// Only genuine patient enquiries belong in the clinical leads pipeline.
+// Apply before creating a Lead; still retain the conversation for staff review.
+function classifyNonPatientEnquiry(message: string): 'JOB' | 'SUPPLIER' | null {
+  const text = message.trim().toLowerCase()
+  if (/\b(job|jobs|vacanc(?:y|ies)|employment|recruit(?:ment|ing)?|internship|attachment|work opportunity|hiring|apply for (?:a |the )?(?:job|position)|send (?:my |a )?cv)\b/.test(text) &&
+      /\b(job|jobs|vacanc(?:y|ies)|employment|recruit(?:ment|ing)?|internship|attachment|work opportunity|hiring|apply|cv|position)\b/.test(text)) return 'JOB'
+  if (/\b(?:we|i) (?:sell|supply|offer|provide|distribute|market)\b|\b(?:our|my) (?:products|services|catalogue|quotation|proposal)\b|\b(?:supplier|vendor|wholesale|distributor|marketing agency|advertising services)\b/.test(text) &&
+      !/\b(?:i need|i want|my tooth|my teeth|toothache|dental appointment|book an appointment)\b/.test(text)) return 'SUPPLIER'
+  return null
+}
+
+const JOB_ENQUIRY_REPLY = 'Thank you for your interest in working with Code Clinic. Please send your application or CV to dentist@codeclinic.ug.'
+const SUPPLIER_ENQUIRY_REPLY = 'Thank you for contacting Code Clinic. This channel is for patient enquiries; our reception team can review relevant business proposals separately.'
 
 // ── Comment processor ─────────────────────────────────────────────────────────
 
@@ -351,13 +386,18 @@ export async function processComment(
 
     // ── B. Idempotency: skip if we've already processed this comment ──────────
     const marker = `"commentId":"${commentId}"`
-    const alreadyProcessed = await prisma.aiMessage.findFirst({
-      where: { metadata: { contains: marker } },
+    const alreadyPublished = await prisma.aiMessage.findFirst({
+      where: { role: 'AGENT', metadata: { contains: marker } },
     })
-    if (alreadyProcessed) {
-      console.log(`[${channel}] Duplicate webhook — commentId ${commentId} already processed, skipping`)
+    if (alreadyPublished) {
+      console.log(`[${channel}] Comment reply already recorded — commentId ${commentId}, skipping`)
       return
     }
+    // A previous attempt may have stored the inbound comment before Meta
+    // rejected the reply. Allow a retry without duplicating the USER message.
+    const existingInbound = await prisma.aiMessage.findFirst({
+      where: { role: 'USER', metadata: { contains: marker } },
+    })
 
     // ── C. Get or create conversation, updating displayName if we have it ────────
     const config = await prisma.aiAgentConfig.findFirst()
@@ -423,27 +463,32 @@ export async function processComment(
     // Routed through the single lead-creation orchestration entry point
     // (Part K). Acknowledgement is skipped: the AI agent already replies to
     // this same comment in real time through the normal pipeline.
-    await findOrCreateLeadForChannel({
-      where:      { phone: fromId, status: { notIn: ['CONVERTED', 'LOST'] } },
-      createData: { name: resolvedName || undefined, phone: fromId, source: baseChannel, status: 'NEW', stage: 'NEW', lastMessage: text },
-      onExistingMessage: text,
-      intakeOptions: { skipAcknowledgement: true },
-      // The lead just commented — real operational contact-origin evidence.
-      // Lead-directed sends in this codebase (ack/SLA warm message) only ever
-      // go via WhatsApp today, so evidence is recorded against that channel
-      // regardless of the originating social platform.
-      contactEvidence: { channel: 'WHATSAPP', source: 'INBOUND_MESSAGE' },
-    })
+    const nonPatientEnquiry = classifyNonPatientEnquiry(text)
+    if (!nonPatientEnquiry) {
+      await findOrCreateLeadForChannel({
+        where:      { phone: fromId, status: { notIn: ['CONVERTED', 'LOST'] } },
+        createData: { name: resolvedName || undefined, phone: fromId, source: baseChannel, status: 'NEW', stage: 'NEW', lastMessage: text },
+        onExistingMessage: text,
+        intakeOptions: { skipAcknowledgement: true },
+        // The lead just commented — real operational contact-origin evidence.
+        // Lead-directed sends in this codebase (ack/SLA warm message) only ever
+        // go via WhatsApp today, so evidence is recorded against that channel
+        // regardless of the originating social platform.
+        contactEvidence: { channel: 'WHATSAPP', source: 'INBOUND_MESSAGE' },
+      })
+    }
 
     // Store user message with commentId + postCaption in metadata
-    await prisma.aiMessage.create({
-      data: {
-        conversationId: conversation.id,
-        role:     'USER',
-        content:  text,
-        metadata: JSON.stringify({ commentId, postId, fromName, parentId, postCaption: postCaption?.slice(0, 200) ?? null }),
-      },
-    })
+    if (!existingInbound) {
+      await prisma.aiMessage.create({
+        data: {
+          conversationId: conversation.id,
+          role:     'USER',
+          content:  text,
+          metadata: JSON.stringify({ commentId, postId, fromName, parentId, postCaption: postCaption?.slice(0, 200) ?? null }),
+        },
+      })
+    }
 
     // Creating a message does NOT bump the parent conversation's updatedAt —
     // touch it explicitly so reused threads (repeat commenters) sort by real
@@ -474,9 +519,25 @@ export async function processComment(
     // OpenAI is the only comment-reply provider now (live since 2026-08-26,
     // formerly gated behind COMMENT_REPLY_PROVIDER — Anthropic cut over
     // entirely as of the provider hotfix, so this call is unconditional).
-    const reply = await getCommentReplyOpenAI(conversation.id, text, channel, fromId, postCaption ?? undefined)
+    const reply = nonPatientEnquiry === 'JOB' ? JOB_ENQUIRY_REPLY
+      : nonPatientEnquiry === 'SUPPLIER' ? SUPPLIER_ENQUIRY_REPLY
+      : await getCommentReplyOpenAI(conversation.id, text, channel, fromId, postCaption ?? undefined)
 
-    logOpenAICommentReply(channel, fromId, text, reply)
+    if (!reply?.trim()) {
+      console.warn(`[${channel}] Empty comment reply suppressed: commentId=${commentId}`)
+      return
+    }
+
+    // A staff takeover can happen while a comment reply is being generated.
+    // Suppress automated publication if the conversation changed ownership.
+    if (!(await isAgentEnabled(conversation.id))) {
+      console.log(`[${channel}] Human takeover during comment generation — suppressing reply`)
+      return
+    }
+
+    // Only record an outbound AGENT message after Meta confirms publication.
+    // Previously a failed Graph API call left a phantom reply in the inbox.
+    await sendCommentReply(commentId, reply, channel)
 
     await prisma.aiMessage.create({
       data: {
@@ -486,10 +547,12 @@ export async function processComment(
         metadata: JSON.stringify({ commentId, postId }),
       },
     })
-
-    await sendCommentReply(commentId, reply, channel)
+    logOpenAICommentReply(channel, fromId, text, reply)
   } catch (err) {
     console.error(`[${channel}] processComment error:`, err)
+    // Propagate failures to the webhook caller and future durable retry worker.
+    // Swallowing this exception incorrectly reports processing as successful.
+    throw err
   }
 }
 
@@ -504,8 +567,9 @@ export async function sendCommentReply(
     : (config?.instagramAccessToken    || process.env.INSTAGRAM_ACCESS_TOKEN     || null)
 
   if (!token) {
-    console.warn(`[${channel}] No access token configured — comment reply not sent`)
-    return
+    // Do not silently report success: callers must not persist an AGENT
+    // message when the reply was never sent to Meta.
+    throw new Error(`[${channel}] No access token configured — comment reply not sent`)
   }
 
   // Facebook comments: POST /{comment_id}/comments
@@ -566,6 +630,8 @@ export async function processSocialMessage(
   text:      string,
   channel:   'FACEBOOK' | 'INSTAGRAM',
   messageId?: string,
+  attachmentOnly = false,
+  rawAttachments: unknown[] = [],
 ): Promise<void> {
   try {
     // ── 0. Hard guard: never process our own Page/account as a "sender" ──────
@@ -589,13 +655,24 @@ export async function processSocialMessage(
     if (messageId) {
       const marker = `"messageId":"${messageId}"`
       const alreadyProcessed = await prisma.aiMessage.findFirst({
-        where: { metadata: { contains: marker } },
+        where: { role: 'AGENT', metadata: { contains: marker } },
       })
       if (alreadyProcessed) {
+        // SENDING is an ambiguous delivery, not proof that Meta accepted it.
+        // Do not automatically resend: keep it visible for staff reconciliation.
+        if (alreadyProcessed.metadata?.includes('"deliveryStatus":"SENDING"')) {
+          console.warn(`[${channel}] Message ${messageId} has an unresolved delivery attempt; staff review required`)
+        } else if (alreadyProcessed.metadata?.includes('"deliveryStatus":"FAILED"')) {
+          console.error(`[${channel}] Message ${messageId} has a failed delivery; staff review required, automatic resend suppressed`)
+        }
         console.log(`[${channel}] Duplicate webhook — messageId ${messageId} already processed, skipping`)
         return
       }
     }
+
+    const existingInbound = messageId ? await prisma.aiMessage.findFirst({
+      where: { role: 'USER', metadata: { contains: `"messageId":"${messageId}"` } },
+    }) : null
 
     const config    = await prisma.aiAgentConfig.findFirst()
     const dmToken   = channel === 'FACEBOOK'
@@ -603,7 +680,7 @@ export async function processSocialMessage(
       : (config?.instagramAccessToken    || process.env.INSTAGRAM_ACCESS_TOKEN     || null)
 
     let conversation = await prisma.aiConversation.findFirst({
-      where:   { phoneNumber: senderId, channel, status: 'ACTIVE' },
+      where:   { phoneNumber: senderId, channel, status: { in: ['ACTIVE', 'HUMAN_TAKEOVER'] } },
       orderBy: { createdAt: 'desc' },
     })
     const isNew = !conversation
@@ -614,7 +691,8 @@ export async function processSocialMessage(
     // Numeric/generic placeholders are not verified customer names. Retry
     // resolution when the customer sends another message, without blocking DMs.
     const isPlaceholder = (name: string | null | undefined) =>
-      !name || /^FB User(?:\s+\d+)?$/i.test(name.trim())
+      !name || /^(?:Unidentified contact|Unknown contact|Unknown user|Unknown sender|Unknown Facebook user|Unknown Instagram user)$/i.test(name.trim())
+        || /^FB User(?:\s+\S+)?$/i.test(name.trim())
         || /^Facebook User$/i.test(name.trim())
         || /^Instagram User$/i.test(name.trim())
         || /^@?(?:ig_)?\d+$/i.test(name.trim())
@@ -653,20 +731,30 @@ export async function processSocialMessage(
     // Acknowledgement is skipped: the AI agent already replies to this same
     // DM in real time through the normal pipeline.
     const source = channel // 'FACEBOOK' | 'INSTAGRAM'
-    await findOrCreateLeadForChannel({
-      where:      { phone: senderId, status: { notIn: ['CONVERTED', 'LOST'] } },
-      createData: { name: resolvedName || undefined, phone: senderId, source, status: 'NEW', stage: 'NEW', lastMessage: text },
-      onExistingMessage: text,
-      intakeOptions: { skipAcknowledgement: true },
-      contactEvidence: { channel: 'WHATSAPP', source: 'INBOUND_MESSAGE' },
-    })
+    const nonPatientEnquiry = classifyNonPatientEnquiry(text)
+    if (!nonPatientEnquiry) {
+      await findOrCreateLeadForChannel({
+        where:      { phone: senderId, status: { notIn: ['CONVERTED', 'LOST'] } },
+        createData: { name: resolvedName || undefined, phone: senderId, source, status: 'NEW', stage: 'NEW', lastMessage: text },
+        onExistingMessage: text,
+        intakeOptions: { skipAcknowledgement: true },
+        contactEvidence: { channel: 'WHATSAPP', source: 'INBOUND_MESSAGE' },
+      })
+    }
 
-    await prisma.aiMessage.create({
-      data: {
-        conversationId: conversation.id, role: 'USER', content: text,
-        metadata: messageId ? JSON.stringify({ messageId }) : undefined,
-      },
+    const mediaAttachments = rawAttachments.slice(0, 10).flatMap((attachment: any) => {
+      const url = attachment?.payload?.url
+      if (typeof url !== 'string' || !/^https:\/\//i.test(url)) return []
+      return [{ type: String(attachment?.type || 'file').slice(0, 40), url }]
     })
+    if (!existingInbound) {
+      await prisma.aiMessage.create({
+        data: {
+          conversationId: conversation.id, role: 'USER', content: text,
+          metadata: messageId || mediaAttachments.length ? JSON.stringify({ ...(messageId ? { messageId } : {}), ...(mediaAttachments.length ? { attachments: mediaAttachments } : {}) }) : undefined,
+        },
+      })
+    }
 
     // Creating a message does NOT bump the parent conversation's updatedAt —
     // touch it explicitly so reused threads sort by real last-activity.
@@ -688,21 +776,81 @@ export async function processSocialMessage(
       return
     }
 
+    // Do not ask the text-only AI to interpret image, video, or audio content
+    // it has not seen, even when the same event also contains text.
+    // Preserve the text and attachments together for staff review.
+    if (attachmentOnly) {
+      console.log(`[${channel}] Attachment-only message stored for staff review; AI reply suppressed`)
+      return
+    }
+
     const agentOn = await isAgentEnabled(conversation.id)
     if (!agentOn) {
       console.log(`[${channel}] Human takeover — message saved, no auto-reply`)
       return
     }
 
-    const reply = await getAgentReplyV2OpenAI(conversation.id, senderId, text, channel)
+    const reply = nonPatientEnquiry === 'JOB' ? JOB_ENQUIRY_REPLY
+      : nonPatientEnquiry === 'SUPPLIER' ? SUPPLIER_ENQUIRY_REPLY
+      : await getAgentReplyV2OpenAI(conversation.id, senderId, text, channel)
+
+    // Human takeover may occur while the AI is composing. Recheck immediately
+    // before creating an outbound delivery intent or contacting Meta.
+    if (!(await isAgentEnabled(conversation.id))) {
+      console.log(`[${channel}] Human takeover during AI generation — suppressing reply`)
+      return
+    }
+
+    // Persist a delivery intent before the external call. A network timeout or
+    // process crash after Meta accepts the reply is ambiguous: automatic retry
+    // could send a duplicate. Fail closed and flag that intent for staff review.
+    // If the AI returned no usable text, do not create a delivery intent or
+    // attempt to send an empty Meta message.
+    if (!reply?.trim()) {
+      console.warn(`[${channel}] Empty DM reply suppressed: messageId=${messageId ?? 'unknown'}`)
+      return
+    }
+
+    const deliveryIntent = messageId ? await prisma.aiMessage.create({
+      data: { conversationId: conversation.id, role: 'AGENT', content: reply,
+        metadata: JSON.stringify({ messageId, deliveryStatus: 'SENDING' }) },
+    }) : null
+
+    try {
+      await sendSocialReply(senderId, reply, channel)
+    } catch (sendError) {
+      // The send may have reached Meta before a transport failure. Do not
+      // automatically resend an ambiguous delivery: retain the intent for
+      // staff reconciliation. Definite missing-token and HTTP rejection cases
+      // are marked FAILED so they are not mistaken for in-flight delivery.
+      if (deliveryIntent) {
+        const message = String(sendError)
+        const definiteFailure = message.includes('No page access token configured') || message.includes('Meta reply rejected: HTTP')
+        if (definiteFailure) {
+          await prisma.aiMessage.update({
+            where: { id: deliveryIntent.id },
+            data: { metadata: JSON.stringify({ messageId, deliveryStatus: 'FAILED', deliveryError: message.slice(0, 300) }) },
+          })
+        }
+      }
+      throw sendError
+    }
+
+    if (deliveryIntent) {
+      await prisma.aiMessage.update({
+        where: { id: deliveryIntent.id },
+        data: { metadata: JSON.stringify({ messageId, deliveryStatus: 'SENT' }) },
+      })
+      return
+    }
 
     await prisma.aiMessage.create({
-      data: { conversationId: conversation.id, role: 'AGENT', content: reply },
+      data: { conversationId: conversation.id, role: 'AGENT', content: reply,
+        metadata: messageId ? JSON.stringify({ messageId }) : undefined },
     })
-
-    await sendSocialReply(senderId, reply, channel)
   } catch (err) {
     console.error(`[${channel}] processSocialMessage error:`, err)
+    throw err
   }
 }
 
@@ -718,8 +866,7 @@ export async function sendSocialReply(
     : (config?.instagramAccessToken    || process.env.INSTAGRAM_ACCESS_TOKEN     || null)
 
   if (!token) {
-    console.warn(`[${channel}] No page access token configured — reply not sent`)
-    return
+    throw new Error(`[${channel}] No page access token configured — reply not sent`)
   }
 
   // Instagram Business Login tokens belong on graph.instagram.com. Facebook
@@ -737,11 +884,31 @@ export async function sendSocialReply(
     }),
   })
 
-  if (!res.ok) {
-    console.error(`[${channel}] Failed to send reply:`, await res.text())
-  } else {
-    console.log(`[${channel}] Reply sent to ${recipientId}`)
+  const rawBody = await res.text()
+  let responseBody: unknown
+  try {
+    responseBody = JSON.parse(rawBody)
+  } catch {
+    responseBody = null
   }
+
+  if (!res.ok) {
+    console.error(`[${channel}] Failed to send reply: HTTP ${res.status}`, rawBody.slice(0, 500))
+    throw new Error(`[${channel}] Meta reply rejected: HTTP ${res.status}`)
+  }
+
+  // HTTP 2xx alone does not establish that Meta accepted a Messenger/IG DM.
+  // Both messaging APIs return message_id for an accepted outbound message.
+  // If absent, leave the persisted attempt unconfirmed for staff review.
+  const messageId = responseBody && typeof responseBody === 'object' && 'message_id' in responseBody
+    ? responseBody.message_id
+    : null
+  if (typeof messageId !== 'string' || !messageId.trim()) {
+    console.error(`[${channel}] Meta response missing outbound message_id`)
+    throw new Error(`[${channel}] Meta did not confirm message acceptance; check the conversation before retrying`)
+  }
+
+  console.log(`[${channel}] Meta accepted reply to ${recipientId}: messageId=${messageId}`)
 }
 
 // ── Meta Lead Ads (native Instant Forms) ───────────────────────────────────
@@ -834,6 +1001,7 @@ export async function processLeadAdSubmission(leadgenId: string): Promise<void> 
     })
   } catch (e: any) {
     console.error('[LeadAds] Processing error:', e?.message)
+    throw e
   }
 }
 

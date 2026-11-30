@@ -1,3 +1,4 @@
+import { classifyNonPatientEnquiry, JOB_ENQUIRY_REPLY, SUPPLIER_ENQUIRY_REPLY } from '../crm-automation/non-patient-enquiry'
 import { Router } from 'express'
 import { prisma } from '../lib/prisma'
 import { getAgentReplyV2OpenAI } from '../ai-suite/agent/agent.service'
@@ -15,7 +16,7 @@ router.post('/session', async (req, res) => {
     if (!sessionId) return res.status(400).json({ error: 'sessionId required' })
 
     const existing = await prisma.aiConversation.findFirst({
-      where:   { phoneNumber: sessionId, channel: 'WEBSITE', status: 'ACTIVE' },
+      where:   { phoneNumber: sessionId, channel: 'WEBSITE', status: { in: ['ACTIVE', 'HUMAN_TAKEOVER'] } },
       orderBy: { createdAt: 'desc' },
     })
 
@@ -56,7 +57,7 @@ router.post('/message', async (req, res) => {
     }
 
     let conv = await prisma.aiConversation.findFirst({
-      where:   { phoneNumber: sessionId, channel: 'WEBSITE', status: 'ACTIVE' },
+      where:   { phoneNumber: sessionId, channel: 'WEBSITE', status: { in: ['ACTIVE', 'HUMAN_TAKEOVER'] } },
       orderBy: { createdAt: 'desc' },
     })
     if (!conv) {
@@ -73,7 +74,7 @@ router.post('/message', async (req, res) => {
     // social-channel enquiries. The widget session id is the stable identity
     // available before the visitor supplies a phone/email, so use it for
     // deduplication without pretending it is a real phone number.
-    await findOrCreateLeadForChannel({
+    if (!classifyNonPatientEnquiry(message)) await findOrCreateLeadForChannel({
       where:      { provider: 'WEBSITE_CHAT', externalSubmissionId: sessionId, status: { notIn: ['CONVERTED', 'LOST'] } },
       createData: {
         source: 'WEBSITE',
@@ -90,9 +91,15 @@ router.post('/message', async (req, res) => {
       // genuine inbound CRM activity by findOrCreateLeadForChannel().
     })
 
-    const reply = await getAgentReplyV2OpenAI(conv.id, sessionId, message, 'WEBSITE')
+    if (conv.agentEnabled === false || conv.status === 'HUMAN_TAKEOVER') {
+      return res.json({ reply: 'Our reception team will assist you shortly.', sessionId })
+    }
 
-    await prisma.aiMessage.create({
+    const reply = classifyNonPatientEnquiry(message) === 'JOB' ? JOB_ENQUIRY_REPLY
+      : classifyNonPatientEnquiry(message) === 'SUPPLIER' ? SUPPLIER_ENQUIRY_REPLY
+      : await getAgentReplyV2OpenAI(conv.id, sessionId, message, 'WEBSITE')
+
+    if (reply.trim()) await prisma.aiMessage.create({
       data: { conversationId: conv.id, role: 'AGENT', content: reply },
     })
 

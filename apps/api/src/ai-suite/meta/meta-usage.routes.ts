@@ -1,3 +1,5 @@
+import { inspectAiLedgerReadiness } from '../agent/ai-budget-readiness'
+import { AI_BUDGET_USD } from '../agent/provider-config'
 import { Router } from 'express'
 import fs from 'fs'
 import { requireAuth } from '../../middleware/auth'
@@ -295,12 +297,11 @@ export type AiUsageRangeKey = 'today' | '7d' | '30d' | '90d' | 'month' | 'prev_m
 // agent.service.ts). This is a server-side estimate only — never persisted
 // or exposed as "actual" billing. Update these figures if OpenAI's pricing
 // changes or the configured model changes.
-const OPENAI_PRICING: Record<string, { inputPerMillion: number; cachedInputPerMillion: number; outputPerMillion: number }> = {
-  'gpt-5.6-sol':  { inputPerMillion: 2.50, cachedInputPerMillion: 1.25,  outputPerMillion: 10.00 }, // flagship tier (website/WhatsApp)
-  'gpt-5.6-luna': { inputPerMillion: 0.15, cachedInputPerMillion: 0.075, outputPerMillion: 0.60  }, // cost-optimized tier (comment replies)
+const MODEL_PRICING: Record<string, { inputPerMillion: number; cachedInputPerMillion: number; outputPerMillion: number }> = {
+  'gpt-5.6-sol':  { inputPerMillion: 4.00, cachedInputPerMillion: 0.40, outputPerMillion: 20.00 }, // flagship tier (website/WhatsApp)
+  'deepseek-flash': { inputPerMillion: 0.30, cachedInputPerMillion: 0.006, outputPerMillion: 1.20 }, // peak-rate estimate
+  'gpt-5.6-luna': { inputPerMillion: 0.20, cachedInputPerMillion: 0.02, outputPerMillion: 1.20  }, // cost-optimized tier (comment replies)
 }
-// Fallback for any model that shows up in the log without a pricing entry above.
-const DEFAULT_PRICING = OPENAI_PRICING['gpt-5.6-sol']
 
 // Pure and exported (server-side only — never sent to the client) so it can
 // be unit-tested directly: proves the cost figure is actually DERIVED from
@@ -312,11 +313,13 @@ export function calculateAiUsageCostUsd(
   byModel: { model: string; inputTokens: number; cachedInputTokens: number; outputTokens: number }[],
 ): number {
   const raw = byModel.reduce((acc, row) => {
-    const pricing      = OPENAI_PRICING[row.model] ?? DEFAULT_PRICING
-    const billableInput = Math.max(row.inputTokens - row.cachedInputTokens, 0)
+    if (!Object.prototype.hasOwnProperty.call(MODEL_PRICING, row.model)) return acc
+    const pricing = MODEL_PRICING[row.model]
+    const cachedInput = Math.max(0, Math.min(row.cachedInputTokens, row.inputTokens))
+    const billableInput = Math.max(row.inputTokens - cachedInput, 0)
     const modelCost =
       (billableInput          / 1_000_000) * pricing.inputPerMillion +
-      (row.cachedInputTokens  / 1_000_000) * pricing.cachedInputPerMillion +
+      (cachedInput            / 1_000_000) * pricing.cachedInputPerMillion +
       (row.outputTokens       / 1_000_000) * pricing.outputPerMillion
     return acc + modelCost
   }, 0)
@@ -388,9 +391,9 @@ export function resolveAiUsageRange(
 router.get('/ai-usage', requireAuth, adminOnly, async (req, res) => {
   try {
     const { start, end, range } = resolveAiUsageRange(req.query.range, req.query.from, req.query.to)
-    const where = { createdAt: { gte: start, lt: end } }
+    const where = { createdAt: { gte: start, lt: end }, model: { not: 'local' } }
 
-    const [totals, failedRequests, byChannelRaw, byModelRaw, byDayRaw] = await Promise.all([
+    const [totals, failedRequests, byChannelRaw, byModelRaw, byChannelModelRaw, byDayRaw, byWorkloadModelRaw, localReplies, ledger] = await Promise.all([
       prisma.aiUsageLog.aggregate({
         where,
         _count: { _all: true },
@@ -416,16 +419,34 @@ router.get('/ai-usage', requireAuth, adminOnly, async (req, res) => {
         _count: { _all: true },
         _sum:   { inputTokens: true, cachedInputTokens: true, outputTokens: true, totalTokens: true },
       }),
-      prisma.$queryRaw<{ day: string; requests: number; total_tokens: number }[]>`
+      prisma.aiUsageLog.groupBy({
+        by: ['channel', 'model'],
+        where,
+        _count: { _all: true },
+        _sum: { inputTokens: true, cachedInputTokens: true, outputTokens: true, totalTokens: true },
+      }),
+      prisma.$queryRaw<{ day: string; model: string; requests: number; total_tokens: number; input: number; cached: number; output: number }[]>`
         SELECT
-          DATE_TRUNC('day', "createdAt")::text AS day,
+          DATE_TRUNC('day', "createdAt" + interval '3 hours')::text AS day, model,
+          COALESCE(SUM("inputTokens"), 0)::float8 AS input,
+          COALESCE(SUM("cachedInputTokens"), 0)::float8 AS cached,
+          COALESCE(SUM("outputTokens"), 0)::float8 AS output,
           COUNT(*)::int                        AS requests,
           COALESCE(SUM("totalTokens"), 0)::int  AS total_tokens
         FROM ai_usage_logs
-        WHERE "createdAt" >= ${start} AND "createdAt" < ${end}
-        GROUP BY DATE_TRUNC('day', "createdAt")
+        WHERE "createdAt" >= ${start} AND "createdAt" < ${end} AND model <> 'local'
+        GROUP BY DATE_TRUNC('day', "createdAt" + interval '3 hours'), model
         ORDER BY day
       `,
+      prisma.aiUsageLog.groupBy({
+        by: ['provider', 'workload', 'model'],
+        where: { ...where, workload: { not: null } },
+        _count: { _all: true },
+        _avg: { durationMs: true },
+        _sum: { inputTokens: true, cachedInputTokens: true, outputTokens: true },
+      }),
+      prisma.aiUsageLog.count({ where: { createdAt: where.createdAt, model: 'local' } }),
+      inspectAiLedgerReadiness(prisma).catch(() => null),
     ])
 
     const requests = totals._count._all
@@ -440,6 +461,14 @@ router.get('/ai-usage', requireAuth, adminOnly, async (req, res) => {
       outputTokens:      row._sum.outputTokens ?? 0,
     })))
 
+    const days = new Map<string, typeof byDayRaw>()
+    for (const row of byDayRaw) {
+      const day = row.day.slice(0, 10)
+      const entries = days.get(day) ?? []
+      entries.push(row)
+      days.set(day, entries)
+    }
+
     res.json({
       range,
       since: start.toISOString(),
@@ -447,6 +476,7 @@ router.get('/ai-usage', requireAuth, adminOnly, async (req, res) => {
       totals: {
         requests,
         failedRequests,
+        localReplies,
         inputTokens:          sum.inputTokens ?? 0,
         cachedInputTokens:    sum.cachedInputTokens ?? 0,
         outputTokens:         sum.outputTokens ?? 0,
@@ -459,13 +489,59 @@ router.get('/ai-usage', requireAuth, adminOnly, async (req, res) => {
         channel:     r.channel,
         requests:    r._count._all,
         totalTokens: r._sum.totalTokens ?? 0,
+        estimatedCostUsd: calculateAiUsageCostUsd(byChannelModelRaw
+          .filter(m => m.channel === r.channel)
+          .map(m => ({
+            model: m.model,
+            inputTokens: m._sum.inputTokens ?? 0,
+            cachedInputTokens: m._sum.cachedInputTokens ?? 0,
+            outputTokens: m._sum.outputTokens ?? 0,
+          }))),
       })),
-      byDay: byDayRaw.map(r => ({
-        day:         r.day.slice(0, 10),
-        requests:    r.requests,
-        totalTokens: r.total_tokens,
+      byChannelModel: byChannelModelRaw.map(r => ({
+        channel: r.channel,
+        model: r.model,
+        requests: r._count._all,
+        totalTokens: r._sum.totalTokens ?? 0,
+        estimatedCostUsd: calculateAiUsageCostUsd([{
+          model: r.model,
+          inputTokens: r._sum.inputTokens ?? 0,
+          cachedInputTokens: r._sum.cachedInputTokens ?? 0,
+          outputTokens: r._sum.outputTokens ?? 0,
+        }]),
+      })),
+      byDay: [...days].map(([day, rows]) => ({
+        day,
+        requests: rows.reduce((sum, row) => sum + row.requests, 0),
+        totalTokens: rows.reduce((sum, row) => sum + row.total_tokens, 0),
+        estimatedCostUsd: calculateAiUsageCostUsd(rows.map(row => ({
+          model: row.model, inputTokens: row.input, cachedInputTokens: row.cached, outputTokens: row.output,
+        }))),
+      })),
+      budget: {
+        targetsUsd: AI_BUDGET_USD,
+        ledger,
+        combinedRemainingUsd: ledger?.historicallyReconciled
+          ? Math.max(0, AI_BUDGET_USD.total - ledger.openaiRecordedUsd - ledger.deepseekRecordedUsd - ledger.outstandingReservedUsd)
+          : null,
+      },
+      byWorkloadModel: byWorkloadModelRaw.map(r => ({
+        provider: r.provider,
+        workload: r.workload,
+        model: r.model,
+        requests: r._count._all,
+        averageDurationMs: r._avg.durationMs,
+        estimatedCostUsd: Object.prototype.hasOwnProperty.call(MODEL_PRICING, r.model)
+          ? calculateAiUsageCostUsd([{
+              model: r.model,
+              inputTokens: r._sum.inputTokens ?? 0,
+              cachedInputTokens: r._sum.cachedInputTokens ?? 0,
+              outputTokens: r._sum.outputTokens ?? 0,
+            }])
+          : null,
       })),
       models: byModelRaw.map(r => r.model),
+      unpricedModels: byModelRaw.filter(r => !Object.prototype.hasOwnProperty.call(MODEL_PRICING, r.model)).map(r => r.model),
       cost: {
         value:    costValue,
         currency: 'USD',

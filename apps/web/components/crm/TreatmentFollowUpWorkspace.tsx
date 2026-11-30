@@ -2,16 +2,18 @@
 
 import { useCallback, useEffect, useState } from 'react'
 import Link from 'next/link'
-import { ClipboardList, RefreshCw } from 'lucide-react'
+import { ClipboardList, Download, RefreshCw } from 'lucide-react'
 
 interface FollowUpPlan {
   id: string
   patientId: string
-  patient: { firstName: string; lastName: string; patientNumber?: number }
+  patient: { firstName: string; lastName: string; patientNumber?: number; phone?: string | null }
   treatmentName: string
   stage: string
   status: string
   doctorName: string
+  treatmentCategory?: string | null
+  value?: number
   followUpAt: string | null
   followUpReason: string | null
   followUpNote: string | null
@@ -21,6 +23,7 @@ interface FollowUpPlan {
   coordinatorId?: string | null
   nextAction?: string | null
   clinicalReviewRequired?: boolean
+  historicalReviewRequired?: boolean
 }
 
 // Date-only keys must be stable across browsers and locales.
@@ -32,18 +35,29 @@ function kampalaDateKey(value: Date): string {
   return `${part('year')}-${part('month')}-${part('day')}`
 }
 
+function kampalaDateTimeInput(value: string): string {
+  const date = new Date(value)
+  const time = new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'Africa/Kampala', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+  }).format(date)
+  return `${kampalaDateKey(date)}T${time}`
+}
+
 export default function TreatmentFollowUpWorkspace({ patientHref }: { patientHref: (id: string) => string }) {
   const [items, setItems] = useState<FollowUpPlan[]>([])
   const [triageItems, setTriageItems] = useState<FollowUpPlan[]>([])
-  const [metrics, setMetrics] = useState<{ active: number; assignedWithNextAction: number; assignmentCoveragePct: number | null; overdue: number; unassigned: number; clinicalReviewHeld: number; onTimeCompletionPct: number | null; verifiedCompletions: number; completedOnTime: number; completionSampleLimit?: number } | null>(null)
+  const [metrics, setMetrics] = useState<{ active: number; assignedWithNextAction: number; assignmentCoveragePct: number | null; overdue: number; unassigned: number; clinicalReviewHeld: number; onTimeCompletionPct: number | null; assessedFollowUps: number; completedOnTime: number } | null>(null)
   const [coordinators, setCoordinators] = useState<{ id: string; firstName: string; lastName: string }[]>([])
   const [ownerId, setOwnerId] = useState('')
   const [history, setHistory] = useState<{ eventType: string; actorId: string; createdAt: string; newValues: unknown; outcome?: string | null }[]>([])
   const [historyFor, setHistoryFor] = useState<FollowUpPlan | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
-  const [view, setView] = useState<'due' | 'upcoming' | 'all' | 'triage'>('due')
+  const [view, setView] = useState<'due' | 'overdue' | 'upcoming' | 'all' | 'triage' | 'historical'>('all')
   const [ownerFilter, setOwnerFilter] = useState('all')
+  const [doctorFilter, setDoctorFilter] = useState('')
+  const [categoryFilter, setCategoryFilter] = useState('')
+  const [decisionFilter, setDecisionFilter] = useState('')
   const [savingId, setSavingId] = useState<string | null>(null)
   const [editing, setEditing] = useState<FollowUpPlan | null>(null)
   const [outcome, setOutcome] = useState('')
@@ -79,13 +93,52 @@ export default function TreatmentFollowUpWorkspace({ patientHref }: { patientHre
   }, [])
   useEffect(() => { void load() }, [load])
 
+  function downloadFollowUps() {
+    if (loading || error || items.length === 0) return
+    // Spreadsheet-safe CSV: quote cells, strip control characters and prevent formula execution.
+    const cell = (value: unknown) => {
+      const clean = String(value ?? '').replace(/[\x00-\x1f\x7f]/g, ' ').trim()
+      const safe = /^[=+@\-]/.test(clean) ? "'" + clean : clean
+      return '"' + safe.replace(/"/g, '""') + '"'
+    }
+    const columns = ['Patient name', 'Phone number', 'Treatment / procedure', 'Follow-up date', 'Follow-up reason', 'Follow-up note', 'Status', 'Doctor']
+    const rows = items.map(p => [
+      [p.patient?.firstName, p.patient?.lastName].filter(Boolean).join(' '),
+      p.patient?.phone ?? '',
+      p.treatmentName,
+      p.followUpAt ? new Date(p.followUpAt).toLocaleString('en-GB', { timeZone: 'Africa/Kampala' }) : '',
+      p.followUpReason ?? '',
+      p.followUpNote ?? p.notes ?? '',
+      p.status,
+      p.doctorName,
+    ])
+    const csv = '\uFEFF' + [columns, ...rows].map(row => row.map(cell).join(',')).join('\r\n')
+    const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8;' }))
+    const link = document.createElement('a')
+    link.href = url
+    link.download = 'code-clinic-treatment-followups-' + new Date().toISOString().slice(0, 10) + '.csv'
+    document.body.appendChild(link)
+    link.click()
+    link.remove()
+    URL.revokeObjectURL(url)
+  }
+
   const today = kampalaDateKey(new Date())
-  const filtered = (view === 'triage' ? triageItems : items).filter(item => {
-    if (ownerFilter !== 'all' && (item.coordinatorId || 'unassigned') !== ownerFilter) return false
-    if (view === 'triage') return true
+  const cases = [...items, ...triageItems]
+  const filtered = (view === 'triage' || view === 'historical' || view === 'all' ? cases : items).filter(item => {
+    if ((view === 'historical') !== !!item.historicalReviewRequired) return false
+    const hasOwner = coordinators.some(user => user.id === item.coordinatorId)
+    if (ownerFilter !== 'all' && (hasOwner ? item.coordinatorId : 'unassigned') !== ownerFilter) return false
+    if (doctorFilter && item.doctorName !== doctorFilter) return false
+    if (categoryFilter && item.treatmentCategory !== categoryFilter) return false
+    if (decisionFilter && (item.patientDecision || 'unrecorded') !== decisionFilter) return false
+    if (view === 'triage') return !hasOwner || !item.nextAction?.trim() || !!item.clinicalReviewRequired
+    if (view === 'all' || view === 'historical') return true
     if (!item.followUpAt) return false
     const day = kampalaDateKey(new Date(item.followUpAt))
-    return view === 'all' || (view === 'due' ? day <= today : day > today)
+    if (view === 'due') return day === today
+    if (view === 'overdue') return Date.parse(item.followUpAt) < Date.now()
+    return day > today
   })
   const saveOutcome = async (item: FollowUpPlan) => {
     if (!outcome.trim() || (resolution === 'RESCHEDULED' && !rescheduleDate)) return
@@ -96,7 +149,7 @@ export default function TreatmentFollowUpWorkspace({ patientHref }: { patientHre
       const response = await fetch(`/api-proxy/pipeline/treatment/${item.id}/follow-up/resolve`, {
         method: 'POST',
         headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ resolution, note: outcome.trim(), ...(resolution === 'RESCHEDULED' ? { rescheduleTo: `${rescheduleDate}T09:00:00+03:00` } : {}) }),
+        body: JSON.stringify({ resolution, note: outcome.trim(), ...(resolution === 'RESCHEDULED' ? { rescheduleTo: `${rescheduleDate}:00+03:00` } : {}) }),
       })
       if (!response.ok) { const data = await response.json().catch(() => ({})); throw new Error(data.error || 'Could not record outcome') }
       setEditing(null)
@@ -112,7 +165,7 @@ export default function TreatmentFollowUpWorkspace({ patientHref }: { patientHre
     setOwnerId(item.coordinatorId || '')
     setReason(item.decisionReason || '')
     setNextAction(item.nextAction || '')
-    setDueDate(item.followUpAt ? kampalaDateKey(new Date(item.followUpAt)) : '')
+    setDueDate(item.followUpAt ? kampalaDateTimeInput(item.followUpAt) : '')
   }
   const saveCoordination = async () => {
     if (!coordination) return
@@ -126,7 +179,7 @@ export default function TreatmentFollowUpWorkspace({ patientHref }: { patientHre
       const response = await fetch(`/api-proxy/pipeline/treatment/${coordination.id}/coordination`, {
         method: 'PATCH',
         headers: { Authorization: `Bearer ${localStorage.getItem('cc_token')}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ patientDecision: decision || null, decisionReason: reason, nextAction, coordinatorId: ownerId || null, followUpAt: dueDate ? `${dueDate}T09:00:00+03:00` : null }),
+        body: JSON.stringify({ patientDecision: decision || null, decisionReason: reason, nextAction, coordinatorId: ownerId || null, followUpAt: dueDate ? `${dueDate}:00+03:00` : null }),
       })
       if (!response.ok) { const data = await response.json().catch(() => ({})); throw new Error(data.error || 'Could not save coordination') }
       setCoordination(null)
@@ -157,10 +210,15 @@ export default function TreatmentFollowUpWorkspace({ patientHref }: { patientHre
             <ClipboardList size={20} className="text-emerald-500" /> Treatment Follow-up
           </h1>
           <p className="text-sm text-gray-500 dark:text-white/50">
-            Live outstanding follow-ups from the Treatment Pipeline. No demo patients or automatic patient messages.
+            Review treatment decisions, assigned coordinators and follow-up deadlines.
           </p>
         </div>
         <div className="flex items-center gap-3 text-sm">
+          <button type="button" onClick={downloadFollowUps} disabled={loading || !!error || items.length === 0}
+            className="flex items-center gap-1 rounded-lg border px-3 py-2 font-semibold disabled:opacity-50"
+            title="Download all outstanding treatment follow-ups as an Excel-compatible CSV">
+            <Download size={14} /> Download Excel report
+          </button>
           <button type="button" onClick={() => void load()} disabled={loading}
             className="flex items-center gap-1 rounded-lg border px-3 py-2 disabled:opacity-50">
             <RefreshCw size={14} /> Refresh
@@ -169,13 +227,13 @@ export default function TreatmentFollowUpWorkspace({ patientHref }: { patientHre
         </div>
       </div>
       {metrics && <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
-        <div className="rounded-xl border p-3"><div className="text-xs text-gray-500">Active follow-ups</div><div className="text-2xl font-bold dark:text-white">{metrics.active}</div></div>
+        <div className="rounded-xl border p-3"><div className="text-xs text-gray-500">Current unresolved cases</div><div className="text-2xl font-bold dark:text-white">{metrics.active}</div></div>
         <div className="rounded-xl border p-3"><div className="text-xs text-gray-500">Owner + next action</div><div className="text-2xl font-bold dark:text-white">{metrics.assignmentCoveragePct === null ? '—' : `${metrics.assignmentCoveragePct}%`}</div><div className="text-xs text-gray-500">{metrics.assignedWithNextAction} cases · target 95%</div></div>
         <div className="rounded-xl border p-3"><div className="text-xs text-gray-500">Overdue</div><div className="text-2xl font-bold dark:text-white">{metrics.overdue}</div></div>
         <div className="rounded-xl border p-3"><div className="text-xs text-gray-500">Unassigned</div><div className="text-2xl font-bold dark:text-white">{metrics.unassigned}</div></div>
       </div>}
-      {metrics && <p className="text-sm text-gray-600 dark:text-white/70">On-time completion: <strong>{metrics.onTimeCompletionPct === null ? 'Not yet measurable' : `${metrics.onTimeCompletionPct}%`}</strong> ({metrics.completedOnTime} on time of {metrics.verifiedCompletions} verified completed follow-ups; target 90%). Historical completions without due-date evidence are excluded. {metrics.completionSampleLimit ? `Calculated from the latest ${metrics.completionSampleLimit.toLocaleString()} completion events at most; not an all-time rate.` : ''}</p>}
-      <div className="flex flex-wrap gap-2">{(['due', 'upcoming', 'all', 'triage'] as const).map(key => <button key={key} type="button" onClick={() => setView(key)} className={`rounded-lg border px-3 py-2 text-sm ${view === key ? 'bg-blue-700 text-white' : 'bg-white text-gray-700'}`}>{key === 'due' ? 'Due / overdue' : key === 'upcoming' ? 'Upcoming' : key === 'all' ? 'All outstanding' : `Needs review (${triageItems.length})`}</button>)}</div>
+      {metrics && <p className="text-sm text-gray-600 dark:text-white/70">On-time completion: <strong>{metrics.onTimeCompletionPct === null ? 'Not yet measurable' : `${metrics.onTimeCompletionPct}%`}</strong> ({metrics.completedOnTime} of {metrics.assessedFollowUps} assessable deadlines in the last 30 Kampala calendar days, including overdue open work. Target 90%.)</p>}
+      <div className="flex flex-wrap gap-2">{(['all', 'due', 'overdue', 'upcoming', 'triage', 'historical'] as const).map(key => <button key={key} type="button" onClick={() => setView(key)} className={`rounded-lg border px-3 py-2 text-sm ${view === key ? 'bg-blue-700 text-white' : 'bg-white text-gray-700'}`}>{key === 'due' ? 'Due today' : key === 'overdue' ? 'Overdue' : key === 'upcoming' ? 'Upcoming' : key === 'all' ? 'Current cases' : key === 'historical' ? 'Historical review' : 'Needs attention'}</button>)}</div>
       {historyFor && <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
         <section role="dialog" aria-modal="true" aria-labelledby="history-title" className="w-full max-w-lg rounded-2xl bg-white p-6 shadow-xl dark:bg-gray-900">
           <h2 id="history-title" className="text-lg font-bold dark:text-white">Coordination history</h2>
@@ -195,7 +253,7 @@ export default function TreatmentFollowUpWorkspace({ patientHref }: { patientHre
           <label className="block text-sm font-semibold dark:text-white">Next action</label><textarea value={nextAction} maxLength={2000} onChange={e => setNextAction(e.target.value)} className="w-full rounded-lg border p-2 text-gray-900" rows={2} />
           {coordination.clinicalReviewRequired && <p role="alert" className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">Clinical review required. A doctor must clear this hold before routine follow-up can be scheduled.</p>}
           {['Declined', 'Deferred'].includes(decision) && <p className="text-sm text-amber-800">Declined or deferred decisions cannot retain a routine follow-up date. Clear the date before saving.</p>}
-          <label className="block text-sm font-semibold dark:text-white">Follow-up date</label><input type="date" value={dueDate} onChange={e => setDueDate(e.target.value)} className="w-full rounded-lg border p-2 text-gray-900" />
+          <label className="block text-sm font-semibold dark:text-white">Follow-up deadline (Kampala)</label><input type="datetime-local" value={dueDate} onChange={e => setDueDate(e.target.value)} className="w-full rounded-lg border p-2 text-gray-900" />
           <div className="flex justify-end gap-2"><button type="button" disabled={!!savingId} onClick={() => setCoordination(null)} className="rounded-lg border px-4 py-2 dark:text-white">Cancel</button><button type="button" disabled={!!savingId} onClick={() => void saveCoordination()} className="rounded-lg bg-blue-700 px-4 py-2 font-semibold text-white disabled:opacity-50">Save changes</button></div>
         </section>
       </div>}
@@ -207,20 +265,35 @@ export default function TreatmentFollowUpWorkspace({ patientHref }: { patientHre
           <select value={resolution} onChange={e => setResolution(e.target.value as 'COMPLETED' | 'RESCHEDULED')} className="mt-1 w-full rounded-lg border p-2 text-gray-900">
             <option value="COMPLETED">Completed follow-up</option><option value="RESCHEDULED">Reschedule follow-up</option>
           </select>
-          {resolution === 'RESCHEDULED' && <><label className="mt-4 block text-sm font-semibold dark:text-white">New follow-up date</label><input type="date" value={rescheduleDate} onChange={e => setRescheduleDate(e.target.value)} className="mt-1 w-full rounded-lg border p-2 text-gray-900" /></>}
+          {resolution === 'RESCHEDULED' && <><label className="mt-4 block text-sm font-semibold dark:text-white">New deadline (Kampala)</label><input type="datetime-local" value={rescheduleDate} onChange={e => setRescheduleDate(e.target.value)} className="mt-1 w-full rounded-lg border p-2 text-gray-900" /></>}
           <label className="mt-4 block text-sm font-semibold dark:text-white">Outcome notes (required)</label>
           <textarea value={outcome} onChange={e => setOutcome(e.target.value)} maxLength={2000} rows={4} className="mt-1 w-full rounded-lg border p-2 text-gray-900" placeholder="What happened and what was agreed?" />
           <div className="mt-5 flex justify-end gap-2"><button type="button" disabled={!!savingId} onClick={() => setEditing(null)} className="rounded-lg border px-4 py-2 dark:text-white">Cancel</button><button type="button" disabled={!!savingId || !outcome.trim() || (resolution === 'RESCHEDULED' && !rescheduleDate)} onClick={() => void saveOutcome(editing)} className="rounded-lg bg-blue-700 px-4 py-2 font-semibold text-white disabled:opacity-50">{savingId ? 'Saving…' : 'Save outcome'}</button></div>
         </section>
       </div>}
       <div className="flex flex-wrap items-center gap-3"><label htmlFor="followup-owner" className="text-sm font-semibold dark:text-white">Coordinator</label><select id="followup-owner" value={ownerFilter} onChange={e => setOwnerFilter(e.target.value)} className="rounded-lg border bg-white px-3 py-2 text-sm text-gray-900"><option value="all">All coordinators</option><option value="unassigned">Unassigned</option>{coordinators.map(user => <option key={user.id} value={user.id}>{user.firstName} {user.lastName}</option>)}</select></div>
+      <div className="flex flex-wrap gap-3">
+        <select aria-label="Presenting dentist" value={doctorFilter} onChange={event => setDoctorFilter(event.target.value)} className="rounded-lg border bg-white px-3 py-2 text-sm text-gray-900">
+          <option value="">All presenting dentists</option>
+          {[...new Set(cases.map(item => item.doctorName))].sort().map(name => <option key={name}>{name}</option>)}
+        </select>
+        <select aria-label="Treatment category" value={categoryFilter} onChange={event => setCategoryFilter(event.target.value)} className="rounded-lg border bg-white px-3 py-2 text-sm text-gray-900">
+          <option value="">All treatment categories</option>
+          {[...new Set(cases.flatMap(item => item.treatmentCategory ? [item.treatmentCategory] : []))].sort().map(category => <option key={category}>{category}</option>)}
+        </select>
+        <select aria-label="Patient decision" value={decisionFilter} onChange={event => setDecisionFilter(event.target.value)} className="rounded-lg border bg-white px-3 py-2 text-sm text-gray-900">
+          <option value="">All patient decisions</option>
+          <option value="unrecorded">Decision not recorded</option>
+          {['Accepted', 'Partially Accepted', 'Undecided', 'Deferred', 'Declined'].map(value => <option key={value}>{value}</option>)}
+        </select>
+      </div>
       {error && <div role="alert" className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700">
         {error} <button type="button" onClick={() => void load()} className="ml-2 underline">Retry</button>
       </div>}
       {loading ? <p className="text-sm text-gray-500">Loading live follow-ups…</p> : !error && filtered.length === 0
-        ? <p className="rounded-xl border bg-white p-8 text-sm text-gray-500 dark:bg-white/5">{view === 'triage' ? 'No recent unscheduled plans need manual review.' : 'No outstanding follow-ups in the Treatment Pipeline.'}</p>
+        ? <p className="rounded-xl border bg-white p-8 text-sm text-gray-500 dark:bg-white/5">{view === 'triage' ? 'No cases need review for these filters.' : 'No cases match these filters.'}</p>
         : !error && <div className="overflow-x-auto rounded-2xl border border-gray-100 bg-white dark:border-white/10 dark:bg-white/5">
-          <div className="border-b px-4 py-3 text-sm font-semibold text-gray-700 dark:text-white">{filtered.length} {view === 'triage' ? `recent unscheduled treatment plan${filtered.length === 1 ? '' : 's'} for manual review` : `${view === 'due' ? 'due or overdue' : view === 'upcoming' ? 'upcoming' : 'outstanding'} follow-up${filtered.length === 1 ? '' : 's'}`}</div>
+          <div className="border-b px-4 py-3 text-sm font-semibold text-gray-700 dark:text-white">{filtered.length} {filtered.length === 1 ? 'case' : 'cases'}</div>
           <table className="w-full text-left text-sm">
             <thead className="bg-gray-50 text-xs text-gray-500 dark:bg-white/5"><tr>
               <th className="px-4 py-3">Patient</th><th className="px-4 py-3">Treatment / Notes</th>
@@ -233,15 +306,16 @@ export default function TreatmentFollowUpWorkspace({ patientHref }: { patientHre
                   {p.patient?.patientNumber != null && <div className="text-xs text-gray-400">CC-{String(p.patient.patientNumber).padStart(4, '0')}</div>}</td>
                 <td className="px-4 py-3 text-gray-700 dark:text-white/80">
                   <div className="font-semibold">{p.treatmentName}</div>
+                  {p.value != null && p.value > 0 && <div className="text-xs">UGX {p.value.toLocaleString('en-UG')}</div>}
                   {p.followUpReason && <div className="text-xs">Reason: {p.followUpReason}</div>}
                   {p.followUpNote && <div className="text-xs">Follow-up: {p.followUpNote}</div>}
                   {p.notes && <div className="text-xs">Treatment: {p.notes}</div>}
                 </td>
-                <td className="px-4 py-3 text-gray-600 dark:text-white/70">{p.followUpAt ? new Date(p.followUpAt).toLocaleDateString('en-GB', { timeZone: 'Africa/Kampala', day: '2-digit', month: 'short', year: 'numeric' }) : '—'}</td>
+                <td className="px-4 py-3 text-gray-600 dark:text-white/70">{p.followUpAt ? new Date(p.followUpAt).toLocaleString('en-GB', { timeZone: 'Africa/Kampala', day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : '—'}</td>
                 <td className="px-4 py-3 text-gray-600 dark:text-white/70">{p.status}<div className="text-xs text-gray-400">{p.stage}</div></td>
                 <td className="px-4 py-3 text-gray-600 dark:text-white/70">{p.doctorName || 'Unassigned'}</td>
-                <td className="px-4 py-3 text-xs"><div>{p.patientDecision || 'Decision not recorded'}</div><div>{p.nextAction || 'Next action not recorded'}</div><div>{p.coordinatorId ? (coordinators.find(u => u.id === p.coordinatorId)?.firstName || 'Assigned') + ' ' + (coordinators.find(u => u.id === p.coordinatorId)?.lastName || '') : 'Coordinator unassigned'}</div></td>
-                <td className="px-4 py-3"><div className="flex flex-col gap-2"><button type="button" onClick={() => editCoordination(p)} className="rounded-lg border px-3 py-2 text-xs font-semibold dark:text-white">Edit coordination</button><button type="button" onClick={() => void showHistory(p)} className="rounded-lg border px-3 py-2 text-xs dark:text-white">History</button>{view !== 'triage' && <button type="button" disabled={savingId === p.id} onClick={() => { setEditing(p); setOutcome(''); setResolution('COMPLETED'); setRescheduleDate('') }} className="rounded-lg bg-blue-700 px-3 py-2 text-xs font-semibold text-white disabled:opacity-50">Record outcome</button>}</div></td>
+                <td className="px-4 py-3 text-xs"><div>{p.patientDecision || 'Decision not recorded'}</div>{p.decisionReason && <div>{p.decisionReason}</div>}{(p.clinicalReviewRequired || p.historicalReviewRequired) && <div>Clinical review required</div>}<div>{p.nextAction || 'Next action not recorded'}</div><div>{p.coordinatorId ? (coordinators.find(u => u.id === p.coordinatorId)?.firstName || 'Assigned') + ' ' + (coordinators.find(u => u.id === p.coordinatorId)?.lastName || '') : 'Coordinator unassigned'}</div></td>
+                <td className="px-4 py-3"><div className="flex flex-col gap-2">{!p.historicalReviewRequired && <button type="button" onClick={() => editCoordination(p)} className="rounded-lg border px-3 py-2 text-xs font-semibold dark:text-white">Edit coordination</button>}<button type="button" onClick={() => void showHistory(p)} className="rounded-lg border px-3 py-2 text-xs dark:text-white">History</button>{p.followUpAt && !p.clinicalReviewRequired && <button type="button" disabled={savingId === p.id} onClick={() => { setEditing(p); setOutcome(''); setResolution('COMPLETED'); setRescheduleDate('') }} className="rounded-lg bg-blue-700 px-3 py-2 text-xs font-semibold text-white disabled:opacity-50">Record outcome</button>}</div></td>
               </tr>)}
             </tbody>
           </table>

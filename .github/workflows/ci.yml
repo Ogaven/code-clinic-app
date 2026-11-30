@@ -204,6 +204,26 @@ jobs:
           SQL
       - name: Apply actual Stage 1 migration SQL
         run: psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -1 -f packages/database/prisma/migrations/20261026102000_treatment_stage1_coordination/migration.sql
+      - name: Apply and verify follow-up audit retention
+        run: |
+          psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f packages/database/prisma/migrations/20261130130000_treatment_followup_audit_retention/migration.sql
+          psql "$DATABASE_URL" -v ON_ERROR_STOP=1 <<'SQL'
+          DO $$
+          BEGIN
+            IF NOT EXISTS (
+              SELECT 1 FROM pg_constraint WHERE conrelid = 'treatment_follow_up_events'::regclass
+                AND conname = 'treatment_follow_up_events_treatmentPlanId_fkey' AND confdeltype = 'r'
+            ) THEN
+              RAISE EXCEPTION 'Treatment follow-up history must restrict parent deletion';
+            END IF;
+            BEGIN
+              DELETE FROM "treatment_follow_up_events";
+              RAISE EXCEPTION 'Expected append-only guard';
+            EXCEPTION WHEN raise_exception THEN
+              IF SQLERRM <> 'Treatment follow-up history is append-only' THEN RAISE; END IF;
+            END;
+          END $$;
+          SQL
       - name: Verify read-only preflight also works after Stage 1 migration
         run: |
           psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f scripts/deploy/treatment-stage1-readonly-preflight.sql

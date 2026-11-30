@@ -1,3 +1,4 @@
+import { trackProviderUsage } from '../../lib/track-provider-usage'
 import { uploadFile } from '../../services/storage/r2'
 import { prisma } from '../../lib/prisma'
 
@@ -20,7 +21,7 @@ export async function generateSpeech(
   const vid = voiceId || process.env.ELEVENLABS_VOICE_ID || '21m00Tcm4TlvDq8ikWAM'
 
   try {
-    const response = await fetch(
+    const response = await trackProviderUsage({ provider: 'elevenlabs', workload: 'VOICE_SYNTHESIS', channel: 'VOICE', model: 'eleven_turbo_v2_5' }, () => fetch(
       `https://api.elevenlabs.io/v1/text-to-speech/${vid}`,
       {
         method:  'POST',
@@ -35,7 +36,7 @@ export async function generateSpeech(
           voice_settings: { stability: 0.5, similarity_boost: 0.75 },
         }),
       },
-    )
+    ))
 
     if (!response.ok) {
       console.error('[VoiceAI] ElevenLabs error:', response.status, await response.text())

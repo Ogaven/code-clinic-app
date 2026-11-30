@@ -1,5 +1,6 @@
 'use client'
 
+import { sameInboxMessages, type InboxMessage as Message } from '@/lib/inbox-messages'
 import { useEffect, useRef, useState, useCallback, Suspense } from 'react'
 import { useSearchParams, useRouter, usePathname } from 'next/navigation'
 import NextImage from 'next/image'
@@ -28,10 +29,10 @@ type Conversation = {
   profilePictureUrl: string | null
   postCaption: string | null
   archivedAt: string | null
-  lastMessage: { id: string; role: string; content: string; createdAt: string; metadata?: string | null } | null
+  lastMessage: { id: string; role: string; content: string; createdAt: string; metadata?: string | null; deliveryErrorCode?: number | null } | null
   createdAt: string; updatedAt: string
 }
-type Message = { id: string; role: 'USER' | 'AGENT'; content: string; createdAt: string; status?: string | null; wamid?: string | null; metadata?: string | null }
+
 
 // ── Channel config ─────────────────────────────────────────────────────────────
 type ChannelKey = 'WHATSAPP' | 'INSTAGRAM' | 'FACEBOOK' | 'WEBSITE' | 'FB_COMMENTS' | 'IG_COMMENTS'
@@ -174,8 +175,6 @@ function convLabel(conv: Conversation, channel: ChannelKey): string {
   if (channel === 'INSTAGRAM' || channel === 'FACEBOOK') return 'Unidentified contact'
   const id = conv.phoneNumber || ''
   if (channel === 'WHATSAPP') return formatPhoneDisplay(id)
-  if (channel === 'INSTAGRAM') return `@${id.slice(0, 10)}`
-  if (channel === 'FACEBOOK')  return `FB User ${id.slice(0, 8)}`
   if (channel === 'WEBSITE')   return `Visitor ${id.slice(0, 8)}`
   return id || 'Unknown'
 }
@@ -300,6 +299,52 @@ function MediaBubble({ type, content }: { type: string; content?: string }) {
   )
 }
 
+function metaAttachments(metadata?: string | null): Array<{ type: string; url?: string }> {
+  if (!metadata) return []
+  try {
+    const parsed = JSON.parse(metadata) as { attachments?: unknown }
+    if (!Array.isArray(parsed.attachments)) return []
+    return parsed.attachments.flatMap((item: unknown) => {
+      if (!item || typeof item !== 'object') return []
+      const entry = item as { type?: unknown; url?: unknown }
+      const type = String(entry.type ?? '')
+      if (!['image', 'audio', 'video', 'file'].includes(type)) return []
+      let url: string | undefined
+      if (typeof entry.url === 'string') {
+        try {
+          const parsedUrl = new URL(entry.url)
+          if (parsedUrl.protocol === 'https:' && !parsedUrl.username && !parsedUrl.password) url = parsedUrl.href
+        } catch { /* invalid or expired provider link */ }
+      }
+      return [{ type, url }]
+    })
+  } catch { return [] }
+}
+function MetaAttachments({ attachments }: { attachments: Array<{ type: string; url?: string }> }) {
+  return <div className="flex flex-col gap-2">
+    {attachments.map((attachment, index) => (
+      <div key={index} className="max-w-full">
+        {attachment.url && attachment.type === 'image' ? (
+          <a href={attachment.url} target="_blank" rel="noopener noreferrer" aria-label="Open received image">
+            <img src={attachment.url} alt="Received attachment" loading="lazy" referrerPolicy="no-referrer"
+              className="max-h-64 max-w-full rounded-lg object-contain" />
+          </a>
+        ) : attachment.url && attachment.type === 'audio' ? (
+          <audio controls preload="none" src={attachment.url} className="max-w-full" />
+        ) : attachment.url && attachment.type === 'video' ? (
+          <video controls preload="metadata" src={attachment.url} className="max-h-72 max-w-full rounded-lg" />
+        ) : attachment.url ? (
+          <a href={attachment.url} target="_blank" rel="noopener noreferrer" className="text-xs font-semibold underline">
+            Open received file
+          </a>
+        ) : (
+          <span className="text-xs italic">Received {attachment.type} — media link unavailable. Request a resend if needed.</span>
+        )}
+      </div>
+    ))}
+  </div>
+}
+
 function VoiceNotePlayer({ conversationId, messageId, content }: { conversationId: string; messageId: string; content: string }) {
   const [url, setUrl] = useState<string | null>(null)
   const [loading, setLoading] = useState(false)
@@ -324,11 +369,39 @@ function VoiceNotePlayer({ conversationId, messageId, content }: { conversationI
   </div>
 }
 
-function MsgStatus({ status }: { status?: string | null }) {
-  if (status === 'read')      return <CheckCheck size={12} className="text-[#53bdeb]" />
-  if (status === 'delivered') return <CheckCheck size={12} className="text-gray-400" />
-  if (status === 'failed')    return <X size={10} className="text-red-400" />
-  return <Check size={12} className="text-gray-400" />
+function deliveryFailureExplanation(code?: number | null): string {
+  switch (code) {
+    case 131042: return 'WhatsApp Business account restricted by Meta due to unsettled payments (131042). An authorized account administrator must review the restriction.'
+    case 131047: return 'WhatsApp 24-hour customer service window expired (131047). An approved template is required before free-form messages can resume.'
+    case 131026: return 'Meta could not deliver this message (131026). Verify recipient eligibility and the number before attempting another send.'
+    case 131009: return 'Meta rejected an invalid message parameter (131009). Staff should review the number and message format.'
+    default: return code ? `Meta rejected this message (error ${code}). Check the WhatsApp Business account and delivery logs before retrying.` : 'Message not delivered. The provider reason is unavailable; check Meta before retrying.'
+  }
+}
+
+function DeliveryFailureDetails({ errorCode }: { errorCode?: number | null }) {
+  return (
+    <details className="mt-1 max-w-full text-[11px] text-red-700">
+      <summary className="cursor-pointer select-none font-medium hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-red-700">Not delivered · Why?</summary>
+      <p className="mt-1 max-w-sm rounded-md border border-red-200 bg-red-50 px-2 py-1.5 leading-relaxed">{deliveryFailureExplanation(errorCode)}</p>
+    </details>
+  )
+}
+
+function MsgStatus({ status, errorCode }: { status?: string | null; errorCode?: number | null }) {
+  const normalized = status?.toLowerCase()
+  if (normalized === 'read') return <span title="Read" aria-label="Read"><CheckCheck size={12} className="text-[#53bdeb]" /></span>
+  if (normalized === 'failed') return (
+    <details className="relative">
+      <summary aria-label="Show delivery failure reason" title="Show delivery failure reason" className="cursor-pointer list-none rounded text-red-500 focus-visible:outline [&::-webkit-details-marker]:hidden">
+        <span aria-hidden="true" className="inline-flex h-3 w-3 items-center justify-center rounded-full bg-red-100 text-[9px] font-bold leading-none text-red-700">!</span>
+      </summary>
+      <div className="absolute right-0 z-10 mt-1 w-56 rounded-md border border-gray-200 bg-white p-2 text-left text-xs text-gray-800 shadow-md">
+        {deliveryFailureExplanation(errorCode)}
+      </div>
+    </details>
+  )
+  return <span title="Recorded in this conversation" aria-label="Recorded in this conversation"><Check size={12} className="text-[#53bdeb]" /></span>
 }
 
 // ── Emoji picker ───────────────────────────────────────────────────────────────
@@ -405,21 +478,24 @@ function Composer({ sel, fetchMsgs, channel, accent, dark }: ComposerProps) {
   const [sendError, setSendError] = useState<string | null>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
   const draftKey = `cc-inbox-draft:${sel.id}`
+  const [restoredDraftKey, setRestoredDraftKey] = useState<string | null>(null)
 
   // Keep unsent text safe across polling, parent remounts and accidental
   // in-app refreshes. Drafts are scoped per conversation and only removed
   // after a successful send.
   useEffect(() => {
     try { setReply(sessionStorage.getItem(draftKey) ?? '') } catch { setReply('') }
+    setRestoredDraftKey(draftKey)
     setShowEmoji(false)
   }, [draftKey])
 
   useEffect(() => {
+    if (restoredDraftKey !== draftKey) return
     try {
       if (reply) sessionStorage.setItem(draftKey, reply)
       else sessionStorage.removeItem(draftKey)
     } catch {}
-  }, [draftKey, reply])
+  }, [draftKey, reply, restoredDraftKey])
 
   async function send() {
     if (!reply.trim() || sending) return
@@ -731,10 +807,13 @@ function CommentThread({ conv, onRefresh }: { conv: PostConv; onRefresh: () => v
       const response = await fetch(`${API}/ai-suite/conversations/${conv.id}/send`, {
         method: 'POST', headers: authH(true), body: JSON.stringify({ text: reply.trim() }),
       })
-      if (!response.ok) throw new Error('Reply was not sent. Your draft has been kept; please retry.')
+      if (!response.ok) {
+        const payload = await response.json().catch(() => null) as { error?: string } | null
+        throw new Error(payload?.error || 'Provider delivery was not confirmed. Check the conversation before retrying.')
+      }
       setReply(''); setSendError(''); onRefresh()
     } catch (error) {
-      setSendError(error instanceof Error ? error.message : 'Reply was not sent. Please retry.')
+      setSendError(error instanceof Error ? error.message : 'Connection problem. Delivery is unconfirmed; check the conversation before retrying.')
     } finally { setSending(false) }
   }
 
@@ -986,6 +1065,7 @@ function InboxPage() {
   const [msgs,       setMsgs]       = useState<Message[]>([])
   const [loadingC,   setLoadingC]   = useState(true)
   const [loadingM,   setLoadingM]   = useState(false)
+  const [messagesError, setMessagesError] = useState(false)
   const [search,     setSearch]     = useState('')
   const [mobileView, setMobileView] = useState<'list' | 'chat'>('list')
   // Mobile-only "Screen A" gate: on phone, Conversations opens on a vertical
@@ -1004,6 +1084,8 @@ function InboxPage() {
   const [showArchived, setShowArchived] = useState(false)
   const [showNewChat,  setShowNewChat]  = useState(false)
   const [handbackOpen, setHandbackOpen] = useState(false)
+  const [takeoverError, setTakeoverError] = useState('')
+  const [takeoverPending, setTakeoverPending] = useState(false)
   const [clinicalAlertUnresolved, setClinicalAlertUnresolved] = useState(false)
   const [clinicalResolveOpen, setClinicalResolveOpen] = useState(false)
   const [clinicalResolveError, setClinicalResolveError] = useState('')
@@ -1103,10 +1185,17 @@ function InboxPage() {
       if (pendingSelectId.current) {
         const toSelect = deduped.find(c => c.id === pendingSelectId.current)
         if (toSelect) { setSel(toSelect); setMobileView('chat'); pendingSelectId.current = null }
-      } else if (sel) {
-        const updated = deduped.find(c => c.id === sel.id)
-        // Not found here anymore (deleted, or archived/unarchived out of the current view) — deselect.
-        setSel(updated ?? null)
+      } else {
+        // Polling may briefly omit a thread (pagination, backend race, or a
+        // temporary empty response). Never unmount an open composer while staff
+        // are typing. Explicit archive/delete/channel navigation handles closing.
+        setSel(current => {
+          if (!current) return current
+          const updated = deduped.find(c => c.id === current.id)
+          if (!updated) return current
+          // Preserve the existing object when nothing relevant changed.
+          return JSON.stringify(updated) === JSON.stringify(current) ? current : updated
+        })
       }
     } catch {} finally { setLoadingC(false) }
   }, [channel, showArchived, sel?.id])
@@ -1129,17 +1218,16 @@ function InboxPage() {
     // Only show the loading state when switching threads, not on every poll.
     if (prevConvId.current !== id) setLoadingM(true)
     try {
-      const res = await fetch(`${API}/ai-suite/conversations/${id}/messages`, { headers: authH() })
-      if (!res.ok || requestId !== lastMessageRequest.current) return
+      const res = await fetch(`${API}/ai-suite/conversations/${id}/messages`, { headers: authH(), cache: 'no-store' })
+      if (requestId !== lastMessageRequest.current) return
+      if (!res.ok) throw new Error('Message history request failed')
       const incoming: Message[] = await res.json()
       if (requestId !== lastMessageRequest.current) return
-      setMsgs(previous => {
-        if (previous.length === incoming.length && previous.every((m, i) =>
-          m.id === incoming[i].id && m.content === incoming[i].content && m.createdAt === incoming[i].createdAt
-        )) return previous
-        return incoming
-      })
-    } catch {} finally {
+      setMessagesError(false)
+      setMsgs(previous => sameInboxMessages(previous, incoming) ? previous : incoming)
+    } catch {
+      if (requestId === lastMessageRequest.current) setMessagesError(true)
+    } finally {
       if (requestId === lastMessageRequest.current) setLoadingM(false)
     }
   }, [])
@@ -1164,7 +1252,11 @@ function InboxPage() {
 
   useEffect(() => {
     if (pollMsg.current) clearInterval(pollMsg.current)
-    if (!sel) return
+    // Discard responses belonging to a previously selected conversation.
+    lastMessageRequest.current += 1
+    if (!sel) { setMessagesError(false); setMsgs([]); return }
+    setMessagesError(false)
+    setMsgs([])
     fetchMsgs(sel.id)
     pollMsg.current = setInterval(() => fetchMsgs(sel.id), 5000)
     return () => { if (pollMsg.current) clearInterval(pollMsg.current) }
@@ -1211,9 +1303,11 @@ function InboxPage() {
   // also how a browser/phone "forward" navigation (after having gone back)
   // re-opens a chat once `convs` has (re)loaded.
   useEffect(() => {
-    if (!convParam || sel || convs.length === 0) return
+    if (!convParam || convs.length === 0) return
     const match = convs.find(c => c.id === convParam)
-    if (match) { setSel(match); setMobileView('chat') }
+    // A notification can navigate an already-open inbox to a different
+    // conversation. Do not let the previous selection block the deep link.
+    if (match && sel?.id !== match.id) { setSel(match); setMobileView('chat') }
   }, [convs, convParam])
 
   // Reconciles local screen state FROM the URL — this is what makes the
@@ -1249,9 +1343,22 @@ function InboxPage() {
     // Taking over is immediate (Sarah just needs to go quiet); handing back
     // opens a small optional-summary prompt first so staff can tell Sarah
     // what happened, instead of silently resuming her.
+    if (takeoverPending) return
+    setTakeoverError('')
     if (sel.agentEnabled) {
-      await fetch(`${API}/ai-suite/takeover/${sel.id}`, { method: 'POST', headers: authH() })
-      fetchConvs()
+      setTakeoverPending(true)
+      try {
+        const response = await fetch(`${API}/ai-suite/takeover/${sel.id}`, { method: 'POST', headers: authH() })
+        if (!response.ok) {
+          const data = await response.json().catch(() => ({}))
+          throw new Error(data.error || 'Takeover failed. The AI may still be handling this conversation.')
+        }
+        await fetchConvs()
+      } catch (error) {
+        setTakeoverError(error instanceof Error ? error.message : 'Takeover failed. Please try again.')
+      } finally {
+        setTakeoverPending(false)
+      }
     } else {
       setHandbackOpen(true)
     }
@@ -1260,11 +1367,15 @@ function InboxPage() {
   async function confirmHandback(summary: string) {
     if (!summary.trim()) return
     if (!sel) return
-    setHandbackOpen(false)
-    await fetch(`${API}/ai-suite/handback/${sel.id}`, {
-      method: 'POST', headers: authH(true), body: JSON.stringify({ summary: summary || undefined }),
+    const response = await fetch(`${API}/ai-suite/handback/${sel.id}`, {
+      method: 'POST', headers: authH(true), body: JSON.stringify({ summary }),
     })
-    fetchConvs()
+    if (!response.ok) {
+      const data = await response.json().catch(() => ({}))
+      throw new Error(data.error || 'Handback failed; Sarah remains paused. Please try again.')
+    }
+    setHandbackOpen(false)
+    await fetchConvs()
   }
 
   useEffect(() => {
@@ -1312,6 +1423,8 @@ function InboxPage() {
   }
 
   function selectConv(conv: Conversation) {
+    setTakeoverError('')
+    setMessagesError(false)
     setSel(conv); setMobileView('chat')
     const apiVal = CHANNELS.find(c => c.key === channel)!.apiVal
     router.push(`${pathname}?channel=${apiVal}&conv=${conv.id}`)
@@ -1381,7 +1494,7 @@ function InboxPage() {
           const last    = conv.lastMessage
           const time    = fmtTime(last?.createdAt ?? conv.updatedAt)
           const active  = sel?.id === conv.id
-          const preview = last && !isTemplateArtifact(last.content) ? (last.role === 'AGENT' ? '🤖 ' : '') + last.content.slice(0, 50) : 'No patient message preview'
+          const preview = last && !isTemplateArtifact(last.content) ? (last.role === 'AGENT' ? '🤖 ' : '') + last.content.slice(0, 50) : last ? 'Template notification · no readable message' : 'No messages recorded yet'
           const ws     = getWorkState(conv)
           const wsMeta = WORK_STATE_META[ws]
           const isLead = isLeadConversation(conv)
@@ -1457,6 +1570,8 @@ function InboxPage() {
         </button>
       </div>
 
+      {takeoverError && <div role="alert" className="mx-3 mt-2 rounded-lg border border-red-300 bg-red-50 px-3 py-2 text-xs text-red-800">{takeoverError}</div>}
+      {messagesError && <div role="alert" className="mx-3 mt-2 flex items-center justify-between gap-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900"><span>Messages could not be refreshed. History may be outdated.</span><button type="button" className="font-semibold underline" onClick={() => fetchMsgs(sel.id)}>Retry</button></div>}
       <div ref={messagesScroll} className="flex-1 overflow-y-auto overflow-x-hidden min-h-0 min-w-0 px-3 sm:px-4 pt-4 pb-20 space-y-1.5"
         onScroll={handleMessagesScroll}
         style={{ background: dark ? '#0b1f38' : '#e5ddd5', backgroundImage: WA_WALLPAPER }}>
@@ -1466,6 +1581,10 @@ function InboxPage() {
         {msgs.filter(msg => !isTemplateArtifact(msg.content)).map((msg, i, visibleMsgs) => {
           const isAgent  = msg.role === 'AGENT'
           const media    = parseBubble(msg.content)
+          const deliveryStatus = isAgent
+            ? (msg.status?.toLowerCase() === 'failed' ? 'FAILED'
+              : (() => { try { return JSON.parse(msg.metadata || '{}').deliveryStatus as string | undefined } catch { return undefined } })())
+            : undefined
           const showTime = i === visibleMsgs.length - 1 || visibleMsgs[i + 1]?.role !== msg.role
           return (
             <div key={msg.id} className={cn('flex', isAgent ? 'justify-end' : 'justify-start')}>
@@ -1474,10 +1593,15 @@ function InboxPage() {
                   style={isAgent
                     ? { background: '#d9fdd3', borderBottomRightRadius: 4, color: '#111' }
                     : { background: '#fff',    borderBottomLeftRadius:  4, color: '#111' }}>
-                  {media === 'audio' && msg.metadata?.includes('voiceNoteAvailable') && sel?.channel === 'WHATSAPP' ? <VoiceNotePlayer conversationId={sel.id} messageId={msg.id} content={msg.content} /> : media ? <MediaBubble type={media} content={msg.content} /> : msg.content}
+                  {!isAgent && (sel?.channel === 'FACEBOOK' || sel?.channel === 'INSTAGRAM') && metaAttachments(msg.metadata).length > 0 ? (
+                    <div className="flex flex-col gap-2">
+                      <span className="whitespace-pre-wrap">{msg.content}</span>
+                      <MetaAttachments attachments={metaAttachments(msg.metadata)} />
+                    </div>
+                  ) : media === 'audio' && msg.metadata?.includes('voiceNoteAvailable') && sel?.channel === 'WHATSAPP' ? <VoiceNotePlayer conversationId={sel.id} messageId={msg.id} content={msg.content} /> : media ? <MediaBubble type={media} content={msg.content} /> : msg.content}
                   <div className={cn('flex items-center gap-1 mt-0.5', isAgent ? 'justify-end' : 'justify-start')}>
                     <span className="text-[10px] text-gray-400">{msgTimestamp(msg.createdAt)}</span>
-                    {isAgent && <MsgStatus status={msg.status} />}
+                    {isAgent && <MsgStatus status={deliveryStatus === 'FAILED' ? 'failed' : msg.status} errorCode={msg.deliveryErrorCode} />}
                   </div>
                 </div>
                 {showTime && <div />}
@@ -1632,6 +1756,8 @@ function InboxPage() {
         </button>
       </div>
 
+      {takeoverError && <div role="alert" className="mx-4 mt-2 rounded-lg border border-red-300 bg-red-50 px-3 py-2 text-xs text-red-800">{takeoverError}</div>}
+      {messagesError && <div role="alert" className="mx-4 mt-2 flex items-center justify-between gap-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900"><span>Messages could not be refreshed. History may be outdated.</span><button type="button" className="font-semibold underline" onClick={() => fetchMsgs(sel.id)}>Retry</button></div>}
       <div ref={messagesScroll} className="flex-1 overflow-y-auto px-4 pt-4 pb-20 space-y-2" onScroll={handleMessagesScroll}>
         {loadingM && msgs.length === 0 && (
           <div className="flex justify-center py-8"><Loader2 size={18} className="animate-spin text-gray-300" /></div>
@@ -1639,6 +1765,10 @@ function InboxPage() {
         {msgs.map((msg, i) => {
           const isAgent  = msg.role === 'AGENT'
           const media    = parseBubble(msg.content)
+          const deliveryStatus = isAgent
+            ? (msg.status?.toLowerCase() === 'failed' ? 'FAILED'
+              : (() => { try { return JSON.parse(msg.metadata || '{}').deliveryStatus as string | undefined } catch { return undefined } })())
+            : undefined
           return (
             <div key={msg.id} className={cn('flex items-end gap-2', isAgent ? 'justify-end' : 'justify-start')}>
               {!isAgent && <Avatar name={convLabel(sel, channel)} size={28} pictureUrl={sel.profilePictureUrl} />}
@@ -1646,8 +1776,15 @@ function InboxPage() {
                 <div className={cn('px-3.5 py-2.5 rounded-2xl text-sm leading-relaxed shadow-sm',
                   isAgent ? 'rounded-tr-sm text-white' : 'rounded-tl-sm text-gray-800 bg-white border border-gray-100')}
                   style={isAgent ? { background: BUBBLE_BG[channel] } : undefined}>
-                  {media ? <MediaBubble type={media} content={msg.content} /> : msg.content}
+                  {!isAgent && (channel === 'FACEBOOK' || channel === 'INSTAGRAM') && metaAttachments(msg.metadata).length > 0 ? (
+                    <div className="flex flex-col gap-2">
+                      <span className="whitespace-pre-wrap">{msg.content}</span>
+                      <MetaAttachments attachments={metaAttachments(msg.metadata)} />
+                    </div>
+                  ) : media ? <MediaBubble type={media} content={msg.content} /> : msg.content}
                 </div>
+                {deliveryStatus === 'FAILED' && <DeliveryFailureDetails errorCode={msg.deliveryErrorCode} />}
+                {deliveryStatus === 'SENDING' && <span role="status" className="text-[11px] font-semibold text-amber-700 mt-1 px-1">Delivery unconfirmed — check Meta before resending.</span>}
                 <span className={cn('text-[10px] text-gray-400 mt-0.5 px-1', isAgent ? 'text-right' : 'text-left')}>{msgTimestamp(msg.createdAt)}</span>
               </div>
             </div>
@@ -1827,9 +1964,10 @@ function ClinicalResolutionForm({ error, onCancel, onConfirm }: {
   )
 }
 
-function HandBackModal({ onClose, onConfirm }: { onClose: () => void; onConfirm: (summary: string) => void }) {
+function HandBackModal({ onClose, onConfirm }: { onClose: () => void; onConfirm: (summary: string) => Promise<void> }) {
   const [summary, setSummary] = useState('')
   const [submitting, setSubmitting] = useState(false)
+  const [submitError, setSubmitError] = useState('')
   return (
     <div className="fixed inset-0 z-[10003] flex items-end sm:items-center justify-center bg-black/50 p-0 sm:p-4" onClick={onClose}>
       <div className="bg-white w-full sm:max-w-sm rounded-t-2xl sm:rounded-2xl shadow-2xl overflow-hidden" onClick={e => e.stopPropagation()}>
@@ -1848,10 +1986,11 @@ function HandBackModal({ onClose, onConfirm }: { onClose: () => void; onConfirm:
             className="w-full text-sm border border-gray-200 rounded-lg px-2.5 py-2 resize-none focus:outline-none focus:ring-2 focus:ring-cyan-500/20"
           />
         </div>
+        {submitError && <p role="alert" className="px-4 pb-2 text-xs text-red-600">{submitError}</p>}
         <div className="flex gap-2 px-4 pb-4">
           <button
             disabled={submitting || !summary.trim()}
-            onClick={async () => { if (!summary.trim()) return; setSubmitting(true); await onConfirm(summary.trim()) }}
+            onClick={async () => { if (!summary.trim()) return; setSubmitting(true); setSubmitError(''); try { await onConfirm(summary.trim()) } catch (error) { setSubmitError(error instanceof Error ? error.message : 'Handback failed') } finally { setSubmitting(false) } }}
             className="flex-1 px-4 py-2 text-sm font-bold text-white bg-cyan-600 rounded-lg hover:bg-cyan-700 disabled:opacity-50">
             {submitting ? 'Handing back…' : 'Hand Back'}
           </button>

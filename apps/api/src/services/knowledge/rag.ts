@@ -1,3 +1,4 @@
+import { trackProviderUsage } from '../../lib/track-provider-usage'
 import OpenAI from 'openai'
 import fs from 'fs'
 import { prisma } from '../../lib/prisma'
@@ -12,10 +13,10 @@ function getOpenAI(): OpenAI {
 
 export async function generateEmbedding(text: string): Promise<number[]> {
   const openai = getOpenAI()
-  const response = await openai.embeddings.create({
+  const response = await trackProviderUsage({ workload: 'KNOWLEDGE_PROCESSING', channel: 'INTERNAL', model: 'text-embedding-ada-002' }, () => openai.embeddings.create({
     model: 'text-embedding-ada-002',
     input: text.slice(0, 8000), // ada-002 token limit safety
-  })
+  }))
   return response.data[0].embedding
 }
 
@@ -144,10 +145,10 @@ export async function ingestAudioTranscript(
   fs.writeFileSync(tmpPath, audioBuffer)
 
   try {
-    const transcript = await openai.audio.transcriptions.create({
+    const transcript = await trackProviderUsage({ workload: 'KNOWLEDGE_PROCESSING', channel: 'INTERNAL', model: 'whisper-1' }, () => openai.audio.transcriptions.create({
       file: fs.createReadStream(tmpPath),
       model: 'whisper-1',
-    })
+    }))
     return ingestText(title, transcript.text, 'AUDIO', r2Key)
   } finally {
     try { fs.unlinkSync(tmpPath) } catch { /* ignore */ }
@@ -164,7 +165,7 @@ export async function ingestImage(
   const openai = getOpenAI()
   const base64 = buffer.toString('base64')
 
-  const response = await openai.responses.create({
+  const response = await trackProviderUsage({ workload: 'KNOWLEDGE_PROCESSING', channel: 'INTERNAL', model: 'gpt-5.6-sol' }, () => openai.responses.create({
     model: 'gpt-5.6-sol',
     input: [{
       role: 'user',
@@ -174,7 +175,7 @@ export async function ingestImage(
       ],
     }],
     max_output_tokens: 2048,
-  })
+  }))
 
   const extracted = response.output_text || ''
   return ingestText(title, extracted, 'IMAGE', r2Key)
@@ -278,10 +279,10 @@ export async function transcribeAudio(audioBuffer: Buffer): Promise<string> {
   fs.writeFileSync(tmpPath, audioBuffer)
 
   try {
-    const result = await openai.audio.transcriptions.create({
+    const result = await trackProviderUsage({ workload: 'KNOWLEDGE_PROCESSING', channel: 'INTERNAL', model: 'whisper-1' }, () => openai.audio.transcriptions.create({
       file: fs.createReadStream(tmpPath),
       model: 'whisper-1',
-    })
+    }))
     return result.text
   } finally {
     try { fs.unlinkSync(tmpPath) } catch { /* ignore */ }

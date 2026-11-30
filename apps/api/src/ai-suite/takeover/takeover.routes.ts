@@ -1,3 +1,5 @@
+import { claimWhatsAppSend, DuplicateWhatsAppSendError } from '../whatsapp/outbound-claim'
+import { hasOpenWhatsAppWindow, WhatsAppWindowClosedError } from '../whatsapp/customer-service-window'
 import { Router } from 'express'
 import { takeoverConversation, handbackConversation } from './takeover.service'
 import { prisma } from '../../lib/prisma'
@@ -6,6 +8,7 @@ import { normalizePhone, phoneVariants } from '../../utils/phone'
 import { requireAuth } from '../../middleware/auth'
 import { adminAndReceptionist } from '../../middleware/rbac'
 import { authenticatedDoctorId } from '../../lib/doctor-access'
+import { sendTrackedWhatsAppReply, whatsappStatusRank } from '../whatsapp/delivery-status'
 import { getSignedDownloadUrl } from '../../services/storage/r2'
 
 const router = Router()
@@ -526,14 +529,27 @@ router.get('/conversations/:conversationId/messages', adminAndReceptionist, asyn
       },
       orderBy: { createdAt: 'asc' },
     })
-    // Do not send private object-storage keys to the browser. Playback is obtained
-    // separately through the authorized short-lived URL endpoint.
+    const wamids = messages.flatMap(m => m.role === 'AGENT' && m.wamid?.startsWith('wamid.') ? [m.wamid] : [])
+    const receipts = wamids.length ? await prisma.whatsAppDeliveryReceipt.findMany({
+      where: { wamid: { in: wamids } },
+      select: { wamid: true, status: true, errorCode: true },
+    }) : []
+    const strongestReceipt = new Map<string, typeof receipts[number]>()
+    for (const receipt of receipts) {
+      const previous = strongestReceipt.get(receipt.wamid)
+      if (!previous || whatsappStatusRank(receipt.status) > whatsappStatusRank(previous.status)) {
+        strongestReceipt.set(receipt.wamid, receipt)
+      }
+    }
+    // Do not send private object-storage keys or raw Meta error details to the browser.
     res.json(messages.map(m => {
       let voiceNoteAvailable = false
       if (m.metadata) {
         try { voiceNoteAvailable = !!(JSON.parse(m.metadata) as { voiceNote?: { storageKey?: string } }).voiceNote?.storageKey } catch {}
       }
-      return { ...m, metadata: voiceNoteAvailable ? JSON.stringify({ voiceNoteAvailable: true }) : m.metadata }
+      const receipt = m.role === 'AGENT' && m.wamid ? strongestReceipt.get(m.wamid) : undefined
+      const status = receipt && whatsappStatusRank(receipt.status) >= whatsappStatusRank(m.status) ? receipt.status : m.status
+      return { ...m, status, metadata: voiceNoteAvailable ? JSON.stringify({ voiceNoteAvailable: true }) : m.metadata, deliveryErrorCode: status?.toLowerCase() === 'failed' ? receipt?.errorCode ?? m.deliveryErrorCode : null }
     }))
   } catch (err: any) {
     console.error('[Takeover] messages fetch error:', err.message)
@@ -673,22 +689,50 @@ router.post('/conversations/:conversationId/send', adminAndReceptionist, async (
       where: { id: req.params.conversationId },
     })
     if (!conversation) return res.status(404).json({ error: 'Conversation not found' })
+    // Never acknowledge a staff reply for an unrecognized channel.
+    const supportedChannels = ['WHATSAPP', 'SMS', 'FACEBOOK', 'INSTAGRAM', 'FACEBOOK_COMMENT', 'INSTAGRAM_COMMENT', 'WEBSITE']
+    if (!supportedChannels.includes(conversation.channel)) {
+      return res.status(422).json({ error: 'This conversation channel does not support staff replies' })
+    }
+
+    if (conversation.channel === 'WHATSAPP' && !await hasOpenWhatsAppWindow(conversation.phoneNumber)) {
+      return res.status(422).json({
+        code: 'WHATSAPP_TEMPLATE_REQUIRED',
+        error: 'The WhatsApp window has closed. Use an approved template or wait for a new patient reply.',
+      })
+    }
+
+    if (conversation.channel === 'WHATSAPP') {
+      try {
+        await claimWhatsAppSend(conversation.id, conversation.phoneNumber, 'staff-reply', text.trim())
+      } catch (error) {
+        if (!(error instanceof DuplicateWhatsAppSendError)) throw error
+        return res.status(409).json({ error: error.message, code: 'WHATSAPP_DUPLICATE_SEND' })
+      }
+    }
 
     const msgRecord = await prisma.aiMessage.create({
       data: {
         conversationId: req.params.conversationId,
         role:    'AGENT',
         content: text.trim(),
+        // Website replies are delivered through this persisted conversation,
+        // not through an external messaging provider.
+        ...(conversation.channel === 'WEBSITE' ? { status: 'sent' } : {}),
       },
     })
 
+    let providerAccepted = false
+    try {
     if (conversation.channel === 'WHATSAPP') {
       const { sendWhatsAppMessage } = await import('../whatsapp/whatsapp.service')
       // logToConversation:false — message already created above; we just need the wamid back
-      const wamid = await sendWhatsAppMessage(conversation.phoneNumber, text.trim(), undefined, false)
-      if (wamid && wamid !== 'unknown') {
-        await prisma.aiMessage.update({ where: { id: msgRecord.id }, data: { wamid, status: 'sent' } })
-      }
+      await sendTrackedWhatsAppReply(msgRecord.id, async () => {
+        const wamid = await sendWhatsAppMessage(conversation.phoneNumber, text.trim(), undefined, false)
+        if (!wamid || wamid === 'unknown') throw new Error('WhatsApp did not confirm acceptance')
+        providerAccepted = true
+        return wamid
+      })
     } else if (conversation.channel === 'SMS') {
       // Never silently redirect an SMS reply to WhatsApp.
       const { sendSMS } = await import('../sms/sms.service')
@@ -697,9 +741,14 @@ router.post('/conversations/:conversationId/send', adminAndReceptionist, async (
         await prisma.aiMessage.delete({ where: { id: msgRecord.id } })
         return res.status(503).json({ error: 'SMS channel is not active or configured; no message was sent' })
       }
+      providerAccepted = true
+      await prisma.aiMessage.update({ where: { id: msgRecord.id }, data: { status: 'sent' } })
     } else if (conversation.channel === 'FACEBOOK' || conversation.channel === 'INSTAGRAM') {
       const { sendSocialReply } = await import('../facebook/facebook.routes')
       await sendSocialReply(conversation.phoneNumber, text.trim(), conversation.channel as 'FACEBOOK' | 'INSTAGRAM')
+      // Meta accepted the request; delivery/read confirmation is separate.
+      providerAccepted = true
+      await prisma.aiMessage.update({ where: { id: msgRecord.id }, data: { status: 'sent' } })
     } else if (conversation.channel === 'FACEBOOK_COMMENT' || conversation.channel === 'INSTAGRAM_COMMENT') {
       const { sendCommentReply } = await import('../facebook/facebook.routes')
       const lastUserMsg = await prisma.aiMessage.findFirst({
@@ -709,6 +758,8 @@ router.post('/conversations/:conversationId/send', adminAndReceptionist, async (
       const meta = lastUserMsg?.metadata ? JSON.parse(lastUserMsg.metadata) : {}
       if (meta.commentId) {
         await sendCommentReply(meta.commentId, text.trim(), conversation.channel as 'FACEBOOK_COMMENT' | 'INSTAGRAM_COMMENT')
+        providerAccepted = true
+        await prisma.aiMessage.update({ where: { id: msgRecord.id }, data: { status: 'sent' } })
       } else {
         // A comment without a platform comment ID cannot be delivered.
         // Do not show a staff reply as sent when no external send occurred.
@@ -717,6 +768,26 @@ router.post('/conversations/:conversationId/send', adminAndReceptionist, async (
       }
     }
     // WEBSITE: no external delivery — message is visible in the widget on next poll
+    } catch (deliveryError) {
+      // Preserve the attempted message for reconciliation rather than showing
+      // an undelivered reply as sent or blindly retrying a potentially accepted send.
+      if (conversation.channel !== 'WHATSAPP') {
+        await prisma.aiMessage.update({
+          where: { id: msgRecord.id },
+          data: { status: providerAccepted ? 'sent' : 'failed' },
+        }).catch((updateError) => console.error('[Takeover] Failed to mark delivery attempt:', updateError))
+      }
+      console.error('[Takeover] Provider delivery error:', deliveryError)
+      const deliveryDetail = deliveryError instanceof Error ? deliveryError.message : ''
+      const whatsappWindowExpired = conversation.channel === 'WHATSAPP' && (deliveryError instanceof WhatsAppWindowClosedError || /(?:#|code\s*[:=]?\s*)131047\b/i.test(deliveryDetail))
+      return res.status(502).json({ error: providerAccepted
+        ? 'Provider accepted the message, but recording its status failed. Check the conversation; do not resend.'
+        : whatsappWindowExpired
+          ? 'WhatsApp rejected this message because the 24-hour customer service window has closed (Meta 131047). Use an approved WhatsApp template to restart the conversation; free-form messages cannot be sent until the patient replies.'
+          : 'Provider delivery was not confirmed. Check the conversation before retrying to avoid duplicates.',
+        ...(whatsappWindowExpired ? { code: 'WHATSAPP_TEMPLATE_REQUIRED' } : {}),
+      })
+    }
 
     // A successfully-created staff reply is exactly the "first human reply"
     // event the lead pipeline's NEW -> CONTACTED automation is meant to fire

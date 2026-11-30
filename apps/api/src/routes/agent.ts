@@ -1,3 +1,4 @@
+import { trackProviderUsage } from '../lib/track-provider-usage'
 import { Router } from 'express'
 import OpenAI from 'openai'
 import { execFileSync } from 'child_process'
@@ -126,14 +127,14 @@ router.post('/whatsapp/webhook', async (req, res) => {
             formData.append('model', 'whisper-1')
             formData.append('language', 'en')
 
-            const whisperRes  = await fetch('https://api.openai.com/v1/audio/transcriptions', {
+            const whisperRes  = await trackProviderUsage({ provider: 'openai', model: 'whisper-1', workload: 'TRANSCRIPTION', channel: 'WHATSAPP' }, () => fetch('https://api.openai.com/v1/audio/transcriptions', {
               method:  'POST',
               headers: {
                 'Authorization': `Bearer ${process.env.OPENAI_API_KEY}`,
                 ...formData.getHeaders(),
               },
               body: formData,
-            })
+            }))
             console.log('[Whisper] Response status:', whisperRes.status)
             const whisperData = await whisperRes.json() as { text?: string; error?: { message: string } }
             if (whisperData.error) console.error('[Whisper] API error:', whisperData.error.message)
@@ -168,7 +169,7 @@ router.post('/whatsapp/webhook', async (req, res) => {
           const mimeType = ct.startsWith('image/') ? ct.split(';')[0].trim() : 'image/jpeg'
 
           // eslint-disable-next-line @typescript-eslint/no-explicit-any
-          const visionRes: any = await openai.responses.create({
+          const visionRes: any = await trackProviderUsage({ workload: 'INBOUND_MEDIA', channel: 'WHATSAPP', model: 'gpt-5.6-luna' }, () => openai.responses.create({
             model: 'gpt-5.6-luna',
             input: [{
               role: 'user',
@@ -178,7 +179,7 @@ router.post('/whatsapp/webhook', async (req, res) => {
               ],
             }],
             max_output_tokens: 200,
-          })
+          }))
           const description = (visionRes.output_text ?? '').trim() || null
           if (description) {
             console.log('[OpenAI Vision] AT image described:', description.slice(0, 80))

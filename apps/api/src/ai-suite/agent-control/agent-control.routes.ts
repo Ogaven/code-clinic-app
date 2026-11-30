@@ -1,7 +1,12 @@
 import { Router } from 'express'
 import { prisma } from '../../lib/prisma'
 import { requireAuth } from '../../middleware/auth'
-import { adminAndReceptionist } from '../../middleware/rbac'
+import { adminAndReceptionist, adminOnly } from '../../middleware/rbac'
+
+import { readSarahRouting, SARAH_ROUTING_KEY } from '../agent/live-provider-routing'
+import { inspectAiLedgerReadiness } from '../agent/ai-budget-readiness'
+import { getAiProviderConfiguration } from '../agent/provider-config'
+import { runMeteredPublicFallback } from '../agent/metered-public-fallback'
 
 const router = Router()
 
@@ -14,6 +19,53 @@ const router = Router()
 // exports Receptionist's /receptionist/ai-suite page verbatim; Doctor and
 // Accounts have no nav path here at all and no established need).
 router.use(requireAuth, adminAndReceptionist)
+
+// Only fixed public prompts can use this entry point. Clinic conversation
+// routing never passes through it. The provider gate and spend ledger still apply.
+router.get('/agents/provider-routing', adminOnly, async (_req, res) => {
+  const routing = await readSarahRouting()
+  const ledger = await inspectAiLedgerReadiness(prisma).catch(() => null)
+  res.json({ ...routing, patientDeepSeek: false, ledger })
+})
+
+router.patch('/agents/provider-routing', adminOnly, async (req, res) => {
+  const { routineLuna, publicDeepSeek } = req.body ?? {}
+  if (typeof routineLuna !== 'boolean' || typeof publicDeepSeek !== 'boolean') {
+    return res.status(400).json({ error: 'Both routing settings must be booleans' })
+  }
+  const provider = getAiProviderConfiguration()
+  if (publicDeepSeek && (!provider.enabled || !provider.deepseekConfigured || provider.deepseekModel !== 'deepseek-flash')) {
+    return res.status(409).json({ error: 'DeepSeek Flash must be available in the service configuration' })
+  }
+  if (publicDeepSeek && !(await inspectAiLedgerReadiness(prisma).catch(() => null))?.historicallyReconciled) {
+    return res.status(409).json({ error: 'Verified provider spending reconciliation is required' })
+  }
+  const value = JSON.stringify({ routineLuna, publicDeepSeek })
+  await prisma.appSetting.upsert({
+    where: { key: SARAH_ROUTING_KEY }, create: { key: SARAH_ROUTING_KEY, value }, update: { value },
+  })
+  res.json({ routineLuna, publicDeepSeek, patientDeepSeek: false })
+})
+
+router.post('/agents/public-service-guidance', adminOnly, async (req, res) => {
+  if (Object.keys(req.body ?? {}).length) return res.status(400).json({ error: 'This fixed public request accepts no input' })
+  if (!(await readSarahRouting()).publicDeepSeek || getAiProviderConfiguration().deepseekModel !== 'deepseek-flash') {
+    return res.status(503).json({ error: 'Public hosted routing is disabled' })
+  }
+  try {
+    const result = await runMeteredPublicFallback(prisma, 'general_services', {
+      deepseek: { reserveUsd: 0.001, actualCostUsd: usage => (usage.inputTokens * 0.30 + usage.outputTokens * 1.20) / 1_000_000 },
+      openai: { reserveUsd: 0.001, actualCostUsd: usage => (usage.inputTokens * 0.20 + usage.outputTokens * 1.20) / 1_000_000 },
+    })
+    console.log('[SarahPublicRouting]', JSON.stringify({
+      provider: result.provider, fallback: result.fallback, reason: result.fallback ? 'deepseek_http_unavailable' : 'fixed_public_prompt',
+      inputTokens: result.reply.inputTokens, outputTokens: result.reply.outputTokens,
+    }))
+    res.json(result)
+  } catch {
+    res.status(503).json({ error: 'Public guidance is unavailable. Ask reception for verified service details.' })
+  }
+})
 
 // ── Agent catalogue ───────────────────────────────────────────────────────────
 
