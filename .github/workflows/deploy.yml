@@ -24,6 +24,8 @@ env:
 jobs:
   classify:
     runs-on: ubuntu-latest
+    # DEPLOY_SSH_KEY lives in this main-only environment (see docs/security/deploy-credentials.md).
+    environment: production-deploy
     outputs:
       target_sha: ${{ steps.classify.outputs.target_sha }}
       classification: ${{ steps.classify.outputs.classification }}
@@ -60,6 +62,8 @@ jobs:
   migrate-database:
     needs: classify
     runs-on: ubuntu-latest
+    # DEPLOY_SSH_KEY lives in this main-only environment (see docs/security/deploy-credentials.md).
+    environment: production-deploy
     steps:
       - uses: actions/checkout@v4
         with:
@@ -86,6 +90,8 @@ jobs:
     needs: [classify, migrate-database, deploy-web]
     if: always() && needs.classify.result == 'success' && needs.migrate-database.result == 'success' && needs.classify.outputs.api_changed == 'true' && (needs.deploy-web.result == 'success' || needs.deploy-web.result == 'skipped')
     runs-on: ubuntu-latest
+    # DEPLOY_SSH_KEY lives in this main-only environment (see docs/security/deploy-credentials.md).
+    environment: production-deploy
     steps:
       - uses: actions/checkout@v4
         with:
@@ -167,6 +173,8 @@ jobs:
     needs: [classify, migrate-database]
     if: needs.migrate-database.result == 'success' && needs.classify.outputs.web_changed == 'true'
     runs-on: ubuntu-latest
+    # DEPLOY_SSH_KEY lives in this main-only environment (see docs/security/deploy-credentials.md).
+    environment: production-deploy
     steps:
       - uses: actions/checkout@v4
 
