@@ -31,7 +31,10 @@ git archive "$deployed" packages/database/prisma | tar -x -C "$work/base"
 git archive "$sha" packages/database/prisma | tar -x -C "$work/review"
 prisma=$ROOT/packages/database/node_modules/.bin/prisma
 stage1=(20261026102000_treatment_stage1_coordination 20261130130000_treatment_followup_audit_retention 20261130140000_treatment_deferred_contact)
-fp() { pg_dump --schema-only --no-owner --no-privileges "$@" | sed -E '/^\\(un)?restrict[[:space:]]/d'; }
+# DDL only: comment lines (dump headers with server build strings, TOC notes) and
+# blank lines carry no schema and are dropped before any comparison.
+ddl() { sed -E '/^\\(un)?restrict[[:space:]]/d; /^--/d; /^[[:space:]]*$/d'; }
+fp() { pg_dump --schema-only --no-owner --no-privileges "$@" | ddl; }
 health() {
   [[ $HEALTH_URL == skip ]] && { echo "PROD_HEALTH_$1=OK (skipped in self-test)"; return; }
   local c; c=$(curl -s -o /dev/null -m 15 -w '%{http_code}' "$HEALTH_URL" || echo 000)
@@ -50,8 +53,8 @@ pg_restore --list "$dump" > "$work/toc.txt" || fail 'backup archive unreadable'
 dumped_from=$(grep -m1 'Dumped from database version' "$work/toc.txt" | sed -E 's/.*version: *//')
 dumped_by=$(grep -m1 'Dumped by pg_dump version' "$work/toc.txt" | sed -E 's/.*version: *//')
 echo "BACKUP $(basename "$(dirname "$dump")") bytes=$(wc -c < "$dump" | tr -d ' ') mtime_utc=$(date -u -r "$dump" +%FT%TZ) sha256=$(sha256sum "$dump" | cut -d' ' -f1)"
-echo "BACKUP_VERSIONS dumped_from=$dumped_from dumped_by=$dumped_by restore_client=$(pg_restore --version | awk '{print $NF}')"
-pg_restore --schema-only --no-owner --no-privileges -f - "$dump" | sed -E '/^\\(un)?restrict[[:space:]]/d' > "$work/backup-schema.sql"
+echo "BACKUP_VERSIONS dumped_from=$dumped_from dumped_by=$dumped_by restore_client=$(pg_restore --version | sed -E "s/^pg_restore \(PostgreSQL\) //")"
+pg_restore --schema-only --no-owner --no-privileges -f - "$dump" | ddl > "$work/backup-schema.sql"
 # Exact per-table row counts and sequence values, read from the archive itself.
 pg_restore --data-only -f - "$dump" | awk -v c="$work/archive-counts.tsv" -v s="$work/archive-seqs.tsv" -v q="'" '
   /^COPY .* FROM stdin;$/ { t=$2; n=0; inside=1; next }
@@ -108,14 +111,14 @@ unknown=$(grep -vF "$benign" "$work/restore-errors.txt" || true)
 echo "RESTORE_ERRORS total=$(wc -l < "$work/restore-errors.txt" | tr -d ' ') unknown=$(grep -c . <<<"$unknown" || true)"
 if [[ -n $unknown ]]; then
   echo '-- restore errors (sealed; DDL messages only) --'
-  grep -A2 -E 'pg_restore: error:' "$work/restore.log" | grep -vE '^--$' | head -60 | cut -c1-300
+  grep -A2 -E 'pg_restore: error:' "$work/restore.log" | grep -vE '^--$' | head -60 | cut -c1-300 || true
   result RESTORE_ERRORS_CLASSIFIED FAIL
 else result RESTORE_ERRORS_CLASSIFIED PASS; fi
 fp > "$work/restored-schema.sql"
 if cmp -s "$work/backup-schema.sql" "$work/restored-schema.sql"; then result RESTORE_SCHEMA_FIDELITY PASS
 else
   result RESTORE_SCHEMA_FIDELITY FAIL "(differences, sealed:)"
-  diff "$work/backup-schema.sql" "$work/restored-schema.sql" | grep '^[<>]' | head -40 | cut -c1-300
+  diff "$work/backup-schema.sql" "$work/restored-schema.sql" | grep '^[<>]' | head -40 | cut -c1-300 || true
 fi
 data_bad=0
 while IFS=$'\t' read -r tbl n; do
@@ -146,12 +149,12 @@ c0=$(counts)
 DATABASE_URL=$rurl "$prisma" migrate deploy --schema "$work/base/packages/database/prisma/schema.prisma" > "$work/base-deploy.log" 2>&1 || { tail -20 "$work/base-deploy.log"; fail 'deployed-level migrations failed on restore'; }
 psql -XAtc "SELECT migration_name||'|'||checksum FROM _prisma_migrations WHERE rolled_back_at IS NULL ORDER BY 1" > "$work/rest-ledger.txt"
 if cmp -s "$work/prod-ledger.txt" "$work/rest-ledger.txt"; then result LEDGER_MATCHES_PRODUCTION PASS
-else result LEDGER_MATCHES_PRODUCTION FAIL; diff "$work/prod-ledger.txt" "$work/rest-ledger.txt" | head -20; fail 'restored migration ledger differs from production'; fi
+else result LEDGER_MATCHES_PRODUCTION FAIL; { diff "$work/prod-ledger.txt" "$work/rest-ledger.txt" | head -20 || true; }; fail 'restored migration ledger differs from production'; fi
 fp > "$work/rest-schema.sql"; rest_fp=$(sha256sum < "$work/rest-schema.sql" | cut -d' ' -f1)
 if [[ $rest_fp == "$prod_fp" ]]; then result SCHEMA_MATCHES_PRODUCTION PASS "sha256=$rest_fp"
 else
   result SCHEMA_MATCHES_PRODUCTION FAIL "(differences, sealed:)"
-  diff "$work/prod-schema.sql" "$work/rest-schema.sql" | grep '^[<>]' | head -40 | cut -c1-300
+  diff "$work/prod-schema.sql" "$work/rest-schema.sql" | grep '^[<>]' | head -40 | cut -c1-300 || true
   fail 'restored schema at the deployed level differs from production'
 fi
 
@@ -168,7 +171,7 @@ if [[ $added == "$(IFS=,; echo "${stage1[*]}")" && $(psql -XAtc 'SELECT count(*)
 for m in "${stage1[@]}"; do echo "APPLIED $m sha256=$(sha256sum < "$work/review/packages/database/prisma/migrations/$m/migration.sql" | cut -d' ' -f1)"; done
 if DATABASE_URL=$rurl "$prisma" migrate diff --from-url "$rurl" --to-schema-datamodel "$work/review/packages/database/prisma/schema.prisma" --exit-code > "$work/drift.txt" 2>&1; then
   result DRIFT_CHECK PASS "(restored production + Stage 1 equals reviewed schema.prisma)"
-else result DRIFT_CHECK FAIL "(statements, sealed:)"; grep -E '^(CREATE|ALTER|DROP)' "$work/drift.txt" | head -20 | cut -c1-300; fail 'schema drift after Stage 1'; fi
+else result DRIFT_CHECK FAIL "(statements, sealed:)"; { grep -E '^(CREATE|ALTER|DROP)' "$work/drift.txt" | head -20 | cut -c1-300 || true; }; fail 'schema drift after Stage 1'; fi
 
 # 7. Data unchanged, nothing fabricated.
 c1=$(counts)
