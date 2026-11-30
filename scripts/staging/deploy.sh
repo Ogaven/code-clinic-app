@@ -50,7 +50,7 @@ if [[ $(db_psql -tc "SELECT to_regclass('public._prisma_migrations') IS NULL") =
   base=$(git --git-dir="$STAGING_REPO" rev-parse "$base_ref")
   git --git-dir="$STAGING_REPO" show "$base:packages/database/prisma/schema.prisma" > "$release/.base.prisma"
   chown "$STAGING_USER" "$release/.base.prisma"
-  as_staging 1G 100% --working-directory="$release/packages/database" ./node_modules/.bin/prisma migrate diff \
+  as_staging 1G 100% --working-directory="$release/packages/database" "$release/packages/database/node_modules/.bin/prisma" migrate diff \
     --from-empty --to-schema-datamodel "$release/.base.prisma" --script > "$release/.base.sql"
   chown "$STAGING_USER" "$release/.base.sql"
   db_psql -1 -f "$release/.base.sql"
@@ -63,7 +63,7 @@ if [[ $(db_psql -tc "SELECT to_regclass('public._prisma_migrations') IS NULL") =
   status "STAGING_DB_BOOTSTRAP=OK base=${base:0:12}"
 fi
 as_staging 1G 100% --working-directory="$release/packages/database" --setenv=DATABASE_URL="$DATABASE_URL" \
-  ./node_modules/.bin/prisma migrate deploy >/dev/null || fail 'staging migrations failed'
+  "$release/packages/database/node_modules/.bin/prisma" migrate deploy >/dev/null || fail 'staging migrations failed'
 status 'STAGING_MIGRATIONS=OK (staging database only)'
 
 # 4. Synthetic demonstration data (fictitious patients and staff only).
