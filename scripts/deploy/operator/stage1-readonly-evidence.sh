@@ -28,6 +28,27 @@ for v in /usr/lib/postgresql/*; do [ -x "$v/bin/initdb" ] && echo "LOCAL_INITDB=
 echo "POSTGRES_OS_USER=$(id -u postgres >/dev/null 2>&1 && echo yes || echo no) DOCKER=$(command -v docker >/dev/null && echo yes || echo no)"
 dpkg-query -W -f='PKG ${Package} ${Version}\n' 'postgresql*' 2>/dev/null | grep -E 'postgresql(-client)?-[0-9]+|pgvector' || true
 ) 2>/dev/null
+( set +e +o pipefail  # staging co-hosting capacity; informational only
+echo "== STAGING CAPACITY (read-only host facts; sealed)"
+uptime; free -m; swapon --show 2>/dev/null
+echo "CGROUP_FS=$(stat -fc %T /sys/fs/cgroup) SYSTEMD=$(systemctl --version | head -1)"
+echo "NODE=$(node -v) PNPM=$(pnpm -v 2>/dev/null) PNPM_PATH=$(command -v pnpm) CERTBOT=$(certbot --version 2>&1 | head -1) HTPASSWD=$(command -v htpasswd || echo none)"
+du -sh /var/www/* 2>/dev/null
+ls -1 /var/www
+echo "-- listening TCP ports (port, process)"; ss -Hltnp 2>/dev/null | awk '{split($4,a,":"); p=a[length(a)]; match($0,/users:\(\("[^"]+/); print p, substr($0,RSTART+9,RLENGTH-9)}' | sort -un
+echo "-- nginx"; nginx -v 2>&1; ls -1 /etc/nginx/sites-enabled 2>/dev/null
+grep -rhoE '^\s*(server_name|listen|ssl_certificate|client_max_body_size|limit_req_zone)[^;]*' /etc/nginx/sites-enabled /etc/nginx/conf.d 2>/dev/null | sed 's/^\s*//' | sort -u
+for c in $(grep -rhoE '^\s*ssl_certificate\s+[^;]+' /etc/nginx/sites-enabled /etc/nginx/conf.d 2>/dev/null | awk '{print $2}' | sort -u); do
+  echo "CERT $c"; openssl x509 -in "$c" -noout -subject -issuer -enddate -ext subjectAltName 2>/dev/null; done
+ls -1 /etc/letsencrypt/live 2>/dev/null
+echo "-- firewall"; ufw status 2>/dev/null | head -20
+echo "-- redis"; redis-cli INFO server 2>/dev/null | grep -E '^redis_version'; redis-cli INFO memory 2>/dev/null | grep -E '^(used_memory_human|maxmemory_human|maxmemory_policy)'; redis-cli CONFIG GET databases 2>/dev/null | tail -1
+echo "-- pm2"; pm2 jlist 2>/dev/null | node -e 'let d="";process.stdin.on("data",c=>d+=c).on("end",()=>{try{for(const p of JSON.parse(d))console.log(p.name,p.pm2_env.status,"mem_mb="+Math.round((p.monit?.memory||0)/1048576),"cpu="+(p.monit?.cpu??""),"restarts="+p.pm2_env.restart_time)}catch{}})'
+echo "-- production environment variable NAMES (values never read)"
+for f in /var/www/codeclinic/.env /var/www/codeclinic/apps/api/.env /var/www/codeclinic/apps/web/.env /var/www/codeclinic/apps/web/.env.production; do
+  [ -f "$f" ] && echo "$f: $(grep -oE '^\s*(export\s+)?[A-Z][A-Z0-9_]*=' "$f" | sed -E 's/^\s*(export\s+)?//;s/=$//' | sort -u | tr '\n' ' ')"; done
+echo "STAGING_CAPACITY_FACTS=COMPLETE"
+) 2>/dev/null
 echo "== BACKUP ARCHIVES (metadata only)"
 for f in "$BACKUP_ROOT"/codeclinic-migration.*/production.dump /var/backups/codeclinic-db/*.dump; do
   [ -f "$f" ] || continue

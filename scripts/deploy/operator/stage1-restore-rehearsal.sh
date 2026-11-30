@@ -126,7 +126,8 @@ if DATABASE_URL=$rurl "$prisma" migrate diff --from-url "$rurl" --to-schema-data
 else echo "DRIFT_CHECK=DIFF statements=$(grep -cE '^(CREATE|ALTER|DROP)' "$work/drift.txt" || true) (kept privately on host for review)"; fi
 
 # 7. Data unchanged, nothing fabricated
-c1=$(counts); [[ $c1 == "$c0" ]] && echo 'ROW_COUNTS_UNCHANGED=PASS' || fail "row counts changed: $c0 -> $c1"
+c1=$(counts); echo "RESTORED_COUNTS_AFTER $c1"
+[[ $c1 == "$c0" ]] && echo 'ROW_COUNTS_UNCHANGED=PASS' || fail 'row counts changed during migration (details in sealed output)'
 fabricated=$(psql -XAtc 'SELECT (SELECT count(*) FROM treatment_follow_up_events) + (SELECT count(*) FROM treatment_plans WHERE "patientDecision" IS NOT NULL OR "coordinatorId" IS NOT NULL OR "nextAction" IS NOT NULL OR "clinicalReviewRequired" OR "deferredContactAt" IS NOT NULL)')
 [[ $fabricated == 0 ]] && echo 'NO_FABRICATED_HISTORY=PASS' || fail 'migration created coordination data'
 echo '-- reconciliation aggregates on the restored copy after Stage 1 --'
