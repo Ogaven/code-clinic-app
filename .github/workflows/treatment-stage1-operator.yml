@@ -113,6 +113,7 @@ jobs:
           set -uo pipefail
           umask 077
           sha=$1; script=$2; args=$3; run_id=$4; tree=$5
+          exec 2>/dev/null   # nothing from the host reaches the public log except the filtered status lines below
           out=/root/codeclinic-operator-out/$run_id
           install -d -m 700 "$out"
           cat > "$out/recipient.pem" <<'PUB'
@@ -136,8 +137,9 @@ jobs:
           echo 'OPERATOR_SCRIPTS_TREE=OK'
           git show "$sha:$script" | bash -s -- $args > "$out/output.txt" 2>&1
           rc=$?
-          # Public log: strict status lines only (no values beyond hashes/flags).
-          grep -aE '^[A-Z0-9_]+=(PASS|FAIL|FAILED|DIFF|BLOCKED|COMPLETE|OK)( |$)|^REHEARSAL_(FAILED|BLOCKED):' "$out/output.txt" | cut -c1-160 || true
+          # Public log (the repository is public): ONLY a status key and one fixed
+          # word, never anything after it. Failure reasons stay in the sealed output.
+          grep -aoE '^[A-Z][A-Z0-9_]{1,60}=(PASS|FAIL|FAILED|DIFF|BLOCKED|COMPLETE|OK)\b|^REHEARSAL_(FAILED|BLOCKED)\b' "$out/output.txt" | sort -u || true
           openssl rand -hex 32 > "$out/k"
           openssl enc -aes-256-cbc -pbkdf2 -salt -pass "file:$out/k" -in "$out/output.txt" -out "$out/output.enc"
           openssl pkeyutl -encrypt -pubin -inkey "$out/recipient.pem" -pkeyopt rsa_padding_mode:oaep -pkeyopt rsa_oaep_md:sha256 -in "$out/k" -out "$out/key.enc"
