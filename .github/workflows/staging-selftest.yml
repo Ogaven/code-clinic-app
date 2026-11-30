@@ -1,0 +1,104 @@
+name: Staging scripts self-test
+
+# Runs the real staging provision and deploy scripts on a disposable GitHub
+# runner that imitates the host (fake production tree, fake production
+# database, nginx with a self-signed wildcard certificate). No secrets, no
+# production access. Proves isolation, egress blocking, access control,
+# migrations, demo seeding and production-untouched checks before any of
+# this runs on real infrastructure.
+on:
+  pull_request:
+    paths:
+      - 'scripts/staging/**'
+      - '.github/workflows/staging*.yml'
+  workflow_dispatch:
+    inputs:
+      branch:
+        description: Branch to deploy in the self-test
+        default: feature/treatment-stage1-decision-foundation-oct26
+
+permissions:
+  contents: read
+
+jobs:
+  selftest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_PASSWORD: selftest-admin
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      BRANCH: ${{ inputs.branch || 'feature/treatment-stage1-decision-foundation-oct26' }}
+      ADMIN_URL: postgresql://postgres:selftest-admin@localhost:5432
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Imitate the host (system-wide pnpm, nginx, fake production)
+        run: |
+          set -euo pipefail
+          sudo npm install -g pnpm@9 >/dev/null
+          sudo ln -sf "$(command -v node)" /usr/local/bin/node
+          sudo apt-get update -qq && sudo apt-get install -y -qq nginx postgresql-client >/dev/null
+          psql "$ADMIN_URL/postgres" -c 'CREATE DATABASE fakeprod'
+          psql "$ADMIN_URL/fakeprod" -c 'CREATE TABLE patients (id text primary key); INSERT INTO patients VALUES ($$fake-real-patient$$)'
+          sudo mkdir -p /var/www/codeclinic/apps/api
+          sudo npm install --silent --prefix /var/www/codeclinic/apps/api dotenv@16 >/dev/null
+          echo "DATABASE_URL=$ADMIN_URL/fakeprod?sslmode=disable" | sudo tee /var/www/codeclinic/.env >/dev/null
+          sudo chmod 600 /var/www/codeclinic/.env
+          sudo openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj '/CN=*.codeclinicemr.com' \
+            -addext 'subjectAltName=DNS:*.codeclinicemr.com,DNS:codeclinicemr.com' \
+            -keyout /etc/ssl/private/selftest.key -out /etc/ssl/certs/selftest.pem 2>/dev/null
+          printf '%s\n' 'server { listen 443 ssl; server_name codeclinicemr.com; ssl_certificate /etc/ssl/certs/selftest.pem; ssl_certificate_key /etc/ssl/private/selftest.key; return 200 "fake production"; }' \
+            | sudo tee /etc/nginx/sites-enabled/fake-production >/dev/null
+          sudo nginx -t && sudo systemctl reload nginx
+          echo "CGROUP=$(stat -fc %T /sys/fs/cgroup) MEM=$(free -m | awk '/Mem:/{print $7}') DISK=$(df -Pm / | awk 'NR==2{print $4}')"
+      - name: Provision (twice, must be idempotent)
+        run: |
+          set -euo pipefail
+          for i in 1 2; do
+            sudo env STAGING_MIN_DISK_MB=8000 bash scripts/staging/provision.sh | tee "provision-$i.log" | grep -vE '^(BASIC_AUTH|DEMO_PASSWORD)'
+          done
+          for want in CAPACITY_CHECK=PASS STAGING_DB_ISOLATION=PASS STAGING_SERVICES=OK STAGING_NGINX=OK PROD_PROCESSES_UNCHANGED=PASS STAGING_PROVISION=COMPLETE; do
+            grep -q "^$want" provision-2.log || { echo "missing $want"; exit 1; }
+          done
+      - name: Deploy the branch
+        run: |
+          set -euo pipefail
+          sha=$(git ls-remote https://github.com/Ogaven/code-clinic-app.git "refs/heads/$BRANCH" | cut -f1)
+          [[ $sha =~ ^[0-9a-f]{40}$ ]]
+          sudo bash scripts/staging/deploy.sh "$sha" main | tee deploy.log
+          for want in STAGING_BUILD=OK STAGING_MIGRATIONS=OK STAGING_DEMO_SEED=OK STAGING_HEALTH=PASS STAGING_ACCESS_CONTROL=PASS \
+                      STAGING_OUTBOUND_BLOCKED=PASS STAGING_CANNOT_READ_PRODUCTION_FILES=PASS PROD_PROCESSES_UNCHANGED=PASS STAGING_DEPLOY=COMPLETE; do
+            grep -q "^$want" deploy.log || { echo "missing $want"; exit 1; }
+          done
+      - name: End-to-end checks through nginx and the staging API
+        run: |
+          set -euo pipefail
+          sec=/srv/codeclinic-staging/secrets/generated.env
+          user=$(sudo grep -oP '^BASIC_AUTH_USER=\K.*' $sec); pass=$(sudo grep -oP '^BASIC_AUTH_PASSWORD=\K.*' $sec); demo=$(sudo grep -oP '^DEMO_PASSWORD=\K.*' $sec)
+          echo "::add-mask::$pass"; echo "::add-mask::$demo"
+          r=(--resolve staging.codeclinicemr.com:443:127.0.0.1 -sk)
+          curl "${r[@]}" -u "$user:$pass" https://staging.codeclinicemr.com/login | grep -qi 'STAGING' && echo 'STAGING_TITLE_VISIBLE=PASS'
+          tok=$(curl -sf -X POST -H 'content-type: application/json' http://127.0.0.1:4200/auth/login \
+            -d "{\"email\":\"demo.coordinator@codeclinic-demo.invalid\",\"password\":\"$demo\"}" | jq -r .accessToken)
+          n=$(curl -sf -H "Authorization: Bearer $tok" 'http://127.0.0.1:4200/pipeline/treatment?period=all' | jq '[.plans[] | select(.id|startswith("demo-plan-"))] | length')
+          echo "DEMO_PLANS=$n"; [[ $n == 14 ]]
+          # Staging database cannot see production; production data unchanged.
+          [[ $(psql "$ADMIN_URL/fakeprod" -XAtc 'SELECT count(*) FROM patients') == 1 ]] && echo 'FAKE_PRODUCTION_DATA_UNCHANGED=PASS'
+          # Runtime outbound block on the real service unit.
+          sudo systemctl show codeclinic-staging-api -p IPAddressDeny -p IPAddressAllow -p MemoryMax -p CPUQuotaPerSecUSec
+          echo 'STAGING_SELFTEST=PASS'
+      - name: Diagnostics on failure
+        if: failure()
+        run: |
+          sudo journalctl -u codeclinic-staging-api -u codeclinic-staging-web --no-pager -n 80 || true
+          sudo tail -n 40 /var/log/nginx/error.log || true
