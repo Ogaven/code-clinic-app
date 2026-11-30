@@ -88,8 +88,8 @@ if [[ $ok != yes ]]; then
   fail 'staging health check failed; previous staging release restored'
 fi
 status 'STAGING_HEALTH=PASS'
-code_noauth=$(curl -sk -o /dev/null -w '%{http_code}' --resolve "$STAGING_DOMAIN:443:127.0.0.1" "https://$STAGING_DOMAIN/login")
-code_auth=$(curl -sk -o /dev/null -w '%{http_code}' -u "$BASIC_AUTH_USER:$BASIC_AUTH_PASSWORD" --resolve "$STAGING_DOMAIN:443:127.0.0.1" "https://$STAGING_DOMAIN/login")
+code_noauth=$(curl -sk -o /dev/null -w '%{http_code}' --resolve "$STAGING_DOMAIN:443:127.0.0.1" "https://$STAGING_DOMAIN/login" || true)
+code_auth=$(curl -sk -o /dev/null -w '%{http_code}' -u "$BASIC_AUTH_USER:$BASIC_AUTH_PASSWORD" --resolve "$STAGING_DOMAIN:443:127.0.0.1" "https://$STAGING_DOMAIN/login" || true)
 [[ $code_noauth == 401 && $code_auth == 200 ]] && status 'STAGING_ACCESS_CONTROL=PASS (401 without credentials, 200 with)' || fail "nginx access check unexpected ($code_noauth/$code_auth)"
 
 # 6. Isolation proofs.

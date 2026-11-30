@@ -102,3 +102,6 @@ jobs:
         run: |
           sudo journalctl -u codeclinic-staging-api -u codeclinic-staging-web --no-pager -n 80 || true
           sudo tail -n 40 /var/log/nginx/error.log || true
+          sudo systemctl --no-pager status nginx | head -15 || true
+          sudo ss -ltnp | grep -E ':(80|443|3200|4200) ' || true
+          sudo nginx -T 2>/dev/null | grep -E '^\s*(listen|server_name|ssl_certificate)' || true
