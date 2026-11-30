@@ -1,3 +1,5 @@
+import { inspectAiLedgerReadiness } from '../agent/ai-budget-readiness'
+import { AI_BUDGET_USD } from '../agent/provider-config'
 import { Router } from 'express'
 import fs from 'fs'
 import { requireAuth } from '../../middleware/auth'
@@ -391,7 +393,7 @@ router.get('/ai-usage', requireAuth, adminOnly, async (req, res) => {
     const { start, end, range } = resolveAiUsageRange(req.query.range, req.query.from, req.query.to)
     const where = { createdAt: { gte: start, lt: end }, model: { not: 'local' } }
 
-    const [totals, failedRequests, byChannelRaw, byModelRaw, byChannelModelRaw, byDayRaw, byWorkloadModelRaw, localReplies] = await Promise.all([
+    const [totals, failedRequests, byChannelRaw, byModelRaw, byChannelModelRaw, byDayRaw, byWorkloadModelRaw, localReplies, ledger] = await Promise.all([
       prisma.aiUsageLog.aggregate({
         where,
         _count: { _all: true },
@@ -423,14 +425,17 @@ router.get('/ai-usage', requireAuth, adminOnly, async (req, res) => {
         _count: { _all: true },
         _sum: { inputTokens: true, cachedInputTokens: true, outputTokens: true, totalTokens: true },
       }),
-      prisma.$queryRaw<{ day: string; requests: number; total_tokens: number }[]>`
+      prisma.$queryRaw<{ day: string; model: string; requests: number; total_tokens: number; input: number; cached: number; output: number }[]>`
         SELECT
-          DATE_TRUNC('day', "createdAt" + interval '3 hours')::text AS day,
+          DATE_TRUNC('day', "createdAt" + interval '3 hours')::text AS day, model,
+          COALESCE(SUM("inputTokens"), 0)::float8 AS input,
+          COALESCE(SUM("cachedInputTokens"), 0)::float8 AS cached,
+          COALESCE(SUM("outputTokens"), 0)::float8 AS output,
           COUNT(*)::int                        AS requests,
           COALESCE(SUM("totalTokens"), 0)::int  AS total_tokens
         FROM ai_usage_logs
         WHERE "createdAt" >= ${start} AND "createdAt" < ${end} AND model <> 'local'
-        GROUP BY DATE_TRUNC('day', "createdAt" + interval '3 hours')
+        GROUP BY DATE_TRUNC('day', "createdAt" + interval '3 hours'), model
         ORDER BY day
       `,
       prisma.aiUsageLog.groupBy({
@@ -441,6 +446,7 @@ router.get('/ai-usage', requireAuth, adminOnly, async (req, res) => {
         _sum: { inputTokens: true, cachedInputTokens: true, outputTokens: true },
       }),
       prisma.aiUsageLog.count({ where: { createdAt: where.createdAt, model: 'local' } }),
+      inspectAiLedgerReadiness(prisma).catch(() => null),
     ])
 
     const requests = totals._count._all
@@ -454,6 +460,14 @@ router.get('/ai-usage', requireAuth, adminOnly, async (req, res) => {
       cachedInputTokens: row._sum.cachedInputTokens ?? 0,
       outputTokens:      row._sum.outputTokens ?? 0,
     })))
+
+    const days = new Map<string, typeof byDayRaw>()
+    for (const row of byDayRaw) {
+      const day = row.day.slice(0, 10)
+      const entries = days.get(day) ?? []
+      entries.push(row)
+      days.set(day, entries)
+    }
 
     res.json({
       range,
@@ -496,11 +510,21 @@ router.get('/ai-usage', requireAuth, adminOnly, async (req, res) => {
           outputTokens: r._sum.outputTokens ?? 0,
         }]),
       })),
-      byDay: byDayRaw.map(r => ({
-        day:         r.day.slice(0, 10),
-        requests:    r.requests,
-        totalTokens: r.total_tokens,
+      byDay: [...days].map(([day, rows]) => ({
+        day,
+        requests: rows.reduce((sum, row) => sum + row.requests, 0),
+        totalTokens: rows.reduce((sum, row) => sum + row.total_tokens, 0),
+        estimatedCostUsd: calculateAiUsageCostUsd(rows.map(row => ({
+          model: row.model, inputTokens: row.input, cachedInputTokens: row.cached, outputTokens: row.output,
+        }))),
       })),
+      budget: {
+        targetsUsd: AI_BUDGET_USD,
+        ledger,
+        combinedRemainingUsd: ledger?.historicallyReconciled
+          ? Math.max(0, AI_BUDGET_USD.total - ledger.openaiRecordedUsd - ledger.deepseekRecordedUsd - ledger.outstandingReservedUsd)
+          : null,
+      },
       byWorkloadModel: byWorkloadModelRaw.map(r => ({
         provider: r.provider,
         workload: r.workload,

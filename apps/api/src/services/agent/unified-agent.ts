@@ -92,7 +92,7 @@ export async function runAgent(params: AgentRunParams): Promise<AgentRunResult> 
 
   for (let round = 0; round < MAX_ROUNDS; round++) {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const response: any = await trackProviderUsage({ workload: 'UNIFIED_AGENT', channel: 'UNKNOWN', model: MODEL }, () => openai.responses.create({
+    const response: any = await trackProviderUsage({ workload: 'UNIFIED_AGENT', channel: params.channel, model: MODEL }, () => openai.responses.create({
       model: MODEL,
       input,
       tools: AGENT_TOOLS,
@@ -128,7 +128,7 @@ export async function runAgent(params: AgentRunParams): Promise<AgentRunResult> 
     // If last round and still calling tools, force a final answer
     if (round === MAX_ROUNDS - 1) {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const finalResponse: any = await trackProviderUsage({ workload: 'UNIFIED_AGENT', channel: 'UNKNOWN', model: MODEL }, () => openai.responses.create({
+      const finalResponse: any = await trackProviderUsage({ workload: 'UNIFIED_AGENT', channel: params.channel, model: MODEL }, () => openai.responses.create({
         model: MODEL,
         input: [
           ...input,
