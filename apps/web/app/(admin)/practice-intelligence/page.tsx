@@ -1,533 +1,212 @@
 'use client'
 
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import Link from 'next/link'
-import { Activity, CalendarDays, ClipboardList, Clock3, ShieldCheck, TrendingUp } from 'lucide-react'
+import {
+  BarChart3, BrainCircuit, CalendarRange, ClipboardCheck, ListChecks, RefreshCw, ShieldCheck, Stethoscope, Wand2,
+} from 'lucide-react'
+import { cn } from '@/lib/utils'
+import type { Actions, DataQuality, Doctor, Forecast, Overview } from '@/components/practice-intelligence/types'
+import { ErrorNote, Skeleton, piFetch } from '@/components/practice-intelligence/ui'
+import OverviewTab from '@/components/practice-intelligence/OverviewTab'
+import CapacityTab from '@/components/practice-intelligence/CapacityTab'
+import ProductionTab from '@/components/practice-intelligence/ProductionTab'
+import ForecastTab from '@/components/practice-intelligence/ForecastTab'
+import ActionCentreTab from '@/components/practice-intelligence/ActionCentreTab'
+import DataQualityTab from '@/components/practice-intelligence/DataQualityTab'
 
 /**
- * AI Practice Intelligence — read-only foundation.
- * Reuses the existing admin-only, approved clinical-production summary API.
- * No patient details are fetched and no operational actions are executed here.
+ * AI Practice Intelligence: descriptive, diagnostic, predictive and
+ * prescriptive views of clinic performance. Figures are deterministic
+ * database calculations; the Action Centre only proposes work for staff.
  */
-type CapacitySummary = { availableMinutes: number | null; partialKnownAvailableMinutes: number; includedDoctorDays: number; excludedDoctorDays: number; basis: string }
+const TABS = [
+  { key: 'overview', label: 'Overview', icon: BarChart3 },
+  { key: 'capacity', label: 'Capacity & Scheduling', icon: CalendarRange },
+  { key: 'production', label: 'Clinical Production', icon: Stethoscope },
+  { key: 'forecasts', label: 'Forecasts & Insights', icon: BrainCircuit },
+  { key: 'actions', label: 'Action Centre', icon: Wand2 },
+  { key: 'data-quality', label: 'Data Quality', icon: ShieldCheck },
+] as const
+type TabKey = typeof TABS[number]['key']
 
-type CapacityReadiness = { activeDoctorCount: number; doctorsWithCompleteSchedules: number; doctorsWithIncompleteSchedules: number; incompleteDayCount: number; recordedBlockedTimeCount: number; recordedSpecialDayCount: number; basis: string }
+type Preset = 'this-week' | 'last-week' | 'last-30' | 'this-month' | 'custom'
 
-type AppointmentInsights = { startDate: string; endDate: string; bookedCount: number; bookedMinutes: number; uniqueBookedMinutes: number; overlappingMinutes: number; cancelledCount: number; noShowCount: number; importedCount: number; invalidDurationCount: number; basis: string }
-
-type ProductionGoals = { weekdayProductionGoalUGX: number | null; saturdayProductionGoalUGX: number | null }
-
-type ProductionSummary = {
-  startDate: string
-  endDate: string
-  netClinicalProductionUGX: number
-  deliveryCount: number
-  reversalCount: number
-  adjustmentCount: number
-  basis: 'APPROVED_CLINICAL_PRODUCTION_LEDGER'
+function kampalaToday(): string {
+  return new Date(Date.now() + 3 * 3_600_000).toISOString().slice(0, 10)
 }
-
-function kampalaDay(date: Date): string {
-  const parts = new Intl.DateTimeFormat('en-CA', {
-    timeZone: 'Africa/Kampala', year: 'numeric', month: '2-digit', day: '2-digit',
-  }).formatToParts(date)
-  const value = (part: string) => parts.find(item => item.type === part)?.value ?? ''
-  return value('year') + '-' + value('month') + '-' + value('day')
+function addDays(day: string, n: number): string {
+  return new Date(Date.parse(day + 'T12:00:00Z') + n * 86_400_000).toISOString().slice(0, 10)
+}
+function presetRange(preset: Exclude<Preset, 'custom'>): { startDate: string; endDate: string } {
+  const today = kampalaToday()
+  const weekday = new Date(today + 'T12:00:00Z').getUTCDay()
+  const monday = addDays(today, -((weekday + 6) % 7))
+  if (preset === 'this-week') return { startDate: monday, endDate: addDays(monday, 6) }
+  if (preset === 'last-week') return { startDate: addDays(monday, -7), endDate: addDays(monday, -1) }
+  if (preset === 'this-month') {
+    const next = new Date(Date.UTC(Number(today.slice(0, 4)), Number(today.slice(5, 7)), 1)).toISOString().slice(0, 10)
+    return { startDate: today.slice(0, 8) + '01', endDate: addDays(next, -1) }
+  }
+  return { startDate: addDays(today, -29), endDate: today }
 }
 
 export default function PracticeIntelligencePage() {
-  const [summary, setSummary] = useState<ProductionSummary | null>(null)
-  const [goals, setGoals] = useState<ProductionGoals | null>(null)
-  const [goalsError, setGoalsError] = useState('')
-  const [appointmentInsights, setAppointmentInsights] = useState<AppointmentInsights | null>(null)
-  const [previousAppointmentInsights, setPreviousAppointmentInsights] = useState<AppointmentInsights | null>(null)
-  const [previousAppointmentError, setPreviousAppointmentError] = useState('')
-  const [appointmentError, setAppointmentError] = useState('')
-  const [capacityReadiness, setCapacityReadiness] = useState<CapacityReadiness | null>(null)
-  const [capacityError, setCapacityError] = useState('')
-  const [capacitySummary, setCapacitySummary] = useState<CapacitySummary | null>(null)
-  const [capacitySummaryError, setCapacitySummaryError] = useState('')
-  const [summaryError, setSummaryError] = useState('')
-  const [summaryLoading, setSummaryLoading] = useState(true)
-  const [authorized, setAuthorized] = useState(false)
-  const [submissionBusy, setSubmissionBusy] = useState<string | null>(null)
-  const [submissionMessage, setSubmissionMessage] = useState('')
+  const [authorized, setAuthorized] = useState<boolean | null>(null)
+  const [tab, setTab] = useState<TabKey>('overview')
+  const [preset, setPreset] = useState<Preset>('this-week')
+  const [range, setRange] = useState(() => presetRange('this-week'))
+  const [doctorId, setDoctorId] = useState('')
+  const [doctors, setDoctors] = useState<Doctor[]>([])
+  const [overview, setOverview] = useState<Overview | null>(null)
+  const [forecast, setForecast] = useState<Forecast | null>(null)
+  const [actions, setActions] = useState<Actions | null>(null)
+  const [quality, setQuality] = useState<DataQuality | null>(null)
+  const [loading, setLoading] = useState<Record<string, boolean>>({})
+  const [errors, setErrors] = useState<Record<string, string>>({})
 
   useEffect(() => {
-    let active = true
-    async function load() {
-      try {
-        const raw = localStorage.getItem('cc_user')
-        const user = raw ? JSON.parse(raw) as { role?: string } : null
-        if (user?.role !== 'ADMIN') {
-          if (active) setSummaryError('Administrator access is required for verified production reporting.')
-          return
-        }
-        if (active) setAuthorized(true)
-        const token = localStorage.getItem('cc_token')
-        if (!token) throw new Error('Sign in to view verified production figures.')
-        const reportNow = Date.now()
-        const endDate = kampalaDay(new Date(reportNow))
-        const startDate = kampalaDay(new Date(reportNow - 6 * 86400000))
-        try {
-          const response = await fetch(
-          '/api-proxy/clinical-production/summary?startDate=' + startDate + '&endDate=' + endDate,
-          { headers: { Authorization: 'Bearer ' + token }, cache: 'no-store' },
-        )
-        if (!response.ok) throw new Error('Unable to load verified production (' + response.status + ').')
-        const result: ProductionSummary = await response.json()
-        if (result.basis !== 'APPROVED_CLINICAL_PRODUCTION_LEDGER' ||
-            !Number.isSafeInteger(result.netClinicalProductionUGX) ||
-            !Number.isSafeInteger(result.deliveryCount)) {
-          throw new Error('The production report did not return verified ledger figures.')
-        }
-          if (active) setSummary(result)
-        } catch (error) {
-          if (active) setSummaryError(error instanceof Error ? error.message : 'Unable to load production.')
-        }
-        try {
-          const capacityResponse = await fetch(
-            '/api-proxy/scheduling/practice-capacity-summary?startDate=' + startDate + '&endDate=' + endDate,
-            { headers: { Authorization: 'Bearer ' + token }, cache: 'no-store' },
-          )
-          if (!capacityResponse.ok) throw new Error('Configured capacity could not be loaded.')
-          const capacity: CapacitySummary = await capacityResponse.json()
-          if (capacity.basis !== 'CONFIGURED_DOCTOR_TIME_MINUS_RECORDED_BLOCKS') throw new Error('Invalid capacity source.')
-          if (active) setCapacitySummary(capacity)
-        } catch {
-          if (active) setCapacitySummaryError('Configured capacity could not be loaded.')
-        }
-        try {
-          const readinessResponse = await fetch('/api-proxy/scheduling/practice-capacity-readiness', {
-            headers: { Authorization: 'Bearer ' + token }, cache: 'no-store',
-          })
-          if (!readinessResponse.ok) throw new Error('Capacity readiness unavailable.')
-          const readiness: CapacityReadiness = await readinessResponse.json()
-          if (readiness.basis !== 'SCHEDULE_CONFIGURATION_READINESS') throw new Error('Invalid readiness source.')
-          if (active) setCapacityReadiness(readiness)
-        } catch {
-          if (active) setCapacityError('Capacity readiness unavailable.')
-        }
-        try {
-          const appointmentResponse = await fetch(
-            '/api-proxy/scheduling/practice-appointment-insights?startDate=' + startDate + '&endDate=' + endDate,
-            { headers: { Authorization: 'Bearer ' + token }, cache: 'no-store' },
-          )
-          if (!appointmentResponse.ok) throw new Error('Appointment insights could not be loaded.')
-          const appointmentData: AppointmentInsights = await appointmentResponse.json()
-          if (appointmentData.basis !== 'SCHEDULED_APPOINTMENT_MINUTES' ||
-              appointmentData.startDate !== startDate ||
-              appointmentData.endDate !== endDate ||
-              ![appointmentData.bookedCount, appointmentData.noShowCount, appointmentData.cancelledCount].every(value => Number.isSafeInteger(value) && value >= 0)) {
-            throw new Error('Invalid appointment insight source.')
-          }
-          if (active) setAppointmentInsights(appointmentData)
-        } catch {
-          if (active) setAppointmentError('Appointment insights could not be loaded.')
-        }
-        // Compare with the immediately preceding, non-overlapping Kampala week.
-        // This is historical comparison, never a predictive forecast.
-        try {
-          const previousEndDate = kampalaDay(new Date(reportNow - 7 * 86400000))
-          const previousStartDate = kampalaDay(new Date(reportNow - 13 * 86400000))
-          const previousResponse = await fetch(
-            '/api-proxy/scheduling/practice-appointment-insights?startDate=' + previousStartDate + '&endDate=' + previousEndDate,
-            { headers: { Authorization: 'Bearer ' + token }, cache: 'no-store' },
-          )
-          if (!previousResponse.ok) throw new Error('Previous-week appointment data unavailable.')
-          const previous: AppointmentInsights = await previousResponse.json()
-          if (previous.basis !== 'SCHEDULED_APPOINTMENT_MINUTES' ||
-              previous.startDate !== previousStartDate ||
-              previous.endDate !== previousEndDate ||
-              ![previous.bookedCount, previous.noShowCount, previous.cancelledCount].every(value => Number.isSafeInteger(value) && value >= 0)) {
-            throw new Error('Invalid previous-week appointment evidence.')
-          }
-          if (active) setPreviousAppointmentInsights(previous)
-        } catch {
-          if (active) setPreviousAppointmentError('Previous-week appointment data unavailable.')
-        }
-        try {
-          const goalsResponse = await fetch('/api-proxy/scheduling/practice-production-goals', {
-            headers: { Authorization: 'Bearer ' + token }, cache: 'no-store',
-          })
-          if (!goalsResponse.ok) throw new Error('Production goals could not be loaded.')
-          const data: ProductionGoals = await goalsResponse.json()
-          if (active) setGoals(data)
-        } catch {
-          if (active) setGoalsError('Production goals could not be loaded.')
-        }
-      } catch (error) {
-        if (active) setSummaryError(error instanceof Error ? error.message : 'Unable to load production.')
-      } finally {
-        if (active) setSummaryLoading(false)
-      }
-    }
-    void load()
-    return () => { active = false }
+    try {
+      const user = JSON.parse(localStorage.getItem('cc_user') || 'null') as { role?: string } | null
+      setAuthorized(user?.role === 'ADMIN')
+    } catch { setAuthorized(false) }
+    const hash = window.location.hash.slice(1) as TabKey
+    if (TABS.some(t => t.key === hash)) setTab(hash)
   }, [])
 
-  // Explain observed records without treating correlation as causation or
-  // extrapolating a forecast from one seven-day window.
-  const appointmentEvidence = appointmentInsights
-  const previousWeek = previousAppointmentInsights
-  const bookedDifference = appointmentEvidence && previousWeek
-    ? appointmentEvidence.bookedCount - previousWeek.bookedCount : null
-  const noShowDifference = appointmentEvidence && previousWeek
-    ? appointmentEvidence.noShowCount - previousWeek.noShowCount : null
-  const cancelledDifference = appointmentEvidence && previousWeek
-    ? appointmentEvidence.cancelledCount - previousWeek.cancelledCount : null
-  const signedDifference = (value: number) => (value > 0 ? '+' : '') + value.toLocaleString('en-UG')
-  // These are observed operational signals, not inferred reasons for attendance or production.
-  const diagnosticSignals: string[] = []
-  if (appointmentEvidence && appointmentEvidence.cancelledCount > 0) {
-    diagnosticSignals.push(`${appointmentEvidence.cancelledCount} cancelled or rescheduled appointments recorded; review the existing calendar for documented reasons.`)
-  }
-  if (appointmentEvidence && appointmentEvidence.noShowCount > 0) {
-    diagnosticSignals.push(`${appointmentEvidence.noShowCount} appointments marked no-show; check confirmation and contact records before attributing a cause.`)
-  }
-  if (appointmentEvidence && appointmentEvidence.invalidDurationCount > 0) {
-    diagnosticSignals.push(`${appointmentEvidence.invalidDurationCount} appointments have invalid durations; booked-minute evidence may be incomplete.`)
-  }
-  if (appointmentEvidence && appointmentEvidence.overlappingMinutes > 0) {
-    diagnosticSignals.push(`${appointmentEvidence.overlappingMinutes.toLocaleString('en-UG')} overlapping booked minutes; verify whether the dentist's concurrent bookings are intentional.`)
-  }
-  if (capacityReadiness && capacityReadiness.doctorsWithIncompleteSchedules > 0) {
-    diagnosticSignals.push(`${capacityReadiness.doctorsWithIncompleteSchedules} of ${capacityReadiness.activeDoctorCount} active dentists have incomplete weekly schedules; capacity conclusions must wait for corrections.`)
-  }
-  // Prioritize data-quality blockers before calendar review. These are
-  // deterministic investigation priorities, not clinical or AI risk scores.
-  async function submitInvestigation(action: { label: string; reason: string; proposedAction: string; evidenceKey: string }) {
-    if (submissionBusy) return
-    const token = localStorage.getItem('cc_token')
-    if (!token) { setSubmissionMessage('Please sign in again.'); return }
-    setSubmissionBusy(action.evidenceKey)
-    setSubmissionMessage('')
-    try {
-      const response = await fetch('/api-proxy/practice-intelligence-tasks/recommendations', {
-        method: 'POST',
-        headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          evidenceKey: action.evidenceKey,
-          title: action.label,
-          description: action.reason,
-          proposedAction: action.proposedAction,
-        }),
-      })
-      if (response.status === 409) {
-        setSubmissionMessage('This finding already has a pending review.')
-      } else if (!response.ok) {
-        setSubmissionMessage('Unable to submit recommendation (' + response.status + ').')
-      } else {
-        setSubmissionMessage('Recommendation submitted for administrator review. No operational action was performed.')
-      }
-    } catch {
-      setSubmissionMessage('Unable to reach the recommendation review service.')
-    } finally {
-      setSubmissionBusy(null)
-    }
-  }
-  const evidencePeriod = appointmentEvidence ? appointmentEvidence.startDate + ':' + appointmentEvidence.endDate : ''
-  const investigationActions = [
-    ...(capacityReadiness && capacityReadiness.doctorsWithIncompleteSchedules > 0
-      ? [{ priority: 'First — data quality', label: 'Review doctor schedule configuration', href: '/settings', proposedAction: 'REVIEW_CAPACITY', evidenceKey: 'schedule-readiness:' + kampalaDay(new Date()), reason: `${capacityReadiness.doctorsWithIncompleteSchedules} dentist schedules are incomplete. Correct working hours and recorded blocks before interpreting capacity.` }]
-      : []),
-    ...(appointmentEvidence && appointmentEvidence.invalidDurationCount > 0
-      ? [{ priority: 'First — data quality', label: 'Review appointment durations', href: '/scheduling', proposedAction: 'REVIEW_SCHEDULE', evidenceKey: 'invalid-duration:' + evidencePeriod, reason: `${appointmentEvidence.invalidDurationCount} appointments have invalid recorded durations. Verify records before using booked-minute metrics.` }]
-      : []),
-    ...(appointmentEvidence && appointmentEvidence.overlappingMinutes > 0
-      ? [{ priority: 'Next — scheduling review', label: 'Inspect overlapping bookings', href: '/scheduling', proposedAction: 'REVIEW_SCHEDULE', evidenceKey: 'overlaps:' + evidencePeriod, reason: 'Confirm whether concurrent bookings are intentional before editing the calendar.' }]
-      : []),
-    ...(appointmentEvidence && (appointmentEvidence.cancelledCount > 0 || appointmentEvidence.noShowCount > 0)
-      ? [{ priority: 'Next — attendance review', label: 'Review cancellations and no-shows', href: '/scheduling', proposedAction: 'REVIEW_ATTENDANCE', evidenceKey: 'attendance:' + evidencePeriod, reason: 'Check recorded appointment statuses and confirmation history before attributing causes.' }]
-      : []),
-  ]
-  // The existing CRM queue contains lead follow-ups, not appointment-specific
-  // tasks. Link it only as an adjacent staff review workspace.
-  const crmReviewAction = appointmentEvidence && (appointmentEvidence.cancelledCount > 0 || appointmentEvidence.noShowCount > 0)
-    ? { label: 'Review existing CRM lead follow-ups', href: '/crm/follow-ups', reason: 'Check whether related lead follow-up work is already tracked. This queue does not automatically include these appointments.' }
-    : null
-  const comparisonSignal = appointmentEvidence && previousWeek
-    ? `Compared with the preceding seven days: booked visits ${signedDifference(bookedDifference ?? 0)}, no-shows ${signedDifference(noShowDifference ?? 0)}, cancelled or rescheduled ${signedDifference(cancelledDifference ?? 0)}. These are changes in recorded statuses, not established causes.`
-    : null
+  const navigate = useCallback((key: string) => {
+    if (!TABS.some(t => t.key === key)) return
+    setTab(key as TabKey)
+    window.history.replaceState(null, '', `#${key}`)
+    window.scrollTo({ top: 0, behavior: 'smooth' })
+  }, [])
 
-  const layers = [
-    {
-      title: 'Performance overview',
-      subtitle: 'What happened?',
-      description: appointmentEvidence
-        ? `${appointmentEvidence.bookedCount} booked visits, ${appointmentEvidence.uniqueBookedMinutes.toLocaleString('en-UG')} unique booked minutes and ${appointmentEvidence.noShowCount} no-shows over seven Kampala days. ${summary ? 'Approved clinical production: UGX ' + summary.netClinicalProductionUGX.toLocaleString('en-UG') + '.' : 'Approved production is unavailable.'}`
-        : 'Appointment records are unavailable; no performance totals are estimated.',
-      note: appointmentEvidence ? 'Observed appointment records, not confirmed attendance' : 'Awaiting appointment source data',
-      icon: Activity,
-    },
-    {
-      title: 'Performance diagnosis',
-      subtitle: 'What factors are visible?',
-      description: appointmentEvidence
-        ? diagnosticSignals.length > 0 ? diagnosticSignals.join(' ') : 'No cancellation, no-show or booking overlap signals were recorded in this period. This does not establish that operations were problem-free.'
-        : 'No reliable appointment evidence is available for a diagnosis.',
-      note: 'Descriptive factors only; these do not establish causes',
-      icon: ClipboardList,
-    },
-    {
-      title: 'Forecasts and risks',
-      subtitle: 'What is likely to happen?',
-      description: 'A defensible forecast needs multiple comparable historical periods, stable appointment classifications and validated uncertainty ranges. Seven days of bookings alone cannot establish a reliable future trend.',
-      note: 'Forecast withheld — insufficient validated historical evidence',
-      icon: TrendingUp,
-    },
-    {
-      title: 'Recommended actions',
-      subtitle: 'What should we do?',
-      description: capacityReadiness && capacityReadiness.doctorsWithIncompleteSchedules > 0
-        ? `Review the ${capacityReadiness.doctorsWithIncompleteSchedules} incomplete doctor schedules and ${capacityReadiness.incompleteDayCount} missing or invalid day records before using capacity or utilization for management decisions. ${appointmentEvidence && appointmentEvidence.overlappingMinutes > 0 ? 'Also review overlapping appointment times in the existing calendar.' : ''}`
-        : appointmentEvidence && appointmentEvidence.overlappingMinutes > 0
-          ? 'Review overlapping booked appointment times in the existing calendar; confirm whether they are legitimate shared sessions before making changes.'
-          : 'Continue checking schedule completeness and treatment production approval before setting operational targets.',
-      note: 'Staff-reviewed guidance only — no automatic schedule or patient changes',
-      icon: ShieldCheck,
-    },
-  ]
+  const run = useCallback(async <T,>(key: string, load: () => Promise<T>, set: (v: T) => void) => {
+    setLoading(prev => ({ ...prev, [key]: true }))
+    setErrors(prev => ({ ...prev, [key]: '' }))
+    try { set(await load()) } catch (e) { setErrors(prev => ({ ...prev, [key]: e instanceof Error ? e.message : 'Unable to load' })) }
+    finally { setLoading(prev => ({ ...prev, [key]: false })) }
+  }, [])
+
+  const query = useMemo(() => `startDate=${range.startDate}&endDate=${range.endDate}${doctorId ? `&doctorId=${doctorId}` : ''}`, [range, doctorId])
+  const doctorQuery = doctorId ? `?doctorId=${doctorId}` : ''
+  const loadOverview = useCallback(() => run('overview', () => piFetch<Overview>(`/practice-intelligence/overview?${query}`), setOverview), [run, query])
+  const loadForecast = useCallback(() => run('forecast', () => piFetch<Forecast>(`/practice-intelligence/forecast${doctorQuery}`), setForecast), [run, doctorQuery])
+  const loadActions = useCallback(() => run('actions', () => piFetch<Actions>(`/practice-intelligence/actions${doctorQuery}`), setActions), [run, doctorQuery])
+  const loadQuality = useCallback(() => run('quality', () => piFetch<DataQuality>('/practice-intelligence/data-quality'), setQuality), [run])
+
+  useEffect(() => {
+    if (!authorized) return
+    piFetch<{ doctors: Doctor[] }>('/practice-intelligence/doctors').then(r => setDoctors(r.doctors)).catch(() => {})
+  }, [authorized])
+  useEffect(() => { if (authorized) void loadOverview() }, [authorized, loadOverview])
+  useEffect(() => { setForecast(null); setActions(null); setErrors(prev => ({ ...prev, forecast: '', actions: '' })) }, [doctorId])
+  useEffect(() => {
+    if (!authorized) return
+    if (tab === 'forecasts' && !forecast && !loading.forecast && !errors.forecast) void loadForecast()
+    if (tab === 'actions' && !actions && !loading.actions && !errors.actions) void loadActions()
+    if (tab === 'data-quality' && !quality && !loading.quality && !errors.quality) void loadQuality()
+  }, [authorized, tab, forecast, actions, quality, loading, errors, loadForecast, loadActions, loadQuality])
+
+  function refresh() {
+    void loadOverview()
+    if (tab === 'forecasts') void loadForecast()
+    if (tab === 'actions') void loadActions()
+    if (tab === 'data-quality') void loadQuality()
+  }
+
+  if (authorized === null) return <div className="p-6"><Skeleton className="h-40" /></div>
+  if (!authorized) {
+    return (
+      <main className="p-6">
+        <h1 className="text-xl font-bold text-gray-900 dark:text-white">AI Practice Intelligence</h1>
+        <p className="mt-2 text-sm text-gray-600 dark:text-white/70">Administrator access is required. Assigned tasks are under <Link href="/practice-intelligence/my-assignments" className="font-semibold text-cyan-700">My assignments</Link>.</p>
+      </main>
+    )
+  }
+
+  const busy = Boolean(loading.overview || loading.forecast || loading.actions || loading.quality)
+  const tabError = tab === 'forecasts' ? errors.forecast || errors.overview : tab === 'actions' ? errors.actions : tab === 'data-quality' ? errors.quality : errors.overview
+  const usesRange = tab === 'overview' || tab === 'capacity' || tab === 'production'
 
   return (
-    <div className="mx-auto max-w-7xl space-y-6">
-      <div className="flex flex-wrap items-start justify-between gap-4">
-        <div>
-          <p className="text-xs font-semibold uppercase tracking-wider text-clinic-blue">Code Clinic</p>
-          <h1 className="mt-1 text-2xl font-bold text-clinic-navy dark:text-white">AI Practice Intelligence</h1>
-          <p className="mt-2 max-w-3xl text-sm text-gray-500 dark:text-gray-300">
-            A new operational intelligence workspace. The existing calendar, doctor and receptionist
-            workflows remain unchanged.
-          </p>
-        </div>
-        <span className="rounded-full border border-sky-200 bg-sky-50 px-3 py-1.5 text-xs font-semibold text-sky-800">
-          Read-only foundation
-        </span>
-      </div>
-
-      <div className="rounded-2xl border border-gray-100 bg-white p-5 shadow-sm dark:border-white/10 dark:bg-white/5">
-        <div className="flex items-start gap-3">
-          <Clock3 className="mt-0.5 shrink-0 text-clinic-blue" size={20} aria-hidden="true" />
+    <div className="mx-auto max-w-[1500px] space-y-4 px-3 py-4 sm:px-5">
+      <header className="overflow-hidden rounded-2xl p-4 text-white shadow-sm sm:p-5" style={{ background: 'linear-gradient(135deg,#0c1e50,#1A237E 45%,#29ABE2)' }}>
+        <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
-            <h2 className="font-semibold text-clinic-navy dark:text-white">Capacity measurements are based on configured schedules</h2>
-            <p className="mt-1 text-sm leading-6 text-gray-600 dark:text-gray-300">
-              The figures below use recorded appointments and configured doctor availability. They do not prove actual attendance, time worked, or profitability. Missing schedules are shown as incomplete, and approved treatment production is reported separately. No demo values are shown as real data.
-            </p>
+            <h1 className="flex items-center gap-2 text-lg font-bold sm:text-xl"><BrainCircuit size={20} aria-hidden />AI Practice Intelligence</h1>
+            <p className="mt-0.5 text-xs text-white/80">What happened, why, what is likely next, and what to do about it.</p>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <Link href="/practice-intelligence/reviews" className="inline-flex items-center gap-1.5 rounded-lg bg-white/15 px-3 py-1.5 text-xs font-semibold hover:bg-white/25"><ClipboardCheck size={13} aria-hidden />Reviews</Link>
+            <Link href="/practice-intelligence/my-assignments" className="inline-flex items-center gap-1.5 rounded-lg bg-white/15 px-3 py-1.5 text-xs font-semibold hover:bg-white/25"><ListChecks size={13} aria-hidden />My assignments</Link>
+            <button type="button" onClick={refresh} disabled={busy} className="inline-flex items-center gap-1.5 rounded-lg bg-white px-3 py-1.5 text-xs font-semibold text-[#1A237E] disabled:opacity-70">
+              <RefreshCw size={13} className={cn(busy && 'animate-spin')} aria-hidden />Refresh
+            </button>
           </div>
         </div>
-      </div>
-
-      <section aria-labelledby="diagnostic-evidence-title" className="rounded-2xl border border-gray-100 bg-white p-6 shadow-sm dark:border-white/10 dark:bg-white/5">
-        <h2 id="diagnostic-evidence-title" className="text-lg font-bold text-clinic-navy dark:text-white">Operational diagnostic evidence</h2>
-        <p className="mt-2 text-sm text-gray-600 dark:text-gray-300">Recorded signals only. A change in bookings or attendance status does not establish why it happened.</p>
-        {appointmentError || capacityError ? <p className="mt-3 text-sm text-amber-700" role="alert">Some diagnostic sources are unavailable; findings are incomplete.</p> : null}
-        {diagnosticSignals.length > 0 ? (
-          <ul className="mt-4 list-disc space-y-2 pl-5 text-sm text-gray-700 dark:text-gray-200">
-            {diagnosticSignals.map(signal => <li key={signal}>{signal}</li>)}
-          </ul>
-        ) : <p className="mt-3 text-sm text-gray-500">{appointmentEvidence ? 'No flagged signals in the available records.' : 'Waiting for verified appointment records.'}</p>}
-        {comparisonSignal ? <p className="mt-4 text-sm text-gray-600 dark:text-gray-300">{comparisonSignal}</p> : null}
-        {crmReviewAction ? (
-          <div className="mt-4 rounded-xl border border-gray-100 p-3 dark:border-white/10">
-            <p className="text-xs font-semibold uppercase tracking-wide text-gray-500">Related CRM review — not an appointment task</p>
-            <p className="mt-1 text-sm text-gray-600 dark:text-gray-300">{crmReviewAction.reason}</p>
-            <Link href={crmReviewAction.href} className="mt-2 inline-block text-sm font-semibold text-clinic-blue hover:underline">{crmReviewAction.label} →</Link>
-          </div>
-        ) : null}
-        {investigationActions.length > 0 ? (
-          <div className="mt-5 space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-3"><h3 className="text-sm font-semibold text-clinic-navy dark:text-white">Staff-reviewed next steps</h3><Link href="/practice-intelligence/reviews" className="text-sm font-semibold text-clinic-blue hover:underline">Administrator review queue →</Link></div>
-            {submissionMessage && <div role="status" className="flex flex-wrap items-center gap-3 text-sm text-gray-600 dark:text-gray-300"><span>{submissionMessage}</span><Link href="/practice-intelligence/reviews" className="font-semibold text-clinic-blue underline">Open administrator review queue</Link></div>}
-            {investigationActions.map(action => (
-              <div key={action.label} className="rounded-xl border border-gray-100 p-3 dark:border-white/10">
-                <p className="text-xs font-semibold uppercase tracking-wide text-gray-500">{action.priority}</p>
-                <p className="mt-1 text-sm text-gray-600 dark:text-gray-300">{action.reason}</p>
-                <Link href={action.href} className="mt-2 inline-block text-sm font-semibold text-clinic-blue hover:underline">{action.label} →</Link>
-                <button type="button" disabled={submissionBusy !== null} onClick={() => void submitInvestigation(action)} className="ml-3 mt-2 rounded-lg border border-clinic-blue px-3 py-1.5 text-xs font-semibold text-clinic-blue disabled:opacity-50">
-                  {submissionBusy === action.evidenceKey ? 'Submitting…' : 'Submit for approval'}
-                </button>
-              </div>
-            ))}
-          </div>
-        ) : null}
-        <p className="mt-3 text-xs text-gray-500">Review findings with clinic staff before changing schedules or contacting patients. No actions are performed automatically.</p>
-      </section>
-
-      <section className="rounded-2xl border border-gray-100 bg-white p-6 shadow-sm dark:border-white/10 dark:bg-white/5">
-        <p className="text-xs font-semibold uppercase tracking-wider text-gray-500 dark:text-gray-400">Last 7 Kampala calendar days · verified treatment delivery</p>
-        <h2 className="mt-2 text-lg font-bold text-clinic-navy dark:text-white">Approved clinical production</h2>
-        {summaryLoading ? (
-          <p className="mt-3 text-sm text-gray-500" role="status">Loading verified figures…</p>
-        ) : summaryError ? (
-          <p className="mt-3 text-sm text-amber-700" role="alert">{summaryError}</p>
-        ) : authorized && summary ? (
-          <>
-            <p className="mt-3 text-3xl font-bold text-clinic-navy dark:text-white">
-              {'UGX ' + summary.netClinicalProductionUGX.toLocaleString('en-UG')}
-            </p>
-            <p className="mt-2 text-sm text-gray-600 dark:text-gray-300">
-              {summary.deliveryCount} approved deliveries · {summary.reversalCount} reversals · {summary.adjustmentCount} adjustments
-            </p>
-            <p className="mt-2 text-xs text-gray-500">
-              {summary.startDate} to {summary.endDate}. Excludes pending/rejected entries, invoices and cash collections.
-              Zero means no approved net production recorded for this period, not necessarily no treatment performed.
-            </p>
-          </>
-        ) : (
-          <p className="mt-3 text-sm text-gray-500">No verified report available.</p>
-        )}
-      </section>
-
-      <section className="rounded-2xl border border-gray-100 bg-white p-6 shadow-sm dark:border-white/10 dark:bg-white/5">
-        <h2 className="text-lg font-bold text-clinic-navy dark:text-white">Doctor capacity data readiness</h2>
-        <p className="mt-1 text-sm text-gray-500 dark:text-gray-300">
-          Before calculating utilization, each active doctor's weekly working days must be explicitly configured.
-        </p>
-        {summaryLoading ? <p className="mt-3 text-sm text-gray-500">Checking schedule completeness…</p> :
-          capacityError ? <p className="mt-3 text-sm text-amber-700" role="alert">{capacityError}</p> :
-          capacityReadiness ? (
+        <div className="mt-4 flex flex-wrap items-end gap-2">
+          <label className="text-[11px] text-white/80">Period
+            <select value={preset} disabled={!usesRange}
+              onChange={e => { const p = e.target.value as Preset; setPreset(p); if (p !== 'custom') setRange(presetRange(p)) }}
+              className="mt-0.5 block rounded-lg border-0 bg-white/15 px-2 py-1.5 text-xs font-semibold text-white disabled:opacity-60 [&>option]:text-gray-900">
+              <option value="this-week">This week</option>
+              <option value="last-week">Last week</option>
+              <option value="this-month">This month</option>
+              <option value="last-30">Last 30 days</option>
+              <option value="custom">Custom (up to 92 days)</option>
+            </select>
+          </label>
+          {preset === 'custom' && usesRange && (
             <>
-              <div className="mt-4 grid grid-cols-2 gap-4 sm:grid-cols-4">
-                <div><p className="text-xs text-gray-500">Active dentists</p><p className="text-xl font-bold">{capacityReadiness.activeDoctorCount}</p></div>
-                <div><p className="text-xs text-gray-500">Complete schedules</p><p className="text-xl font-bold">{capacityReadiness.doctorsWithCompleteSchedules}</p></div>
-                <div><p className="text-xs text-gray-500">Incomplete schedules</p><p className="text-xl font-bold">{capacityReadiness.doctorsWithIncompleteSchedules}</p></div>
-                <div><p className="text-xs text-gray-500">Incomplete day records</p><p className="text-xl font-bold">{capacityReadiness.incompleteDayCount}</p></div>
-              </div>
-              <p className="mt-3 text-xs text-gray-500">
-                Recorded blocked periods: {capacityReadiness.recordedBlockedTimeCount}.
-                Recorded special days: {capacityReadiness.recordedSpecialDayCount}.
-                These are configuration checks, not proof of staff attendance or a utilization calculation.
-              </p>
+              <label className="text-[11px] text-white/80">From<input type="date" value={range.startDate} max={range.endDate} onChange={e => e.target.value && setRange(r => ({ ...r, startDate: e.target.value }))} className="mt-0.5 block rounded-lg border-0 bg-white/15 px-2 py-1 text-xs text-white" /></label>
+              <label className="text-[11px] text-white/80">To<input type="date" value={range.endDate} min={range.startDate} onChange={e => e.target.value && setRange(r => ({ ...r, endDate: e.target.value }))} className="mt-0.5 block rounded-lg border-0 bg-white/15 px-2 py-1 text-xs text-white" /></label>
             </>
-          ) : <p className="mt-3 text-sm text-gray-500">No schedule readiness data available.</p>}
-      </section>
+          )}
+          <label className="text-[11px] text-white/80">Dentist
+            <select value={doctorId} onChange={e => setDoctorId(e.target.value)} disabled={tab === 'data-quality'}
+              className="mt-0.5 block rounded-lg border-0 bg-white/15 px-2 py-1.5 text-xs font-semibold text-white disabled:opacity-60 [&>option]:text-gray-900">
+              <option value="">All dentists</option>
+              {doctors.map(d => <option key={d.id} value={d.id}>{d.name}</option>)}
+            </select>
+          </label>
+          <span className="pb-1.5 text-[11px] text-white/70">
+            {usesRange ? `${range.startDate} → ${range.endDate}` : tab === 'data-quality' ? 'Last 30 and next 30 days' : 'Next 7–14 days, from 12 weeks of history'}
+          </span>
+        </div>
+      </header>
 
-      <section className="rounded-2xl border border-gray-100 bg-white p-6 shadow-sm dark:border-white/10 dark:bg-white/5">
-        <h2 className="text-lg font-bold text-clinic-navy dark:text-white">Configured available clinical minutes</h2>
-        <p className="mt-1 text-sm text-gray-500 dark:text-gray-300">
-          Doctor working schedules minus configured breaks, blocked periods and clinic-wide days off.
-        </p>
-        {summaryLoading ? <p className="mt-3 text-sm text-gray-500">Calculating configured time…</p> :
-          capacitySummaryError ? <p className="mt-3 text-sm text-amber-700" role="alert">{capacitySummaryError}</p> :
-          capacitySummary ? (
-            <>
-              <p className="mt-3 text-2xl font-bold text-clinic-navy dark:text-white">
-                {capacitySummary.availableMinutes === null ? 'Unavailable — no active doctors or incomplete configuration' :
-                  capacitySummary.availableMinutes.toLocaleString() + ' minutes'}
-              </p>
-              <p className="mt-2 text-xs text-gray-500">
-                Configured doctor-days evaluated: {capacitySummary.includedDoctorDays}.
-                Doctor-days excluded for incomplete or unsupported configuration: {capacitySummary.excludedDoctorDays}.
-                This is planned availability, not actual attendance or clinical utilization.
-              </p>
-            </>
-          ) : <p className="mt-3 text-sm text-gray-500">No configured capacity data available.</p>}
-      </section>
+      <nav className="-mx-3 overflow-x-auto px-3 sm:mx-0 sm:px-0" aria-label="Practice Intelligence sections">
+        <div className="flex min-w-max gap-1 rounded-2xl border border-gray-100 bg-white p-1 shadow-sm dark:border-white/10 dark:bg-white/5" role="tablist">
+          {TABS.map(t => (
+            <button key={t.key} type="button" role="tab" aria-selected={tab === t.key} onClick={() => navigate(t.key)}
+              className={cn('flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold transition',
+                tab === t.key ? 'bg-[#1A237E] text-white shadow-sm' : 'text-gray-600 hover:bg-gray-100 dark:text-white/70 dark:hover:bg-white/10')}>
+              <t.icon size={14} aria-hidden />{t.label}
+            </button>
+          ))}
+        </div>
+      </nav>
 
-      <section className="rounded-2xl border border-gray-100 bg-white p-6 shadow-sm dark:border-white/10 dark:bg-white/5">
-        <h2 className="text-lg font-bold text-clinic-navy dark:text-white">Appointment time — last 7 Kampala days</h2>
-        <p className="mt-1 text-sm text-gray-500 dark:text-gray-300">Read-only scheduled appointment durations; not a measure of doctor capacity or utilization.</p>
-        {summaryLoading ? <p className="mt-3 text-sm text-gray-500">Loading appointment figures…</p> :
-          appointmentError ? <p className="mt-3 text-sm text-amber-700" role="alert">{appointmentError}</p> :
-          appointmentInsights ? (
-            <>
-              <div className="mt-4 grid grid-cols-2 gap-4 sm:grid-cols-4">
-                <div><p className="text-xs text-gray-500">Unique booked minutes</p><p className="text-xl font-bold">{appointmentInsights.uniqueBookedMinutes.toLocaleString()}</p></div>
-                <div><p className="text-xs text-gray-500">Booked visits</p><p className="text-xl font-bold">{appointmentInsights.bookedCount}</p></div>
-                <div><p className="text-xs text-gray-500">Cancelled / rescheduled</p><p className="text-xl font-bold">{appointmentInsights.cancelledCount}</p></div>
-                <div><p className="text-xs text-gray-500">No-shows</p><p className="text-xl font-bold">{appointmentInsights.noShowCount}</p></div>
-              </div>
-              <p className="mt-3 text-xs text-gray-500">
-                Imported records excluded: {appointmentInsights.importedCount}. Invalid durations: {appointmentInsights.invalidDurationCount}.
-                Raw appointment minutes: {appointmentInsights.bookedMinutes.toLocaleString()}; overlapping minutes: {appointmentInsights.overlappingMinutes.toLocaleString()}. Unique booked time is deduplicated per dentist. Capacity and utilization remain unavailable until staffing and blocked-time checks are completed.
-              </p>
-            </>
-          ) : <p className="mt-3 text-sm text-gray-500">No appointment figures available.</p>}
-      </section>
+      {tabError && <ErrorNote message={tabError} onRetry={refresh} />}
 
-      <section className="rounded-2xl border border-gray-100 bg-white p-6 shadow-sm dark:border-white/10 dark:bg-white/5">
-        <h2 className="text-lg font-bold text-clinic-navy dark:text-white">Manager-defined daily production goals</h2>
-        <p className="mt-1 text-sm text-gray-500 dark:text-gray-300">
-          Goals measure intended value of approved treatment delivery, not the number of appointments.
-        </p>
-        {summaryLoading ? <p className="mt-3 text-sm text-gray-500">Loading goals…</p> :
-          goalsError ? <p className="mt-3 text-sm text-amber-700" role="alert">{goalsError}</p> :
-          goals ? (
-            <div className="mt-4 grid gap-4 sm:grid-cols-2">
-              <div>
-                <p className="text-xs font-semibold text-gray-500">Monday–Friday</p>
-                <p className="mt-1 text-xl font-bold text-clinic-navy dark:text-white">
-                  {goals.weekdayProductionGoalUGX == null ? 'Not set' : 'UGX ' + goals.weekdayProductionGoalUGX.toLocaleString('en-UG')}
-                </p>
-              </div>
-              <div>
-                <p className="text-xs font-semibold text-gray-500">Saturday</p>
-                <p className="mt-1 text-xl font-bold text-clinic-navy dark:text-white">
-                  {goals.saturdayProductionGoalUGX == null ? 'Not set' : 'UGX ' + goals.saturdayProductionGoalUGX.toLocaleString('en-UG')}
-                </p>
-              </div>
-            </div>
-          ) : <p className="mt-3 text-sm text-gray-500">No goal data available.</p>}
-        <Link href="/settings" className="mt-4 inline-block text-sm font-semibold text-clinic-blue hover:underline">
-          Manage goals in Settings
-        </Link>
-      </section>
+      <main>
+        {tab === 'overview' && (overview ? <OverviewTab data={overview} onNavigate={navigate} /> : !errors.overview && <LoadingGrid />)}
+        {tab === 'capacity' && (overview ? <CapacityTab data={overview} onNavigate={navigate} /> : !errors.overview && <LoadingGrid />)}
+        {tab === 'production' && (overview ? <ProductionTab data={overview} reload={() => void loadOverview()} /> : !errors.overview && <LoadingGrid />)}
+        {tab === 'forecasts' && (forecast && overview ? <ForecastTab forecast={forecast} overview={overview} onNavigate={navigate} /> : !errors.forecast && <LoadingGrid />)}
+        {tab === 'actions' && (actions ? <ActionCentreTab data={actions} reload={() => void loadActions()} /> : !errors.actions && <LoadingGrid />)}
+        {tab === 'data-quality' && (quality ? <DataQualityTab data={quality} reload={() => { void loadQuality(); void loadOverview() }} /> : !errors.quality && <LoadingGrid />)}
+      </main>
+    </div>
+  )
+}
 
-      <section className="rounded-2xl border border-gray-100 bg-white p-6 shadow-sm dark:border-white/10 dark:bg-white/5">
-        <h2 className="text-lg font-bold text-clinic-navy dark:text-white">Appointment trends — two recorded weeks</h2>
-        <p className="mt-1 text-sm text-gray-500 dark:text-gray-300">
-          The latest seven Kampala days compared with the seven days immediately before them. Changes describe recorded appointment statuses, not confirmed attendance or a forecast.
-        </p>
-        {summaryLoading ? <p className="mt-4 text-sm text-gray-500">Loading historical comparison…</p> :
-          previousAppointmentError || appointmentError ? <p className="mt-4 text-sm text-amber-700" role="alert">Historical comparison unavailable. No trend is estimated.</p> :
-          appointmentEvidence && previousWeek && bookedDifference !== null && noShowDifference !== null && cancelledDifference !== null ? (
-            <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-3">
-              <div className="rounded-xl border border-gray-100 p-4 dark:border-white/10">
-                <p className="text-xs text-gray-500">Booked visits</p>
-                <p className="mt-1 text-xl font-bold">{appointmentEvidence.bookedCount.toLocaleString('en-UG')}</p>
-                <p className="mt-1 text-xs text-gray-500">{signedDifference(bookedDifference)} versus prior week ({previousWeek.bookedCount})</p>
-              </div>
-              <div className="rounded-xl border border-gray-100 p-4 dark:border-white/10">
-                <p className="text-xs text-gray-500">No-shows</p>
-                <p className="mt-1 text-xl font-bold">{appointmentEvidence.noShowCount.toLocaleString('en-UG')}</p>
-                <p className="mt-1 text-xs text-gray-500">{signedDifference(noShowDifference)} versus prior week ({previousWeek.noShowCount})</p>
-              </div>
-              <div className="rounded-xl border border-gray-100 p-4 dark:border-white/10">
-                <p className="text-xs text-gray-500">Cancelled or rescheduled</p>
-                <p className="mt-1 text-xl font-bold">{appointmentEvidence.cancelledCount.toLocaleString('en-UG')}</p>
-                <p className="mt-1 text-xs text-gray-500">{signedDifference(cancelledDifference)} versus prior week ({previousWeek.cancelledCount})</p>
-              </div>
-            </div>
-          ) : <p className="mt-4 text-sm text-gray-500">No comparable appointment records available.</p>}
-      </section>
-
-      <div className="grid gap-4 md:grid-cols-2">
-        {layers.map(({ title, subtitle, description, note, icon: Icon }) => (
-          <section key={title} className="rounded-2xl border border-gray-100 bg-white p-6 shadow-sm dark:border-white/10 dark:bg-white/5">
-            <Icon size={22} className="text-clinic-blue" aria-hidden="true" />
-            <p className="mt-4 text-xs font-semibold uppercase tracking-wider text-gray-500 dark:text-gray-400">{subtitle}</p>
-            <h2 className="mt-1 text-lg font-bold text-clinic-navy dark:text-white">{title}</h2>
-            <p className="mt-2 text-sm leading-6 text-gray-600 dark:text-gray-300">{description}</p>
-            <p className="mt-4 text-xs font-semibold text-gray-500 dark:text-gray-400">{note}</p>
-          </section>
-        ))}
-      </div>
-
-      <section className="rounded-2xl border border-gray-100 bg-white p-5 dark:border-white/10 dark:bg-white/5">
-        <h2 className="font-bold text-clinic-navy dark:text-white">Staff-approved AI recommendations</h2>
-        <p className="mt-2 text-sm text-gray-600 dark:text-gray-300">Review submitted recommendations, record an approval or rejection, and preserve the decision history. No action is executed by approval.</p>
-        <Link href="/practice-intelligence/reviews" className="mt-3 inline-block text-sm font-semibold text-clinic-blue hover:underline">Open recommendation review queue →</Link>
-      </section>
-
-      <div className="flex flex-wrap items-center gap-3 rounded-2xl border border-gray-100 bg-white p-5 dark:border-white/10 dark:bg-white/5">
-        <CalendarDays className="text-clinic-blue" size={20} aria-hidden="true" />
-        <p className="flex-1 text-sm text-gray-600 dark:text-gray-300">
-          Appointment management continues in the existing scheduling calendar.
-        </p>
-        <Link href="/scheduling" className="rounded-xl bg-clinic-navy px-4 py-2 text-sm font-semibold text-white hover:opacity-90">
-          Open existing calendar
-        </Link>
-      </div>
+function LoadingGrid() {
+  return (
+    <div className="space-y-4" aria-busy="true" aria-label="Loading">
+      <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">{Array.from({ length: 6 }, (_, i) => <Skeleton key={i} className="h-24" />)}</div>
+      <Skeleton className="h-72" />
     </div>
   )
 }

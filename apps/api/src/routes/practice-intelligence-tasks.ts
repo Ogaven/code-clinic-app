@@ -4,7 +4,13 @@ import { requireAuth } from '../middleware/auth'
 import { adminOnly } from '../middleware/rbac'
 
 const router = Router()
-const allowedActions = new Set(['REVIEW_SCHEDULE', 'REVIEW_ATTENDANCE', 'REVIEW_CAPACITY', 'REVIEW_CRM'])
+const allowedActions = new Set([
+  'REVIEW_SCHEDULE', 'REVIEW_ATTENDANCE', 'REVIEW_CAPACITY', 'REVIEW_CRM',
+  // Action Centre proposals. Approval assigns work to staff; it never sends,
+  // books, moves or cancels anything by itself.
+  'FILL_SLOT', 'SCHEDULE_TREATMENT', 'SEND_REMINDER', 'RESCHEDULE_APPOINTMENT', 'RECALL_PATIENT', 'CORRECT_DATA',
+])
+const allowedOutcomes = new Set(['RESOLVED', 'BOOKED', 'CONTACTED', 'NO_RESPONSE', 'NOT_APPLICABLE'])
 const allowedDecisions = new Set(['APPROVED', 'REJECTED'])
 
 // Centralized staff scoping: never return another user's or unapproved proposals.
@@ -33,7 +39,7 @@ router.get('/recommendations', requireAuth, adminOnly, async (_req, res) => {
         actionType: 'STATUS_CHANGE',
         fieldChanges: { contains: '"status":"DONE"' },
       },
-      select: { resourceId: true, notes: true, userId: true, createdAt: true },
+      select: { resourceId: true, notes: true, userId: true, createdAt: true, metadata: true },
       orderBy: { createdAt: 'desc' },
     }) : []
     const findingsById = new Map<string, typeof completionLogs[number]>()
@@ -44,6 +50,9 @@ router.get('/recommendations', requireAuth, adminOnly, async (_req, res) => {
       ...task,
       completionFindings: task.status === 'DONE' ? findingsById.get(task.id)?.notes ?? null : null,
       completedById: task.status === 'DONE' ? findingsById.get(task.id)?.userId ?? null : null,
+      outcome: task.status === 'DONE' ? (() => {
+        try { return (JSON.parse(findingsById.get(task.id)?.metadata ?? '{}') as { outcome?: string }).outcome ?? null } catch { return null }
+      })() : null,
     })) })
   } catch {
     res.status(500).json({ error: 'Unable to load review queue' })
@@ -196,9 +205,12 @@ router.post('/my-assignments/:id/complete', requireAuth, async (req, res) => {
   if (!['ADMIN', 'DOCTOR', 'RECEPTIONIST'].includes(req.user!.role)) {
     res.status(403).json({ error: 'Access denied' }); return
   }
-  const { findings } = req.body ?? {}
+  const { findings, outcome } = req.body ?? {}
   if (typeof findings !== 'string' || !findings.trim() || findings.trim().length > 2000) {
     res.status(400).json({ error: 'Investigation findings required (maximum 2000 characters)' }); return
+  }
+  if (outcome !== undefined && (typeof outcome !== 'string' || !allowedOutcomes.has(outcome))) {
+    res.status(400).json({ error: 'Invalid outcome' }); return
   }
   try {
     const task = await prisma.$transaction(async tx => {
@@ -215,6 +227,7 @@ router.post('/my-assignments/:id/complete', requireAuth, async (req, res) => {
         entityName: updated.title, actionType: 'STATUS_CHANGE',
         fieldChanges: JSON.stringify({ before: { status: 'OPEN' }, after: { status: 'DONE' } }),
         notes: findings.trim(),
+        metadata: JSON.stringify({ outcome: outcome ?? null }),
       } })
       return updated
     })

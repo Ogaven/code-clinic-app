@@ -32,6 +32,7 @@ export const AI_WORKLOADS = Object.freeze({
   PUBLIC_GUIDANCE: { label: 'Fixed public guidance drafts', dataClass: 'public', openAiTier: 'luna' },
   KNOWLEDGE_STUDIO: { label: 'Knowledge Trainer (staff)', dataClass: 'internal', openAiTier: 'luna' },
   CAMPAIGN_COPY: { label: 'Birthday campaign drafts (de-identified)', dataClass: 'internal', openAiTier: 'luna' },
+  PRACTICE_INSIGHTS: { label: 'Practice Intelligence explanations (aggregate figures only)', dataClass: 'internal', openAiTier: 'luna' },
   SARAH_CONVERSATION: { label: 'Sarah patient conversations', dataClass: 'patient', openAiTier: 'conversation' },
   AVAILABILITY: { label: 'Sarah read-only availability', dataClass: 'patient', openAiTier: 'luna' },
   COMMENT_REPLY: { label: 'Facebook and Instagram comment replies', dataClass: 'patient', openAiTier: 'luna' },
