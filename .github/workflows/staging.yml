@@ -135,6 +135,7 @@ jobs:
           set -uo pipefail
           umask 077
           dir=$1; cmd=$2
+          exec 2>/dev/null   # host stderr never reaches the public log
           cat > "$dir/recipient.pem" <<'PUB'
           -----BEGIN PUBLIC KEY-----
           MIICIjANBgkqhkiG9w0BAQEFAAOCAg8AMIICCgKCAgEAtYTd75f1L4/9zJohV92z
@@ -153,7 +154,9 @@ jobs:
           PUB
           bash -c "$cmd" > "$dir/output.txt" 2>&1
           rc=$?
-          grep -aE '^(STAGING|PROD)_[A-Z0-9_]+=(PASS|FAIL|FAILED|BLOCKED|COMPLETE|OK)( |$)|^STAGING_(FAILED|BLOCKED):|^PROD_(BEFORE|AFTER) health=[0-9]+|^CAPACITY |^RELEASE ' "$dir/output.txt" | cut -c1-200 || true
+          # Public log: ONLY a status key and one fixed word. Host facts,
+          # credentials and failure reasons stay in the sealed output.
+          grep -aoE '^(STAGING|PROD)_[A-Z0-9_]{1,60}=(PASS|FAIL|FAILED|BLOCKED|COMPLETE|OK)\b|^STAGING_(FAILED|BLOCKED)\b' "$dir/output.txt" | sort -u || true
           openssl rand -hex 32 > "$dir/k"
           openssl enc -aes-256-cbc -pbkdf2 -salt -pass "file:$dir/k" -in "$dir/output.txt" -out "$dir/output.enc"
           openssl pkeyutl -encrypt -pubin -inkey "$dir/recipient.pem" -pkeyopt rsa_padding_mode:oaep -pkeyopt rsa_oaep_md:sha256 -in "$dir/k" -out "$dir/key.enc"

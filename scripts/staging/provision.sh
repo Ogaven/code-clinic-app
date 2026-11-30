@@ -13,7 +13,7 @@ source "$(dirname "$0")/lib.sh"
 exec 9>"$LOCK"; flock -n 9 || fail 'another staging operation is running'
 
 prod_before=$(prod_fingerprint); health_before=$(prod_health)
-status "PROD_BEFORE health=$health_before"
+status "PROD_BEFORE health=$health_before"; [[ $health_before == 200 ]] && status "PROD_HEALTH_BEFORE=OK" || status "PROD_HEALTH_BEFORE=FAIL"
 
 # 1. Capacity: refuse rather than squeeze production.
 mem_avail=$(awk '/MemAvailable/{print int($2/1024)}' /proc/meminfo)
@@ -217,7 +217,7 @@ status 'STAGING_NGINX=OK (HTTPS + basic auth, graceful reload)'
 
 prod_after=$(prod_fingerprint); health_after=$(prod_health)
 [[ $prod_after == "$prod_before" ]] && status 'PROD_PROCESSES_UNCHANGED=PASS' || fail 'production PM2 processes changed during provisioning'
-status "PROD_AFTER health=$health_after"
+status "PROD_AFTER health=$health_after"; [[ $health_after == 200 ]] && status "PROD_HEALTH_AFTER=OK" || status "PROD_HEALTH_AFTER=FAIL"
 echo "-- sealed credentials (operator only) --"
 echo "STAGING_URL=https://$STAGING_DOMAIN"
 echo "BASIC_AUTH_USER=$BASIC_AUTH_USER BASIC_AUTH_PASSWORD=$BASIC_AUTH_PASSWORD"

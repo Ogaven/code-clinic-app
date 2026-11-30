@@ -14,7 +14,7 @@ sha=${1:?commit SHA}; tarball=${2:?prebuilt release tarball}
 [[ -f $STAGING_ENV_DIR/api.env ]] || blocked 'staging is not provisioned (run task=provision first)'
 exec 9>"$LOCK"; flock -n 9 || fail 'another staging operation is running'
 prod_before=$(prod_fingerprint)
-status "PROD_BEFORE health=$(prod_health)"
+h=$(prod_health); status "PROD_BEFORE health=$h"; [[ $h == 200 ]] && status "PROD_HEALTH_BEFORE=OK" || status "PROD_HEALTH_BEFORE=FAIL"
 mem_avail=$(awk '/MemAvailable/{print int($2/1024)}' /proc/meminfo)
 (( mem_avail >= ${STAGING_DEPLOY_MIN_MEM_MB:-600} )) || blocked "only ${mem_avail} MB RAM available; not deploying next to production now"
 status "CAPACITY mem_available_mb=$mem_avail"
@@ -108,7 +108,7 @@ for svc in api web; do
 done
 prod_after=$(prod_fingerprint)
 [[ $prod_after == "$prod_before" ]] && status 'PROD_PROCESSES_UNCHANGED=PASS' || fail 'production PM2 processes changed during staging deploy'
-status "PROD_AFTER health=$(prod_health) mem_available_mb=$(awk '/MemAvailable/{print int($2/1024)}' /proc/meminfo)"
+h=$(prod_health); status "PROD_AFTER health=$h mem_available_mb=$(awk '/MemAvailable/{print int($2/1024)}' /proc/meminfo)"; [[ $h == 200 ]] && status "PROD_HEALTH_AFTER=OK" || status "PROD_HEALTH_AFTER=FAIL"
 
 # Keep the two newest releases (disk on a shared host).
 ls -1dt "$STAGING_RELEASES"/*/ 2>/dev/null | tail -n +3 | while read -r old; do
