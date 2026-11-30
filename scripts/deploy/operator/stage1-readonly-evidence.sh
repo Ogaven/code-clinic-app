@@ -47,6 +47,19 @@ echo "-- pm2"; pm2 jlist 2>/dev/null | node -e 'let d="";process.stdin.on("data"
 echo "-- production environment variable NAMES (values never read)"
 for f in /var/www/codeclinic/.env /var/www/codeclinic/apps/api/.env /var/www/codeclinic/apps/web/.env /var/www/codeclinic/apps/web/.env.production; do
   [ -f "$f" ] && echo "$f: $(grep -oE '^\s*(export\s+)?[A-Z][A-Z0-9_]*=' "$f" | sed -E 's/^\s*(export\s+)?//;s/=$//' | sort -u | tr '\n' ' ')"; done
+echo "-- peak-usage indicators (read-only)"
+echo "BOOTED=$(uptime -s) KAMPALA_NOW=$(TZ=Africa/Kampala date +%FT%H:%M)"
+for r in memory cpu io; do echo "PSI_$r $(tr '\n' ' ' < /proc/pressure/$r)"; done
+grep -E '^(pswpin|pswpout|oom_kill) ' /proc/vmstat | tr '\n' ' '; echo
+echo "OOM_EVENTS_30D=$(journalctl -k --since '30 days ago' --no-pager 2>/dev/null | grep -ciE 'out of memory|oom-kill|killed process')"
+min=999999; for _ in $(seq 1 60); do a=$(awk '/MemAvailable/{print int($2/1024)}' /proc/meminfo); (( a < min )) && min=$a; sleep 1; done
+echo "MEM_AVAILABLE_MIN_60S_MB=$min SWAP_USED_MB=$(free -m | awk '/Swap:/{print $3}')"
+if command -v sar >/dev/null; then
+  for f in $(ls -1t /var/log/sysstat/sa[0-9]* 2>/dev/null | head -30); do sar -r -f "$f" 2>/dev/null | awk -v f="$(basename "$f")" '/^[0-9]/ && $NF ~ /^[0-9.]+$/ && NR>3 {if($5+0>m)m=$5+0} END{if(m)print "SAR_MAX_MEMUSED_PCT " f " " m}'; done
+else echo 'SAR=not-installed'; fi
+for log in /var/log/nginx/access.log /var/log/nginx/access.log.1; do
+  [ -f "$log" ] && awk '{split($4,a,":"); h=substr(a[1],2)":"a[2]; c[h]++} END{for(k in c) print c[k], k}' "$log" | sort -rn | head -3 | sed "s#^#NGINX_PEAK_HOUR_REQUESTS($(basename "$log")) #"
+done
 echo "STAGING_CAPACITY_FACTS=COMPLETE"
 ) 2>/dev/null
 echo "== BACKUP ARCHIVES (metadata only)"
