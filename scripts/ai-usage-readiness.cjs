@@ -30,6 +30,20 @@ async function main() {
       GROUP BY model ORDER BY model
     `
     console.log('Logged model usage over the last 24 hours: ' + JSON.stringify(models))
+    const routing = await db.$queryRaw`
+      SELECT provider, model,
+             COUNT(*)::int AS requests,
+             COUNT(*) FILTER (WHERE workload LIKE '%\_FALLBACK' ESCAPE '\')::int AS fallbacks,
+             COUNT(*) FILTER (WHERE workload LIKE '%\_ESCALATION' ESCAPE '\')::int AS escalations
+      FROM ai_usage_logs
+      WHERE "createdAt" >= (now() AT TIME ZONE 'UTC') - interval '24 hours'
+      GROUP BY provider, model ORDER BY requests DESC
+    `
+    console.log('Provider distribution over the last 24 hours: ' + JSON.stringify(routing))
+    const [setting] = await db.$queryRaw`SELECT value FROM app_settings WHERE key = 'sarah_provider_routing'`
+    let effective = 'default'
+    try { if (setting) effective = JSON.parse(setting.value) } catch { effective = 'unreadable' }
+    console.log('Administrator provider routing: ' + JSON.stringify(effective))
   } finally {
     await db.$disconnect()
   }

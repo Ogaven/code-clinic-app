@@ -1,3 +1,4 @@
+import { MODEL_PRICING, calculateAiUsageCostUsd } from '../../lib/ai-model-pricing'
 import { inspectAiLedgerReadiness } from '../agent/ai-budget-readiness'
 import { AI_BUDGET_USD } from '../agent/provider-config'
 import { Router } from 'express'
@@ -292,38 +293,44 @@ router.post('/meta-usage/refresh', requireAuth, async (req, res) => {
 
 export type AiUsageRangeKey = 'today' | '7d' | '30d' | '90d' | 'month' | 'prev_month' | 'custom'
 
-// Best-effort per-million-token USD pricing for the models this app
-// actually calls (see OPENAI_WEBSITE_MODEL / OPENAI_COMMENT_MODEL in
-// agent.service.ts). This is a server-side estimate only — never persisted
-// or exposed as "actual" billing. Update these figures if OpenAI's pricing
-// changes or the configured model changes.
-const MODEL_PRICING: Record<string, { inputPerMillion: number; cachedInputPerMillion: number; outputPerMillion: number }> = {
-  'gpt-5.6-sol':  { inputPerMillion: 4.00, cachedInputPerMillion: 0.40, outputPerMillion: 20.00 }, // flagship tier (website/WhatsApp)
-  'deepseek-flash': { inputPerMillion: 0.30, cachedInputPerMillion: 0.006, outputPerMillion: 1.20 }, // peak-rate estimate
-  'gpt-5.6-luna': { inputPerMillion: 0.20, cachedInputPerMillion: 0.02, outputPerMillion: 1.20  }, // cost-optimized tier (comment replies)
+// Pricing and cost calculation are shared with the provider router's
+// DeepSeek budget headroom check so both always use identical rates.
+export { calculateAiUsageCostUsd } from '../../lib/ai-model-pricing'
+
+type UsageRow = { model: string; requests: number; inputTokens: number; cachedInputTokens: number; outputTokens: number }
+
+export const HOSTED_MODEL_TARGETS = Object.freeze({ 'deepseek-flash': 90, 'gpt-5.6-luna': 9, 'gpt-5.6-sol': 1 } as Record<string, number>)
+
+export function summarizeHostedDistribution(rows: UsageRow[]) {
+  const hosted = rows.filter(row => Object.prototype.hasOwnProperty.call(HOSTED_MODEL_TARGETS, row.model))
+  const total = hosted.reduce((sum, row) => sum + row.requests, 0)
+  return Object.keys(HOSTED_MODEL_TARGETS).map(model => {
+    const matching = hosted.filter(row => row.model === model)
+    const requests = matching.reduce((sum, row) => sum + row.requests, 0)
+    return {
+      model,
+      requests,
+      sharePercent: total > 0 ? Math.round((1000 * requests) / total) / 10 : 0,
+      targetPercent: HOSTED_MODEL_TARGETS[model],
+      estimatedCostUsd: calculateAiUsageCostUsd(matching),
+    }
+  })
 }
 
-// Pure and exported (server-side only — never sent to the client) so it can
-// be unit-tested directly: proves the cost figure is actually DERIVED from
-// token counts rather than a hardcoded number. Cached input tokens are a
-// discounted SUBSET of inputTokens, and reasoning tokens are already
-// included inside outputTokens by the Responses API, so neither is added on
-// top of its parent bucket.
-export function calculateAiUsageCostUsd(
-  byModel: { model: string; inputTokens: number; cachedInputTokens: number; outputTokens: number }[],
-): number {
-  const raw = byModel.reduce((acc, row) => {
-    if (!Object.prototype.hasOwnProperty.call(MODEL_PRICING, row.model)) return acc
-    const pricing = MODEL_PRICING[row.model]
-    const cachedInput = Math.max(0, Math.min(row.cachedInputTokens, row.inputTokens))
-    const billableInput = Math.max(row.inputTokens - cachedInput, 0)
-    const modelCost =
-      (billableInput          / 1_000_000) * pricing.inputPerMillion +
-      (cachedInput            / 1_000_000) * pricing.cachedInputPerMillion +
-      (row.outputTokens       / 1_000_000) * pricing.outputPerMillion
-    return acc + modelCost
-  }, 0)
-  return Math.round(raw * 10000) / 10000
+export function summarizeByProvider(rows: Array<UsageRow & { provider: string | null }>) {
+  const providers = new Map<string, Array<UsageRow & { provider: string | null }>>()
+  for (const row of rows) {
+    const key = row.provider ?? 'unknown'
+    providers.set(key, [...(providers.get(key) ?? []), row])
+  }
+  return [...providers].map(([provider, entries]) => ({
+    provider,
+    requests: entries.reduce((sum, row) => sum + row.requests, 0),
+    estimatedCostUsd: calculateAiUsageCostUsd(entries),
+    unpricedRequests: entries
+      .filter(row => row.model !== 'local' && !Object.prototype.hasOwnProperty.call(MODEL_PRICING, row.model))
+      .reduce((sum, row) => sum + row.requests, 0),
+  })).sort((a, b) => b.requests - a.requests)
 }
 
 // N calendar Kampala days ending today (inclusive) — e.g. "7 days" means
@@ -480,6 +487,12 @@ router.get('/ai-usage', requireAuth, adminOnly, async (req, res) => {
         publicProviderFallbackAttempts: byWorkloadModelRaw
           .filter(row => row.workload === 'PUBLIC_GUIDANCE_FALLBACK')
           .reduce((sum, row) => sum + row._count._all, 0),
+        providerFallbackAttempts: byWorkloadModelRaw
+          .filter(row => row.workload?.endsWith('_FALLBACK'))
+          .reduce((sum, row) => sum + row._count._all, 0),
+        solEscalations: byWorkloadModelRaw
+          .filter(row => row.workload?.endsWith('_ESCALATION'))
+          .reduce((sum, row) => sum + row._count._all, 0),
         inputTokens:          sum.inputTokens ?? 0,
         cachedInputTokens:    sum.cachedInputTokens ?? 0,
         outputTokens:         sum.outputTokens ?? 0,
@@ -543,6 +556,24 @@ router.get('/ai-usage', requireAuth, adminOnly, async (req, res) => {
             }])
           : null,
       })),
+      // Distribution among eligible hosted text models against the targets
+      // (DeepSeek Flash ~90%, Luna ~9%, Sol ~1%). Local replies, transcription,
+      // embeddings and voice are reported separately.
+      hostedModelDistribution: summarizeHostedDistribution(byModelRaw.map(r => ({
+        model: r.model,
+        requests: r._count._all,
+        inputTokens: r._sum.inputTokens ?? 0,
+        cachedInputTokens: r._sum.cachedInputTokens ?? 0,
+        outputTokens: r._sum.outputTokens ?? 0,
+      }))),
+      byProvider: summarizeByProvider(byWorkloadModelRaw.map(r => ({
+        provider: r.provider,
+        model: r.model,
+        requests: r._count._all,
+        inputTokens: r._sum.inputTokens ?? 0,
+        cachedInputTokens: r._sum.cachedInputTokens ?? 0,
+        outputTokens: r._sum.outputTokens ?? 0,
+      }))),
       models: byModelRaw.map(r => r.model),
       modelRequests: byModelRaw.map(r => ({ model: r.model, requests: r._count._all })),
       unpricedModels: byModelRaw.filter(r => !Object.prototype.hasOwnProperty.call(MODEL_PRICING, r.model)).map(r => r.model),

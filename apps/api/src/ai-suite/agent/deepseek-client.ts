@@ -30,15 +30,18 @@ export async function completeDeepSeekTurn(
   client: OpenAI,
   model: string,
   request: Pick<ChatRequest, 'messages' | 'tools' | 'tool_choice' | 'response_format'>,
+  attribution: { workload: string; channel: string; conversationId?: string; maxTokens?: number } =
+    { workload: 'PUBLIC_GUIDANCE', channel: 'INTERNAL' },
 ) {
+  const { maxTokens = 256, ...usageAttribution } = attribution
   const params = {
     ...request,
     model,
-    max_tokens: 256,
+    max_tokens: maxTokens,
     temperature: 0.3,
     thinking: { type: 'disabled' },
   }
-  const response = await trackProviderUsage({ provider: 'deepseek', model: params.model, workload: 'PUBLIC_GUIDANCE', channel: 'INTERNAL' },
+  const response = await trackProviderUsage({ provider: 'deepseek', model: params.model, ...usageAttribution },
     () => client.chat.completions.create(params))
   const usage = response.usage
   if (!usage || !Number.isSafeInteger(usage.prompt_tokens) || usage.prompt_tokens <= 0 ||
