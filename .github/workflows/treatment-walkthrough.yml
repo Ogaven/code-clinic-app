@@ -1,0 +1,92 @@
+name: Treatment follow-up walkthrough
+
+# Records the Priority 1 walkthrough (video + numbered screenshots) for
+# management acceptance and acts as an end-to-end regression test. Runs on a
+# disposable runner with FICTITIOUS demo data only: no secrets, no production
+# access, no messaging or AI credentials (outbound AI/proxy traffic is pointed
+# at a closed local port).
+on:
+  pull_request:
+    paths:
+      - 'apps/web/components/crm/TreatmentFollowUp*'
+      - 'apps/web/app/**/treatment-followup/**'
+      - 'apps/api/src/routes/pipeline.ts'
+      - 'apps/api/src/utils/treatment-*'
+      - 'packages/database/prisma/**'
+      - 'scripts/demo/**'
+      - '.github/workflows/treatment-walkthrough.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  walkthrough:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_PASSWORD: walkthrough
+          POSTGRES_DB: codeclinic_demo_disposable
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      DB: postgresql://postgres:walkthrough@localhost:5432/codeclinic_demo_disposable
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '20'
+      - name: Install
+        run: |
+          npm install -g pnpm@9 >/dev/null
+          pnpm install --frozen-lockfile >/dev/null
+          pnpm rebuild prisma @prisma/engines @prisma/client >/dev/null
+          pnpm --filter database exec prisma generate >/dev/null
+      - name: Build the database through the real migration SQL and seed synthetic data
+        run: |
+          set -euo pipefail
+          psql "$DB" -c 'CREATE EXTENSION IF NOT EXISTS vector'
+          REHEARSAL_DATABASE_URL=$DB bash scripts/deploy/rehearse-stage1-on-ledger-schema.sh origin/main | grep -E '=PASS|FAIL'
+          psql "$DB" -q -c "DELETE FROM treatment_plans WHERE id LIKE 'rehearsal-%'" -c "DELETE FROM patients WHERE id LIKE 'rehearsal-%'"
+          DATABASE_URL=$DB node scripts/demo/treatment-stage1-demo-seed.cjs
+      - name: Build the web app
+        run: cd apps/web && API_URL=http://localhost:4100 NEXT_PUBLIC_APP_ENV=staging NEXT_TELEMETRY_DISABLED=1 ./node_modules/.bin/next build >/dev/null
+      - name: Start API and web (no provider credentials)
+        run: |
+          set -euo pipefail
+          (cd apps/api && env -i HOME="$HOME" PATH="$PATH" NODE_OPTIONS="--require $PWD/../../scripts/demo/local-dev-shim.cjs" \
+            TZ=Africa/Kampala NODE_ENV=development PORT=4100 APP_URL=http://localhost:3100 DATABASE_URL="$DB" \
+            JWT_SECRET=walkthrough-only-jwt-secret-minimum-32-characters JWT_REFRESH_SECRET=walkthrough-only-refresh-secret-minimum-32-chars \
+            JWT_EXPIRES_IN=12h OPENAI_API_KEY=walkthrough-not-a-real-key OPENAI_BASE_URL=http://127.0.0.1:9/v1 ANTHROPIC_BASE_URL=http://127.0.0.1:9 \
+            HTTPS_PROXY=http://127.0.0.1:9 HTTP_PROXY=http://127.0.0.1:9 NO_PROXY=localhost,127.0.0.1 \
+            nohup ./node_modules/.bin/tsx src/main.ts > "$RUNNER_TEMP/api.log" 2>&1 &)
+          (cd apps/web && env -i HOME="$HOME" PATH="$PATH" API_URL=http://localhost:4100 NEXT_TELEMETRY_DISABLED=1 \
+            nohup ./node_modules/.bin/next start -p 3100 > "$RUNNER_TEMP/web.log" 2>&1 &)
+          for _ in $(seq 1 60); do curl -sf localhost:4100/health >/dev/null && curl -sf -o /dev/null localhost:3100/login && break; sleep 2; done
+          curl -sf localhost:4100/health >/dev/null || { tail -40 "$RUNNER_TEMP/api.log"; exit 1; }
+      - name: Record the walkthrough (5 roles)
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/pw" && cd "$RUNNER_TEMP/pw" && npm init -y >/dev/null && npm install --silent playwright@1.48.2 >/dev/null
+          npx playwright install --with-deps chromium >/dev/null
+          cp "$GITHUB_WORKSPACE/scripts/demo/record-treatment-walkthrough.mjs" .
+          node record-treatment-walkthrough.mjs "$GITHUB_WORKSPACE/walkthrough"
+      - name: Summary
+        if: always()
+        run: cat walkthrough/SUMMARY.md >> "$GITHUB_STEP_SUMMARY" 2>/dev/null || true
+      - name: Diagnostics on failure
+        if: failure()
+        run: tail -60 "$RUNNER_TEMP/api.log" "$RUNNER_TEMP/web.log" || true
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: treatment-followup-walkthrough
+          path: walkthrough
+          retention-days: 30

@@ -1,0 +1,159 @@
+// Records the Priority 1 Treatment Follow-up walkthrough for management
+// acceptance, and fails if any step regresses. Runs in GitHub Actions against
+// a disposable database seeded with FICTITIOUS demo data (scripts/demo).
+//   node record-treatment-walkthrough.mjs <output-dir>
+// Requires `playwright` and Chromium (installed by the workflow).
+import { chromium } from 'playwright'
+import fs from 'node:fs'
+import path from 'node:path'
+
+const WEB = process.env.WEB_URL || 'http://localhost:3100'
+const PASSWORD = process.env.DEMO_PASSWORD || 'Demo-Clinic-2026!'
+const out = process.argv[2] || 'walkthrough'
+fs.mkdirSync(out, { recursive: true })
+const results = []
+let shot = 0
+const check = (name, ok) => { results.push({ name, ok }); console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}`) }
+
+// Kampala wall-clock date `days` from today as YYYY-MM-DD.
+const kampalaDate = days => new Date(Date.now() + 3 * 3600e3 + days * 864e5).toISOString().slice(0, 10)
+
+const browser = await chromium.launch()
+async function as(role, landing, title, fn) {
+  const ctx = await browser.newContext({
+    viewport: { width: 1440, height: 900 }, timezoneId: 'Africa/Kampala', acceptDownloads: true,
+    recordVideo: { dir: path.join(out, 'videos', role), size: { width: 1440, height: 900 } },
+  })
+  // Third-party hosts (fonts, push SDK) are not needed and are blocked.
+  await ctx.route(u => !['localhost', '127.0.0.1'].includes(new URL(u).hostname), r => r.abort())
+  const page = await ctx.newPage()
+  await page.goto(WEB + '/login')
+  await page.fill('input[type=email]', `demo.${role}@codeclinic-demo.invalid`)
+  await page.fill('input[placeholder="••••••••"]', PASSWORD)
+  await Promise.all([page.waitForURL(u => !u.pathname.startsWith('/login'), { timeout: 30000 }), page.click('button[type=submit]')])
+  await page.goto(WEB + landing)
+  await page.waitForLoadState('networkidle')
+  const snap = async label => {
+    const file = `${String(++shot).padStart(2, '0')}-${role}-${label}.png`
+    await page.screenshot({ path: path.join(out, file) })
+    return file
+  }
+  console.log(`\n== ${title}`)
+  try { await fn(page, snap) } finally { await ctx.close() }
+}
+const tab = (page, name) => page.getByRole('button', { name, exact: true }).click()
+const row = (page, text) => page.locator('tr', { hasText: text })
+const dialog = page => page.getByRole('dialog')
+const waitRows = page => page.locator('td', { hasText: '(Demo)' }).first().waitFor({ timeout: 20000 })
+
+// 1. Treatment coordinator: queues, decision/owner/next action/deadline, outcome, history, deferred.
+await as('coordinator', '/receptionist/crm/treatment-followup', 'Treatment coordinator', async (page, snap) => {
+  await waitRows(page)
+  check('Workspace shows targets 95% and 90%', await page.getByText('target 95%').first().isVisible() && await page.getByText(/Target 90%/).isVisible())
+  await snap('workspace-overview')
+  await tab(page, 'Due today'); check('Due today lists today\'s Kampala follow-ups', await row(page, 'Nakato').count() === 1); await snap('due-today')
+  await tab(page, 'Overdue'); check('Overdue lists overdue cases', await row(page, 'Atim').count() === 1); await snap('overdue')
+  await tab(page, 'Upcoming'); check('Upcoming lists future follow-ups', await row(page, 'Namubiru').count() === 1); await snap('upcoming')
+  await tab(page, 'Needs attention'); check('Needs attention lists cases missing owner or next action', await row(page, 'Achieng').count() === 1); await snap('needs-attention')
+  await tab(page, 'Historical review'); check('Historical cases need dentist review', await row(page, 'Byaruhanga').count() === 1); await snap('historical-review')
+
+  await tab(page, 'Needs attention')
+  await row(page, 'Achieng').getByRole('button', { name: 'Edit coordination' }).click()
+  const d = dialog(page)
+  await d.locator('select').nth(0).selectOption('Undecided')
+  const owners = await d.locator('select').nth(1).locator('option').allTextContents()
+  await d.locator('select').nth(1).selectOption({ label: owners.find(o => /Grace/.test(o)) })
+  await d.locator('textarea').nth(0).fill('Wants to discuss the cost with family')
+  await d.locator('textarea').nth(1).fill('Call on Friday with payment plan options')
+  await d.locator('#coordination-due-date').fill(`${kampalaDate(2)}T14:30`)
+  await snap('record-decision-owner-next-action')
+  await d.getByRole('button', { name: 'Save changes' }).click()
+  await d.waitFor({ state: 'detached', timeout: 15000 })
+  await tab(page, 'Upcoming')
+  check('Decision, owner, next action and Kampala deadline saved', await row(page, 'Achieng').count() === 1)
+
+  await tab(page, 'Due today')
+  await row(page, 'Nakato').getByRole('button', { name: /Record outcome/i }).click()
+  const o = dialog(page)
+  await o.locator('select').first().selectOption('RESCHEDULED')
+  await o.locator('input[type=datetime-local]').fill(`${kampalaDate(5)}T09:15`)
+  await o.locator('#outcome-next-action').fill('Confirm payment plan, then book crown preparation')
+  await o.locator('textarea').last().fill('Spoke to patient: still undecided, asked for a call next week')
+  check('Undecided outcome requires a next action', await o.locator('#outcome-next-action').evaluate(e => e.required))
+  await snap('record-outcome-reschedule')
+  await o.getByRole('button').last().click()
+  await o.waitFor({ state: 'detached', timeout: 15000 })
+
+  await tab(page, 'Current cases')
+  await row(page, 'Nakato').getByRole('button', { name: /History/i }).click()
+  const h = dialog(page)
+  await h.getByText('Follow-up rescheduled').first().waitFor({ timeout: 10000 })
+  check('History shows outcome, staff name and Kampala time', await h.getByText(/Grace Treatment Coordinator/).first().isVisible())
+  await snap('audit-history')
+  await h.getByRole('button', { name: 'Close' }).click()
+
+  await page.getByLabel('Patient decision').selectOption('Deferred')
+  await row(page, 'Kato').getByRole('button', { name: 'Edit coordination' }).click()
+  const df = dialog(page)
+  check('Deferred cases offer patient-agreed contact, not a routine deadline', await df.locator('#deferred-contact').count() === 1 && await df.locator('#coordination-due-date').count() === 0)
+  await snap('deferred-patient-agreed-contact')
+  await df.getByRole('button', { name: 'Cancel' }).click()
+
+  await page.getByLabel('Patient decision').selectOption('Declined')
+  await snap('declined-not-in-follow-up-queue')
+  await page.getByLabel('Patient decision').selectOption('')
+  const [download] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: /Excel|CSV|Download/i }).first().click()])
+  check('CSV export downloads', fs.readFileSync(await download.path(), 'utf8').includes('(Demo)'))
+})
+
+// 2. Practice manager: assigns an unowned overdue case.
+await as('manager', '/receptionist/crm/treatment-followup', 'Practice manager', async (page, snap) => {
+  await waitRows(page)
+  await tab(page, 'Overdue')
+  await row(page, 'Ssemakula').getByRole('button', { name: 'Edit coordination' }).click()
+  const d = dialog(page)
+  const owners = await d.locator('select').nth(1).locator('option').allTextContents()
+  await d.locator('select').nth(1).selectOption({ label: owners.find(o => /Maria/.test(o)) })
+  await d.locator('textarea').nth(1).fill('Arrange second-opinion consultation')
+  await snap('assign-responsible-staff')
+  await d.getByRole('button', { name: 'Save changes' }).click()
+  await d.waitFor({ state: 'detached', timeout: 15000 })
+  check('Manager assigned owner and next action', await row(page, 'Ssemakula').getByText(/Maria Practice Manager/).count() === 1)
+})
+
+// 3. Front desk without treatment access: refused.
+await as('reception', '/receptionist/crm/treatment-followup', 'Front desk (no treatment access)', async (page, snap) => {
+  check('Front desk without Treatment Pipeline access is redirected', !page.url().includes('treatment-followup'))
+  await snap('front-desk-redirected')
+})
+
+// 4. Dentist: own cases only; clears a clinical review.
+await as('dentist', '/doctor/reports/treatment-followup', 'Dentist', async (page, snap) => {
+  await waitRows(page)
+  check('Dentist sees only their own patients', await row(page, 'Auma').count() === 0)
+  await snap('dentist-own-cases')
+  await tab(page, 'Historical review')
+  await row(page, 'Byaruhanga').getByRole('button', { name: 'Edit coordination' }).click()
+  const d = dialog(page)
+  await d.getByText('I completed the clinical review').click()
+  await snap('dentist-clinical-review')
+  await d.getByRole('button', { name: 'Save changes' }).click()
+  await d.waitFor({ state: 'detached', timeout: 15000 })
+  await tab(page, 'Current cases')
+  check('Reviewed case returns to current work', await row(page, 'Byaruhanga').count() === 1)
+})
+
+// 5. Administrator: clinic-wide metrics after the session's work.
+await as('admin', '/crm/treatment-followup', 'Administrator', async (page, snap) => {
+  await waitRows(page)
+  check('Administrator sees clinic-wide metrics', await page.getByText('Current unresolved cases').first().isVisible())
+  await snap('admin-metrics')
+})
+
+await browser.close()
+const failed = results.filter(r => !r.ok)
+const summary = ['# Priority 1 walkthrough (synthetic data)', '', `${results.length - failed.length}/${results.length} checks passed`, '',
+  ...results.map(r => `- ${r.ok ? '✅' : '❌'} ${r.name}`), '', 'Screenshots are numbered in walkthrough order; videos are per role.'].join('\n')
+fs.writeFileSync(path.join(out, 'SUMMARY.md'), summary + '\n')
+console.log(`\nWALKTHROUGH ${failed.length ? 'FAIL' : 'PASS'} ${results.length - failed.length}/${results.length}`)
+process.exit(failed.length ? 1 : 0)
