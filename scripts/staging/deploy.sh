@@ -28,7 +28,10 @@ chown -R "$STAGING_USER:$STAGING_USER" "$release"
 status "RELEASE ${release##*/}"
 
 # 2. Build inside a capped sandbox (3 GB RAM, 1.5 CPUs, idle I/O priority); same 2 GB heap as production builds.
-set -a; source "$STAGING_ENV_DIR/web.env"; set +a
+# Read single values; never export the staging environment (it contains a
+# deliberately dead proxy) into this root shell.
+env_value() { (set -a; source "$STAGING_ENV_DIR/$1.env"; printf '%s' "${!2}"); }
+API_URL=$(env_value web API_URL)
 as_staging 3000M 150% --working-directory="$release" --setenv=NODE_OPTIONS=--max-old-space-size=2048 /bin/bash -euo pipefail -c "
   pnpm install --frozen-lockfile --prefer-offline >/dev/null
   pnpm rebuild prisma @prisma/engines @prisma/client >/dev/null
@@ -41,7 +44,7 @@ status 'STAGING_BUILD=OK'
 
 # 3. Staging database only. A fresh staging DB is built at main's schema with a
 # staging-only ledger (placeholder 0_init, as on production), then migrated.
-set -a; source "$STAGING_ENV_DIR/api.env"; set +a
+DATABASE_URL=$(env_value api DATABASE_URL)
 [[ $DATABASE_URL == *"/$STAGING_DB?"* && $DATABASE_URL == "postgresql://$STAGING_DB_ROLE:"* ]] || fail 'staging DATABASE_URL is not the staging database'
 # psql rejects Prisma's connection_limit parameter: keep only sslmode.
 psql_url="${DATABASE_URL%%\?*}?sslmode=$(sed -nE 's/.*[?&]sslmode=([a-z-]+).*/\1/p' <<<"$DATABASE_URL")"
@@ -67,7 +70,9 @@ as_staging 1G 100% --working-directory="$release/packages/database" --setenv=DAT
 status 'STAGING_MIGRATIONS=OK (staging database only)'
 
 # 4. Synthetic demonstration data (fictitious patients and staff only).
-source "$STAGING_ROOT/secrets/generated.env"
+DEMO_PASSWORD=$(set -a; source "$STAGING_ROOT/secrets/generated.env"; printf '%s' "$DEMO_PASSWORD")
+BASIC_AUTH_USER=$(set -a; source "$STAGING_ROOT/secrets/generated.env"; printf '%s' "$BASIC_AUTH_USER")
+BASIC_AUTH_PASSWORD=$(set -a; source "$STAGING_ROOT/secrets/generated.env"; printf '%s' "$BASIC_AUTH_PASSWORD")
 if [[ -f $release/scripts/demo/treatment-stage1-demo-seed.cjs ]]; then
   as_staging 1G 100% --working-directory="$release" --setenv=DATABASE_URL="$DATABASE_URL" --setenv=CODECLINIC_ENV=staging \
     --setenv=DEMO_PASSWORD="$DEMO_PASSWORD" "$(command -v node)" scripts/demo/treatment-stage1-demo-seed.cjs >/dev/null || fail 'demo seed failed'
@@ -98,6 +103,11 @@ egress=$(systemd-run --quiet --wait --pipe --collect --uid="$STAGING_USER" -p IP
 [[ $(systemctl show codeclinic-staging-api -p IPAddressDeny --value) == *0.0.0.0/0* && ${egress:-000} == 000 ]] &&
   status 'STAGING_OUTBOUND_BLOCKED=PASS (WhatsApp/SMS/e-mail/AI endpoints unreachable from staging services)' || fail 'outbound block not effective'
 if as_staging 256M 20% /bin/sh -c "ls $PROD_ROOT >/dev/null 2>&1"; then fail 'staging can see production files'; fi
+# The API binds all interfaces (the app has no host option); the unit's
+# IPAddressDeny also drops inbound traffic from anything but localhost.
+host_ip=$(hostname -I | awk '{print $1}')
+if curl -s -m 5 -o /dev/null "http://$host_ip:$STAGING_API_PORT/health"; then fail 'staging API reachable from a non-loopback address'; fi
+status 'STAGING_API_NOT_PUBLIC=PASS (only reachable via localhost; public entry is nginx with authentication)'
 status 'STAGING_CANNOT_READ_PRODUCTION_FILES=PASS'
 prod_after=$(prod_fingerprint)
 [[ $prod_after == "$prod_before" ]] && status 'PROD_PROCESSES_UNCHANGED=PASS' || fail 'production PM2 processes changed during staging deploy'

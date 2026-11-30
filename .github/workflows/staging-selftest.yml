@@ -77,7 +77,7 @@ jobs:
           [[ $sha =~ ^[0-9a-f]{40}$ ]]
           sudo bash scripts/staging/deploy.sh "$sha" main | tee deploy.log
           for want in STAGING_BUILD=OK STAGING_MIGRATIONS=OK STAGING_DEMO_SEED=OK STAGING_HEALTH=PASS STAGING_ACCESS_CONTROL=PASS \
-                      STAGING_OUTBOUND_BLOCKED=PASS STAGING_CANNOT_READ_PRODUCTION_FILES=PASS PROD_PROCESSES_UNCHANGED=PASS STAGING_DEPLOY=COMPLETE; do
+                      STAGING_OUTBOUND_BLOCKED=PASS STAGING_CANNOT_READ_PRODUCTION_FILES=PASS STAGING_API_NOT_PUBLIC=PASS PROD_PROCESSES_UNCHANGED=PASS STAGING_DEPLOY=COMPLETE; do
             grep -q "^$want" deploy.log || { echo "missing $want"; exit 1; }
           done
       - name: End-to-end checks through nginx and the staging API
