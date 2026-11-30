@@ -93,6 +93,7 @@ interface AiUsage {
   totals: {
     requests: number
     failedRequests: number
+    localReplies?: number
     inputTokens: number
     cachedInputTokens: number
     outputTokens: number
@@ -105,6 +106,14 @@ interface AiUsage {
   byDay: AiUsageDayPoint[]
   models: string[]
   unpricedModels?: string[]
+  byWorkloadModel?: {
+    provider: string | null
+    workload: string
+    model: string
+    requests: number
+    averageDurationMs: number | null
+    estimatedCostUsd: number | null
+  }[]
   cost: { value: number; currency: string; source: string }
 }
 
@@ -480,6 +489,34 @@ function OpenAiUsageCard({
                     {CHANNEL_META[c.channel]?.label ?? c.channel}: <span className="font-bold">{c.totalTokens.toLocaleString()}</span>
                   </span>
                 ))}
+              </div>
+            )}
+
+            {data.totals.localReplies != null && (
+              <p className="text-xs text-gray-500">Local replies without a provider call: {data.totals.localReplies.toLocaleString()}</p>
+            )}
+
+            {!!data.byWorkloadModel?.length && (
+              <div className="overflow-x-auto border-t border-gray-100 pt-3 dark:border-white/10">
+                <h4 className="mb-2 text-xs font-semibold">Usage by feature and model</h4>
+                <table className="w-full text-left text-xs">
+                  <thead><tr>
+                    <th scope="col">Feature</th><th scope="col">Provider and model</th>
+                    <th scope="col">Requests</th><th scope="col">Average duration</th>
+                    <th scope="col">Estimated cost</th>
+                  </tr></thead>
+                  <tbody>
+                    {data.byWorkloadModel.map(row => (
+                      <tr key={`${row.workload}:${row.provider}:${row.model}`}>
+                        <td className="py-1">{row.workload.toLowerCase().replace(/_/g, ' ')}</td>
+                        <td>{[row.provider, row.model].filter(Boolean).join(' · ')}</td>
+                        <td>{row.requests.toLocaleString()}</td>
+                        <td>{row.averageDurationMs == null ? '—' : `${Math.round(row.averageDurationMs)} ms`}</td>
+                        <td>{row.estimatedCostUsd == null ? 'Unavailable' : `$${row.estimatedCostUsd.toFixed(4)}`}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
               </div>
             )}
 

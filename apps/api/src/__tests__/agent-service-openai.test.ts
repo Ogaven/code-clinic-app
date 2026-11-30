@@ -19,7 +19,7 @@ vi.mock('openai', () => {
 
 const prismaMock = {
   appSetting: { findUnique: vi.fn().mockResolvedValue(null) },
-  aiUsageLog: { create: vi.fn().mockResolvedValue({}) },
+  aiUsageLog: { create: vi.fn().mockResolvedValue({}), upsert: vi.fn().mockResolvedValue({}) },
   aiConversation: { updateMany: vi.fn().mockResolvedValue({ count: 1 }) },
   aiMessage: {
     findFirst: vi.fn().mockResolvedValue(null), // no post-booking short-circuit, no prior failed fallback
@@ -81,7 +81,10 @@ describe('getAgentReplyV2OpenAI — shared runtime used by every patient channel
       .toContain('Kiira Road')
     expect(responsesCreate).not.toHaveBeenCalled()
     expect(chatCreate).not.toHaveBeenCalled()
-    expect(prismaMock.aiUsageLog.create).not.toHaveBeenCalled()
+    expect(prismaMock.aiUsageLog.upsert).not.toHaveBeenCalled()
+    expect(prismaMock.aiUsageLog.create).toHaveBeenCalledWith({
+      data: { provider: 'local', workload: 'PUBLIC_FAQ', channel, model: 'local' },
+    })
   })
 
   it('reads current public hours from the schedule and makes no AI call', async () => {
@@ -188,6 +191,24 @@ describe('getAgentReplyV2OpenAI — shared runtime used by every patient channel
       }))
     },
   )
+
+  it('records one provider usage event without including message text', async () => {
+    responsesCreate.mockResolvedValueOnce({
+      output: [], output_text: 'Provider output stays out of usage records',
+      usage: { input_tokens: 100, output_tokens: 10, input_tokens_details: { cached_tokens: 40 } },
+    })
+    const { getAgentReplyV2OpenAI } = await import('../ai-suite/agent/agent.service')
+    await getAgentReplyV2OpenAI('synthetic-usage', 'synthetic-sender', 'How much does dental cleaning cost?', 'INSTAGRAM')
+    expect(prismaMock.aiUsageLog.upsert).toHaveBeenCalledTimes(1)
+    const item = prismaMock.aiUsageLog.upsert.mock.calls[0][0]
+    expect(item.where.id).toBe(item.create.id)
+    expect(item.create).toMatchObject({
+      channel: 'INSTAGRAM', workload: 'SARAH_CONVERSATION', provider: 'openai', model: 'gpt-5.6-luna',
+      inputTokens: 100, cachedInputTokens: 40, outputTokens: 10, totalTokens: 110, succeeded: true,
+    })
+    expect(item.create.durationMs).toBeGreaterThanOrEqual(0)
+    expect(JSON.stringify(item)).not.toMatch(/Provider output|How much does|synthetic-sender/)
+  })
 
   it('rejects a booking tool call during a routine availability enquiry', async () => {
     responsesCreate.mockResolvedValueOnce({

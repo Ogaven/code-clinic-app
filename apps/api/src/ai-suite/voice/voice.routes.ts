@@ -1,3 +1,4 @@
+import { trackProviderUsage } from '../../lib/track-provider-usage'
 import { Router } from 'express'
 import multer from 'multer'
 import { makeOutboundCall, formatToE164, isSipConnected, streamAudioToCall, startBidirectionalVoiceCall } from './sip.service'
@@ -210,7 +211,7 @@ router.post('/preview', adminAndReceptionist, async (req, res) => {
     const stability       = parseFloat((await prisma.appSetting.findUnique({ where: { key: 'voice_stability' } }))?.value       ?? '0.5')
     const similarityBoost = parseFloat((await prisma.appSetting.findUnique({ where: { key: 'voice_similarity_boost' } }))?.value ?? '0.75')
 
-    const upstream = await fetch(`https://api.elevenlabs.io/v1/text-to-speech/${vid}`, {
+    const upstream = await trackProviderUsage({ provider: 'elevenlabs', model: 'eleven_turbo_v2_5', workload: 'VOICE_PREVIEW', channel: 'VOICE' }, () => fetch(`https://api.elevenlabs.io/v1/text-to-speech/${vid}`, {
       method:  'POST',
       headers: { 'xi-api-key': apiKey, 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -218,7 +219,7 @@ router.post('/preview', adminAndReceptionist, async (req, res) => {
         model_id: 'eleven_turbo_v2_5',
         voice_settings: { stability, similarity_boost: similarityBoost },
       }),
-    })
+    }))
 
     if (!upstream.ok) return res.status(upstream.status).json({ error: await upstream.text() })
 

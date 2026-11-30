@@ -1,3 +1,4 @@
+import { trackProviderUsage } from '../lib/track-provider-usage'
 import { Router } from 'express'
 import OpenAI from 'openai'
 import { requireAuth } from '../middleware/auth'
@@ -474,7 +475,7 @@ router.post('/birthdays/:patientId/generate', requireAuth, adminAndReceptionist,
       ? `\nStyle/tone guidance from staff: "${styleHint.trim()}"`
       : ''
 
-    const response = await openai.responses.create({
+    const response = await trackProviderUsage({ workload: 'CAMPAIGN_COPY', channel: 'STAFF', model: 'gpt-5.6-luna' }, () => openai.responses.create({
       model: 'gpt-5.6-luna',
       input: [{
         role:    'user',
@@ -487,7 +488,7 @@ Include a warm personal touch and a gentle promotional nudge (e.g. a complimenta
 Plain text only — no markdown, no asterisks, no bullet points.`,
       }],
       max_output_tokens: 200,
-    })
+    }))
 
     const draft = (response.output_text ?? '').trim() || null
     if (!draft) { res.status(500).json({ error: 'No response from AI' }); return }

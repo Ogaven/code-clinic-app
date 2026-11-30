@@ -1,3 +1,4 @@
+import { trackProviderUsage } from '../../lib/track-provider-usage'
 import { sendPostVisitMessage } from '../whatsapp/post-visit-message'
 import { WhatsAppWindowClosedError } from '../whatsapp/customer-service-window'
 import { appointmentTemplateParams } from '../whatsapp/verified-templates'
@@ -98,11 +99,11 @@ Rules:
 
   try {
     const client = new OpenAI({ apiKey, maxRetries: 0, timeout: 15_000 })
-    const response = await client.responses.create({
+    const response = await trackProviderUsage({ workload: 'FOLLOW_UP', channel: 'WHATSAPP', model: 'gpt-5.6-luna' }, () => client.responses.create({
       model: 'gpt-5.6-luna',
       input: [{ role: 'user', content: prompt }],
       max_output_tokens: 300,
-    })
+    }))
     const text = (response.output_text ?? '').trim()
     return text || null
   } catch (err: any) {

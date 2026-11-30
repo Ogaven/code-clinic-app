@@ -1,3 +1,4 @@
+import { recordLocalReply, trackProviderUsage } from '../../lib/track-provider-usage'
 import { isRoutineAvailabilityQuestion, isRoutineServiceQuestion, matchLocalCourtesyReply, readSarahRouting } from './live-provider-routing'
 import { notifyStaffInApp } from '../../services/agent/guards/escalation'
 import { matchPublicRoutineFaq } from './safe-routing'
@@ -38,36 +39,41 @@ import { retrieveSharedClinicKnowledge } from '../knowledge/shared-retrieval'
 export async function executeAgentOpenAiResponse(
   client: OpenAI,
   request: Parameters<OpenAI['responses']['create']>[0],
+  attribution = { workload: 'SARAH_BOOKING', channel: 'WHATSAPP' } as {
+    workload: string; channel: string; conversationId?: string
+  },
 ) {
-  if (process.env.AI_METERED_OPENAI_ENABLED !== 'true') {
-    return client.responses.create({ ...request, stream: false })
-  }
-  // Multiple models are used by Sarah. Never apply one model's rates to another.
-  // Pricing and per-request reserves must be verified for each model separately.
-  const model = request.model
-  const pricingJson = process.env.AI_OPENAI_VERIFIED_MODEL_PRICING_JSON
-  if (!pricingJson || !model) throw new Error('Verified model-specific OpenAI pricing required')
-  let pricing: Record<string, { reserveUsd: number; inputRate: number; outputRate: number; cachedRate: number }>
-  try {
-    pricing = JSON.parse(pricingJson) as typeof pricing
-  } catch {
-    throw new Error('Invalid verified OpenAI model pricing configuration')
-  }
-  const selected = pricing?.[model]
-  if (!selected || ![selected.reserveUsd, selected.inputRate, selected.outputRate, selected.cachedRate]
-    .every(x => typeof x === 'number' && Number.isFinite(x) && x > 0)) {
-    throw new Error('Missing verified pricing or reservation for OpenAI model: ' + model)
-  }
-  const { reserveUsd, inputRate, outputRate, cachedRate } = selected
-  const { result } = await executeMeteredOpenAiResponses(prisma, client, request, {
-    reserveUsd,
-    actualCostUsd: usage => (
-      ((usage.inputTokens - (usage.cachedInputTokens ?? 0)) * inputRate +
-        (usage.cachedInputTokens ?? 0) * cachedRate +
-        usage.outputTokens * outputRate) / 1_000_000
-    ),
+  return trackProviderUsage({ ...attribution, model: request.model ?? 'unknown' }, async () => {
+    if (process.env.AI_METERED_OPENAI_ENABLED !== 'true') {
+      return client.responses.create({ ...request, stream: false })
+    }
+    // Multiple models are used by Sarah. Never apply one model's rates to another.
+    // Pricing and per-request reserves must be verified for each model separately.
+    const model = request.model
+    const pricingJson = process.env.AI_OPENAI_VERIFIED_MODEL_PRICING_JSON
+    if (!pricingJson || !model) throw new Error('Verified model-specific OpenAI pricing required')
+    let pricing: Record<string, { reserveUsd: number; inputRate: number; outputRate: number; cachedRate: number }>
+    try {
+      pricing = JSON.parse(pricingJson) as typeof pricing
+    } catch {
+      throw new Error('Invalid verified OpenAI model pricing configuration')
+    }
+    const selected = pricing?.[model]
+    if (!selected || ![selected.reserveUsd, selected.inputRate, selected.outputRate, selected.cachedRate]
+      .every(x => typeof x === 'number' && Number.isFinite(x) && x > 0)) {
+      throw new Error('Missing verified pricing or reservation for OpenAI model: ' + model)
+    }
+    const { reserveUsd, inputRate, outputRate, cachedRate } = selected
+    const { result } = await executeMeteredOpenAiResponses(prisma, client, request, {
+      reserveUsd,
+      actualCostUsd: usage => (
+        ((usage.inputTokens - (usage.cachedInputTokens ?? 0)) * inputRate +
+          (usage.cachedInputTokens ?? 0) * cachedRate +
+          usage.outputTokens * outputRate) / 1_000_000
+      ),
+    })
+    return result.response
   })
-  return result.response
 }
 
 function sanitizeIncomingMessage(content: string): string {
@@ -791,7 +797,7 @@ async function respondToClinicalFollowUp(message: string): Promise<string> {
         { role: 'user', content: message },
       ],
       max_output_tokens: 120,
-    })
+    }, { workload: 'CLINICAL_FOLLOW_UP', channel: 'WHATSAPP' })
     const text = (response.output_text ?? '').trim()
     if (text) return sanitizeForWhatsApp(text)
   } catch { /* fall through */ }
@@ -2632,40 +2638,6 @@ const OPENAI_REPLY_TAG_INSTRUCTION = `OUTPUT FORMAT — CRITICAL: wrap ONLY the 
 // in tests, an unmocked prisma.aiUsageLog) can never surface as a rejection
 // on the caller's await chain or get swallowed by an outer catch as if the
 // OpenAI call itself had failed.
-function logAiUsage(params: {
-  conversationId?: string | null
-  channel:         string
-  model:           string
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  usage?:          any
-  toolCallCount?:  number
-  succeeded?:      boolean
-  errorMessage?:   string | null
-}): void {
-  ;(async () => {
-    try {
-      const { conversationId, channel, model, usage, toolCallCount = 0, succeeded = true, errorMessage = null } = params
-      await prisma.aiUsageLog.create({
-        data: {
-          conversationId:    conversationId ?? null,
-          channel,
-          model,
-          inputTokens:       usage?.input_tokens ?? 0,
-          cachedInputTokens: usage?.input_tokens_details?.cached_tokens ?? 0,
-          outputTokens:      usage?.output_tokens ?? 0,
-          reasoningTokens:   usage?.output_tokens_details?.reasoning_tokens ?? 0,
-          totalTokens:       usage?.total_tokens ?? 0,
-          toolCallCount,
-          succeeded,
-          errorMessage,
-        },
-      })
-    } catch (e: any) {
-      console.error('[AiUsageLog] Failed to write usage log:', e?.message)
-    }
-  })()
-}
-
 // ── Website widget — OpenAI pilot (flagged, verification only) ───────────────
 // Parallel implementation of getAgentReplyV2 on OpenAI's Responses API, gated
 // behind WEBSITE_CHAT_PROVIDER=openai (see website.routes.ts). Mirrors every
@@ -2787,6 +2759,7 @@ export async function getAgentReplyV2OpenAI(
           `${days[hour.dayOfWeek]}: ${hour.isOpen ? `${hour.openTime}–${hour.closeTime}` : 'Closed'}`
         ).join('\n')
       }
+      recordLocalReply('PUBLIC_FAQ', channel ?? 'WHATSAPP')
       return approvedReply
     }
 
@@ -2831,7 +2804,10 @@ export async function getAgentReplyV2OpenAI(
     const handoffNote = await getPendingHandoffNote(conversationId, patient?.id)
     if (supportsPublicFaq && !handoffNote && getBookingState(from).state === 'IDLE') {
       const courtesyReply = matchLocalCourtesyReply(latestMessage, Boolean(lastAgentMsg))
-      if (courtesyReply) return courtesyReply
+      if (courtesyReply) {
+        recordLocalReply('COURTESY_REPLY', channel ?? 'WHATSAPP')
+        return courtesyReply
+      }
     }
 
     const [guardianContext, patientContextSummary] = await Promise.all([
@@ -3025,7 +3001,7 @@ export async function getAgentReplyV2OpenAI(
         input,
         tools:             permittedTools,
         max_output_tokens: routedRoutine ? 512 : 1024,
-      })
+      }, { workload: availabilityEnquiry && routedRoutine ? 'AVAILABILITY' : 'SARAH_CONVERSATION', channel: channel ?? 'WHATSAPP', conversationId })
 
       const usage = response.usage
       turnInputTokens += usage?.input_tokens ?? 0
@@ -3036,13 +3012,6 @@ export async function getAgentReplyV2OpenAI(
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       const toolCalls: any[] = (response.output ?? []).filter((o: any) => o.type === 'function_call')
 
-      logAiUsage({
-        conversationId: conversationId,
-        channel:        channel ?? 'WHATSAPP',
-        model:          selectedModel,
-        usage,
-        toolCallCount:  toolCalls.length,
-      })
 
       if (toolCalls.length === 0) {
         const rawText  = response.output_text ?? ''
@@ -3165,13 +3134,6 @@ export async function getAgentReplyV2OpenAI(
     return `I ran into a small issue — please try again in a moment and I'll get that sorted for you 😊`
   } catch (err: any) {
     console.error('[AgentV2-OpenAI] Error:', err?.message)
-    logAiUsage({
-      conversationId,
-      channel: channel ?? 'WHATSAPP',
-      model: selectedModel,
-      succeeded: false,
-      errorMessage: (err?.message ?? 'unknown error').slice(0, 500),
-    })
     // Leave failed private conversations visible to staff and stop AI replies.
     if (routedRoutine || !channel || channel === 'WHATSAPP') {
       try {
@@ -3411,7 +3373,7 @@ RULES (mandatory):
         input,
         tools:             OPENAI_COMMENT_TOOLS,
         max_output_tokens: 300,
-      })
+      }, { workload: 'SARAH_SOCIAL_COMMENT', channel, conversationId })
 
       const usage = response.usage
       console.log(`[${channel}] OpenAI usage: in=${usage?.input_tokens ?? '?'} (cached=${usage?.input_tokens_details?.cached_tokens ?? 0}) out=${usage?.output_tokens ?? '?'} (reasoning=${usage?.output_tokens_details?.reasoning_tokens ?? 0}) total=${usage?.total_tokens ?? '?'}`)
@@ -3419,13 +3381,6 @@ RULES (mandatory):
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       const toolCalls: any[] = (response.output ?? []).filter((o: any) => o.type === 'function_call')
 
-      logAiUsage({
-        conversationId,
-        channel,
-        model:         OPENAI_COMMENT_MODEL,
-        usage,
-        toolCallCount: toolCalls.length,
-      })
 
       if (toolCalls.length === 0) {
         const raw = response.output_text ?? ''
@@ -3446,13 +3401,6 @@ RULES (mandatory):
     }
   } catch (err: any) {
     console.error(`[${channel}] getCommentReplyOpenAI error:`, err?.message)
-    logAiUsage({
-      conversationId,
-      channel,
-      model:        OPENAI_COMMENT_MODEL,
-      succeeded:    false,
-      errorMessage: (err?.message ?? 'unknown error').slice(0, 500),
-    })
   }
   return FALLBACK
 }

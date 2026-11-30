@@ -389,9 +389,9 @@ export function resolveAiUsageRange(
 router.get('/ai-usage', requireAuth, adminOnly, async (req, res) => {
   try {
     const { start, end, range } = resolveAiUsageRange(req.query.range, req.query.from, req.query.to)
-    const where = { createdAt: { gte: start, lt: end } }
+    const where = { createdAt: { gte: start, lt: end }, model: { not: 'local' } }
 
-    const [totals, failedRequests, byChannelRaw, byModelRaw, byChannelModelRaw, byDayRaw] = await Promise.all([
+    const [totals, failedRequests, byChannelRaw, byModelRaw, byChannelModelRaw, byDayRaw, byWorkloadModelRaw, localReplies] = await Promise.all([
       prisma.aiUsageLog.aggregate({
         where,
         _count: { _all: true },
@@ -425,14 +425,22 @@ router.get('/ai-usage', requireAuth, adminOnly, async (req, res) => {
       }),
       prisma.$queryRaw<{ day: string; requests: number; total_tokens: number }[]>`
         SELECT
-          DATE_TRUNC('day', "createdAt")::text AS day,
+          DATE_TRUNC('day', "createdAt" + interval '3 hours')::text AS day,
           COUNT(*)::int                        AS requests,
           COALESCE(SUM("totalTokens"), 0)::int  AS total_tokens
         FROM ai_usage_logs
-        WHERE "createdAt" >= ${start} AND "createdAt" < ${end}
-        GROUP BY DATE_TRUNC('day', "createdAt")
+        WHERE "createdAt" >= ${start} AND "createdAt" < ${end} AND model <> 'local'
+        GROUP BY DATE_TRUNC('day', "createdAt" + interval '3 hours')
         ORDER BY day
       `,
+      prisma.aiUsageLog.groupBy({
+        by: ['provider', 'workload', 'model'],
+        where: { ...where, workload: { not: null } },
+        _count: { _all: true },
+        _avg: { durationMs: true },
+        _sum: { inputTokens: true, cachedInputTokens: true, outputTokens: true },
+      }),
+      prisma.aiUsageLog.count({ where: { createdAt: where.createdAt, model: 'local' } }),
     ])
 
     const requests = totals._count._all
@@ -454,6 +462,7 @@ router.get('/ai-usage', requireAuth, adminOnly, async (req, res) => {
       totals: {
         requests,
         failedRequests,
+        localReplies,
         inputTokens:          sum.inputTokens ?? 0,
         cachedInputTokens:    sum.cachedInputTokens ?? 0,
         outputTokens:         sum.outputTokens ?? 0,
@@ -491,6 +500,21 @@ router.get('/ai-usage', requireAuth, adminOnly, async (req, res) => {
         day:         r.day.slice(0, 10),
         requests:    r.requests,
         totalTokens: r.total_tokens,
+      })),
+      byWorkloadModel: byWorkloadModelRaw.map(r => ({
+        provider: r.provider,
+        workload: r.workload,
+        model: r.model,
+        requests: r._count._all,
+        averageDurationMs: r._avg.durationMs,
+        estimatedCostUsd: Object.prototype.hasOwnProperty.call(MODEL_PRICING, r.model)
+          ? calculateAiUsageCostUsd([{
+              model: r.model,
+              inputTokens: r._sum.inputTokens ?? 0,
+              cachedInputTokens: r._sum.cachedInputTokens ?? 0,
+              outputTokens: r._sum.outputTokens ?? 0,
+            }])
+          : null,
       })),
       models: byModelRaw.map(r => r.model),
       unpricedModels: byModelRaw.filter(r => !Object.prototype.hasOwnProperty.call(MODEL_PRICING, r.model)).map(r => r.model),
