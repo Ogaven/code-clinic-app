@@ -30,6 +30,8 @@ interface DoctorCol {
 interface Props {
   onBookSlot?:         (doctorId: string, startAt: Date) => void
   onClickAppointment?: (appt: Appointment) => void
+  /** Optional starting day, e.g. from a Practice Intelligence deep link. */
+  initialDate?:        Date
 }
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
@@ -831,11 +833,11 @@ function MonthView({ year, month, appointments, onDateClick, workingHours }: {
 // ─── Main export ──────────────────────────────────────────────────────────────
 type ViewMode = 'doctors' | 'week' | 'month'
 
-export default function MultiDoctorCalendar({ onBookSlot, onClickAppointment }: Props) {
+export default function MultiDoctorCalendar({ onBookSlot, onClickAppointment, initialDate }: Props) {
   const API = '/api-proxy'
 
   const [view,        setView]        = useState<ViewMode>('doctors')
-  const [date,        setDate]        = useState(new Date())
+  const [date,        setDate]        = useState(() => initialDate ?? new Date())
   const [columns,     setColumns]     = useState<DoctorCol[]>([])
   // Doctors view shows every doctor as a fixed-width column side by side —
   // fine on desktop, but N columns cannot fit a 360-430px phone without
