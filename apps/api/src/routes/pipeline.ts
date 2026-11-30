@@ -534,7 +534,13 @@ router.get('/treatment/:id/coordination-history', requireAuth, async (req, res) 
     const plan = await prisma.treatmentPlan.findFirst({ where: { id: req.params.id, ...(doctorId ? { doctorId } : {}) }, select: { id: true } })
     if (!plan) { res.status(404).json({ error: 'Treatment plan not found' }); return }
     const events = await prisma.treatmentFollowUpEvent.findMany({ where: { treatmentPlanId: plan.id }, orderBy: { createdAt: 'desc' }, take: 100 })
-    res.json({ events })
+    // Staff names for accountability; the event keeps the immutable actor ID.
+    const actors = await prisma.user.findMany({
+      where: { id: { in: [...new Set(events.map(event => event.actorId))] } },
+      select: { id: true, firstName: true, lastName: true },
+    })
+    const actorNames = new Map(actors.map(actor => [actor.id, [actor.firstName, actor.lastName].filter(Boolean).join(' ')]))
+    res.json({ events: events.map(event => ({ ...event, actorName: actorNames.get(event.actorId) || null })) })
   } catch (error) {
     console.error('[Pipeline] coordination history failed:', error)
     res.status(500).json({ error: 'Failed to load coordination history' })
@@ -652,6 +658,13 @@ router.patch('/treatment/:id/coordination', requireAuth, async (req, res) => {
       await tx.treatmentFollowUpEvent.create({ data: { treatmentPlanId: before.id, actorId: req.user!.id, eventType: changes.clinicalReviewRequired === false ? 'CLINICAL_REVIEW_CLEARED' : 'COORDINATION_UPDATED', previousValues: { ...before, createdAt: before.createdAt?.toISOString() ?? null, deferredContactAt: before.deferredContactAt?.toISOString() ?? null, updatedAt: before.updatedAt?.toISOString() ?? null, followUpAt: before.followUpAt?.toISOString() ?? null }, newValues: { ...changes, ...(changes.followUpAt instanceof Date ? { followUpAt: changes.followUpAt.toISOString() } : {}), ...(changes.deferredContactAt instanceof Date ? { deferredContactAt: changes.deferredContactAt.toISOString(), patientAgreedDeferredContact: true } : {}) } } })
       return tx.treatmentPlan.findUniqueOrThrow({ where: { id: before.id } })
     })
+    // A recorded decision or clinical hold changes automated-outreach
+    // eligibility (Declined/Deferred/held plans must exit the automated
+    // treatment sequence). Secondary to the committed coordination event.
+    if ('patientDecision' in changes || 'clinicalReviewRequired' in changes) {
+      syncTreatmentPlanStatusFromPipeline(updated.patientId)
+        .catch((e: any) => console.error('[CrmAutomation] coordination syncTreatmentPlanStatusFromPipeline failed:', e?.message))
+    }
     res.json({ id: updated.id, patientDecision: updated.patientDecision, decisionReason: updated.decisionReason, deferredContactAt: updated.deferredContactAt, coordinatorId: updated.coordinatorId, nextAction: updated.nextAction, clinicalReviewRequired: updated.clinicalReviewRequired, followUpAt: updated.followUpAt })
   } catch (error) {
     if (error instanceof Error && error.message === 'COORDINATION_CHANGED') { res.status(409).json({ error: 'Coordination changed by another staff member; reload and try again' }); return }
@@ -773,8 +786,10 @@ router.post('/treatment/:id/follow-up/resolve', requireAuth, async (req, res) =>
       res.status(409).json({ error: 'This follow-up changed since you opened the case. Reload and try again.' }); return
     }
     const updatedNextAction = nextAction === undefined ? plan.nextAction : nextAction.trim() || null
-    if (plan.patientDecision === 'Undecided' && resolution !== 'DISMISSED' && !updatedNextAction) {
-      res.status(400).json({ error: 'Record the next action or dismiss the follow-up with a reason.' }); return
+    // An undecided patient must leave every follow-up outcome with either a
+    // documented next action or a documented dentist clinical hold.
+    if (plan.patientDecision === 'Undecided' && !updatedNextAction && !plan.clinicalReviewRequired) {
+      res.status(400).json({ error: 'The patient is still undecided: record the next action, or ask the dentist to place a clinical hold.' }); return
     }
 
     if (!plan.followUpAt) {

@@ -45,13 +45,55 @@ function kampalaDateTimeInput(value: string): string {
   return `${kampalaDateKey(date)}T${time}`
 }
 
+function formatKampalaDateTime(value: string): string {
+  return new Date(value).toLocaleString('en-GB', {
+    timeZone: 'Africa/Kampala', day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+  })
+}
+
+const HISTORY_EVENT_LABELS: Record<string, string> = {
+  COORDINATION_UPDATED: 'Coordination updated',
+  CLINICAL_REVIEW_CLEARED: 'Clinical review cleared by dentist',
+  FOLLOW_UP_UPDATED: 'Follow-up details updated',
+  FOLLOW_UP_COMPLETED: 'Follow-up completed',
+  FOLLOW_UP_RESCHEDULED: 'Follow-up rescheduled',
+  FOLLOW_UP_DISMISSED: 'Follow-up dismissed',
+}
+
+const HISTORY_FIELD_LABELS: Record<string, string> = {
+  patientDecision: 'Patient decision', decisionReason: 'Decision reason', nextAction: 'Next action',
+  coordinatorId: 'Coordinator', followUpAt: 'Follow-up deadline', deferredContactAt: 'Patient-agreed contact',
+  clinicalReviewRequired: 'Clinical hold', followUpNote: 'Follow-up note', followUpReason: 'Follow-up reason',
+  doctorId: 'Presenting dentist changed', patientAgreedDeferredContact: 'Patient agreement recorded',
+}
+
+// Readable summary of one immutable history event's recorded changes.
+function historyChanges(values: unknown, previous: unknown, staff: { id: string; firstName: string; lastName: string }[]): [string, string][] {
+  if (!values || typeof values !== 'object' || Array.isArray(values)) return []
+  const before = previous && typeof previous === 'object' && !Array.isArray(previous) ? previous as Record<string, unknown> : {}
+  return Object.entries(values as Record<string, unknown>).flatMap(([key, value]): [string, string][] => {
+    const label = HISTORY_FIELD_LABELS[key]
+    // Saving the form resubmits every field: show only values that actually changed.
+    if (!label || (key in before && (before[key] ?? null) === (value ?? null))) return []
+    if (value === null || value === '') return [[label, 'Cleared']]
+    if (typeof value === 'boolean') return [[label, key === 'clinicalReviewRequired' ? (value ? 'Placed' : 'Cleared') : value ? 'Yes' : 'No']]
+    if (key === 'coordinatorId') {
+      const owner = staff.find(member => member.id === value)
+      return [[label, owner ? `${owner.firstName} ${owner.lastName}` : 'Assigned staff member']]
+    }
+    if (key === 'doctorId') return [[label, 'Yes']]
+    if ((key === 'followUpAt' || key === 'deferredContactAt') && typeof value === 'string') return [[label, formatKampalaDateTime(value)]]
+    return [[label, String(value)]]
+  })
+}
+
 export default function TreatmentFollowUpWorkspace({ patientHref, dentistReview = false }: { patientHref: (id: string) => string; dentistReview?: boolean }) {
   const [items, setItems] = useState<FollowUpPlan[]>([])
   const [triageItems, setTriageItems] = useState<FollowUpPlan[]>([])
   const [metrics, setMetrics] = useState<{ active: number; assignedWithNextAction: number; assignmentCoveragePct: number | null; overdue: number; unassigned: number; clinicalReviewHeld: number; onTimeCompletionPct: number | null; assessedFollowUps: number; completedOnTime: number } | null>(null)
   const [coordinators, setCoordinators] = useState<{ id: string; firstName: string; lastName: string }[]>([])
   const [ownerId, setOwnerId] = useState('')
-  const [history, setHistory] = useState<{ eventType: string; actorId: string; createdAt: string; newValues: unknown; outcome?: string | null }[]>([])
+  const [history, setHistory] = useState<{ eventType: string; actorId: string; actorName?: string | null; createdAt: string; previousValues?: unknown; newValues: unknown; outcome?: string | null }[]>([])
   const [historyFor, setHistoryFor] = useState<FollowUpPlan | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
@@ -252,7 +294,7 @@ export default function TreatmentFollowUpWorkspace({ patientHref, dentistReview 
         <section role="dialog" aria-modal="true" aria-labelledby="history-title" className="w-full max-w-lg rounded-2xl bg-white p-6 shadow-xl dark:bg-gray-900">
           <h2 id="history-title" className="text-lg font-bold dark:text-white">Coordination history</h2>
           <p className="mt-1 text-sm text-gray-500">{historyFor.patient.firstName} {historyFor.patient.lastName}</p>
-          <div className="mt-4 max-h-80 space-y-3 overflow-y-auto">{history.length === 0 ? <p className="text-sm text-gray-500">No coordination events recorded yet.</p> : history.map((event, index) => <div key={index} className="rounded-lg border p-3 text-sm dark:text-white"><div className="font-semibold">{event.eventType}</div><div className="text-xs text-gray-500">{new Date(event.createdAt).toLocaleString('en-GB', { timeZone: 'Africa/Kampala' })}</div>{event.outcome && <p className="mt-2 whitespace-pre-wrap">Outcome: {event.outcome}</p>}<pre className="mt-2 whitespace-pre-wrap break-words text-xs">{JSON.stringify(event.newValues, null, 2)}</pre></div>)}</div>
+          <div className="mt-4 max-h-80 space-y-3 overflow-y-auto">{history.length === 0 ? <p className="text-sm text-gray-500">No coordination events recorded yet.</p> : history.map((event, index) => <div key={index} className="rounded-lg border p-3 text-sm dark:text-white"><div className="font-semibold">{HISTORY_EVENT_LABELS[event.eventType] || event.eventType}</div><div className="text-xs text-gray-500">{event.actorName || 'Staff member'} · {formatKampalaDateTime(event.createdAt)} (Kampala)</div>{event.outcome && <p className="mt-2 whitespace-pre-wrap">Outcome: {event.outcome}</p>}<dl className="mt-2 space-y-1 text-xs">{historyChanges(event.newValues, event.previousValues, coordinators).map(([label, value]) => <div key={label}><dt className="inline font-semibold">{label}: </dt><dd className="inline break-words">{value}</dd></div>)}</dl></div>)}</div>
           <div className="mt-4 text-right"><button type="button" onClick={() => setHistoryFor(null)} className="rounded-lg border px-4 py-2 dark:text-white">Close</button></div>
         </section>
       </div>}
@@ -298,7 +340,7 @@ export default function TreatmentFollowUpWorkspace({ patientHref, dentistReview 
           <label htmlFor="outcome-next-action" className="mt-4 block text-sm font-semibold dark:text-white">Next action</label>
           <textarea id="outcome-next-action" value={outcomeNextAction} onChange={event => setOutcomeNextAction(event.target.value)}
             maxLength={2000} rows={2} className="mt-1 w-full rounded-lg border p-2 text-gray-900"
-            required={editing.patientDecision === 'Undecided' && resolution !== 'DISMISSED'} />
+            required={editing.patientDecision === 'Undecided' && !editing.clinicalReviewRequired} />
           <label className="mt-4 block text-sm font-semibold dark:text-white">Outcome notes (required)</label>
           <textarea value={outcome} onChange={e => setOutcome(e.target.value)} maxLength={2000} rows={4} className="mt-1 w-full rounded-lg border p-2 text-gray-900" placeholder="What happened and what was agreed?" />
           <div className="mt-5 flex justify-end gap-2"><button type="button" disabled={!!savingId} onClick={() => setEditing(null)} className="rounded-lg border px-4 py-2 dark:text-white">Cancel</button><button type="button" disabled={!!savingId || !outcome.trim() || (resolution === 'RESCHEDULED' && !rescheduleDate) || (editing.patientDecision === 'Undecided' && resolution !== 'DISMISSED' && !outcomeNextAction.trim())} onClick={() => void saveOutcome(editing)} className="rounded-lg bg-blue-700 px-4 py-2 font-semibold text-white disabled:opacity-50">{savingId ? 'Saving…' : 'Save outcome'}</button></div>

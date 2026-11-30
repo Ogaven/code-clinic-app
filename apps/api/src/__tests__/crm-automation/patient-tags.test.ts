@@ -26,7 +26,7 @@ vi.mock('../../lib/prisma', () => ({ prisma: prismaMock }))
 
 import {
   applyPatientTagUpdate, recordVisitFlag,
-  deriveTreatmentPlanStatusFromStages, syncTreatmentPlanStatusFromPipeline,
+  deriveTreatmentPlanStatusFromStages, deriveTreatmentPlanStatusFromPlans, syncTreatmentPlanStatusFromPipeline,
 } from '../../crm-automation/patient-tags.service'
 import { PATIENT_RECALL_CONFLICT_GROUP, PATIENT_TREATMENT_FOLLOWUP_CONFLICT_GROUP } from '../../crm-automation/sequence-groups'
 
@@ -239,7 +239,36 @@ describe('deriveTreatmentPlanStatusFromStages', () => {
   })
 })
 
+describe('deriveTreatmentPlanStatusFromPlans (Stage 1 decisions and clinical holds)', () => {
+  it('keeps the stage-based result when no decision or hold is recorded', () => {
+    expect(deriveTreatmentPlanStatusFromPlans([{ stage: 'Follow-up Due' }])).toBe('INCOMPLETE')
+    expect(deriveTreatmentPlanStatusFromPlans([{ stage: 'Follow-up Due', patientDecision: 'Undecided' }])).toBe('INCOMPLETE')
+  })
+  it('never lets a declined decision produce the INCOMPLETE automation tag', () => {
+    expect(deriveTreatmentPlanStatusFromPlans([{ stage: 'Follow-up Due', patientDecision: 'Declined' }])).toBe('DECLINED')
+  })
+  it('keeps deferred and clinically held plans visible to staff without automated outreach', () => {
+    expect(deriveTreatmentPlanStatusFromPlans([{ stage: 'Follow-up Due', patientDecision: 'Deferred' }])).toBe('PROPOSED')
+    expect(deriveTreatmentPlanStatusFromPlans([{ stage: 'Follow-up Due', clinicalReviewRequired: true }])).toBe('PROPOSED')
+  })
+  it('still reports a separate actionable plan for the same patient', () => {
+    expect(deriveTreatmentPlanStatusFromPlans([
+      { stage: 'Follow-up Due', patientDecision: 'Declined' },
+      { stage: 'Follow-up Due', patientDecision: 'Accepted' },
+    ])).toBe('INCOMPLETE')
+  })
+})
+
 describe('syncTreatmentPlanStatusFromPipeline', () => {
+  it('does not move a declined Follow-up Due plan into the automated INCOMPLETE tag', async () => {
+    prismaMock.treatmentPlan.findMany.mockResolvedValueOnce([{ stage: 'Follow-up Due', patientDecision: 'Declined', clinicalReviewRequired: false }])
+    prismaMock.patient.findUnique.mockResolvedValueOnce({ treatmentPlanStatus: 'DECLINED' })
+
+    await syncTreatmentPlanStatusFromPipeline('p-1')
+
+    expect(prismaMock.patient.update).not.toHaveBeenCalled()
+  })
+
   it('writes the derived status through applyPatientTagUpdate (system actor) when it actually changed', async () => {
     prismaMock.treatmentPlan.findMany.mockResolvedValueOnce([{ stage: 'Follow-up Due' }])
     prismaMock.patient.findUnique.mockResolvedValueOnce({ treatmentPlanStatus: 'PROPOSED' })

@@ -19,6 +19,8 @@ vi.mock('../lib/doctor-access', () => ({ authenticatedDoctorId }))
 vi.mock('../services/audit.service', () => ({ logAudit: vi.fn() }))
 vi.mock('../services/notification.service', () => ({ notifyUsers: vi.fn() }))
 vi.mock('../services/push.service', () => ({ sendPushToUser: vi.fn() }))
+const { syncTreatmentPlanStatusFromPipeline } = vi.hoisted(() => ({ syncTreatmentPlanStatusFromPipeline: vi.fn() }))
+vi.mock('../crm-automation/patient-tags.service', () => ({ syncTreatmentPlanStatusFromPipeline }))
 vi.mock('../middleware/auth', () => ({
   requireAuth: (req: any, _res: any, next: any) => { req.user = currentUser; next() },
 }))
@@ -37,6 +39,7 @@ afterAll(async () => { await new Promise<void>((resolve, reject) => server.close
 beforeEach(() => {
   vi.clearAllMocks()
   prismaMock.$transaction.mockImplementation(async (callback: any) => callback(prismaMock))
+  syncTreatmentPlanStatusFromPipeline.mockResolvedValue(undefined)
   currentUser = { id: 'staff-1', role: 'RECEPTIONIST', firstName: 'Front', lastName: 'Desk' }
 })
 function resolve(body: any) {
@@ -549,5 +552,67 @@ describe('follow-up resolution HTTP authorization and validation', () => {
     const response = await resolve({ resolution: 'COMPLETED', note: 'Patient contacted' })
     expect(response.status).toBe(409)
     expect(prismaMock.$transaction).not.toHaveBeenCalled()
+  })
+
+  function undecidedPlan(extra: Record<string, any> = {}) {
+    return {
+      id: 'plan-1', doctorId: 'doctor-a', patientId: 'patient-1', toothNumber: '24',
+      followUpAt: new Date('2026-10-29T08:00:00.000Z'), followUpNote: null, status: 'Planned',
+      patientDecision: 'Undecided', clinicalReviewRequired: false, nextAction: null, coordinatorId: 'staff-1',
+      updatedAt: new Date('2026-10-28T08:00:00.000Z'), ...extra,
+    }
+  }
+  it('does not let an undecided case be dismissed without a next action or clinical hold', async () => {
+    prismaMock.treatmentPlan.findFirst.mockResolvedValue(undecidedPlan())
+    for (const resolution of ['DISMISSED', 'COMPLETED']) {
+      const response = await resolve({ resolution, note: 'No answer' })
+      expect(response.status).toBe(400)
+    }
+    expect(prismaMock.$transaction).not.toHaveBeenCalled()
+  })
+  it('allows an undecided outcome that documents the next action', async () => {
+    prismaMock.treatmentPlan.findFirst.mockResolvedValue(undecidedPlan())
+    prismaMock.treatmentPlan.updateMany.mockResolvedValue({ count: 1 })
+    const response = await resolve({ resolution: 'DISMISSED', note: 'Patient still deciding', nextAction: 'Dentist to call after insurance reply' })
+    expect(response.status).toBe(200)
+    expect(prismaMock.treatmentFollowUpEvent.create).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ eventType: 'FOLLOW_UP_DISMISSED', newValues: expect.objectContaining({ nextAction: 'Dentist to call after insurance reply' }) }),
+    }))
+  })
+  it('allows an undecided outcome while a dentist clinical hold documents the case', async () => {
+    prismaMock.treatmentPlan.findFirst.mockResolvedValue(undecidedPlan({ clinicalReviewRequired: true }))
+    prismaMock.treatmentPlan.updateMany.mockResolvedValue({ count: 1 })
+    expect((await resolve({ resolution: 'COMPLETED', note: 'Awaiting dentist review' })).status).toBe(200)
+  })
+})
+
+describe('automated outreach eligibility after coordination changes', () => {
+  function coordinate(body: any) {
+    return fetch(`${origin}/treatment/plan-1/coordination`, {
+      method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+    })
+  }
+  it('re-derives the patient CRM tag after a declined decision so automated sequences exit', async () => {
+    prismaMock.treatmentPlan.findFirst.mockResolvedValue({
+      id: 'plan-1', doctorId: 'doctor-a', status: 'Planned', patientDecision: 'Undecided', decisionReason: 'Thinking',
+      coordinatorId: null, nextAction: 'Call', clinicalReviewRequired: false, followUpAt: null, deferredContactAt: null,
+      createdAt: new Date(), updatedAt: new Date(),
+    })
+    prismaMock.treatmentPlan.updateMany.mockResolvedValue({ count: 1 })
+    prismaMock.treatmentPlan.findUniqueOrThrow.mockResolvedValue({ id: 'plan-1', patientId: 'patient-1', patientDecision: 'Declined' })
+    expect((await coordinate({ patientDecision: 'Declined', decisionReason: 'Cost' })).status).toBe(200)
+    expect(syncTreatmentPlanStatusFromPipeline).toHaveBeenCalledWith('patient-1')
+  })
+  it('does not re-derive tags for owner-only changes', async () => {
+    prismaMock.user.findFirst.mockResolvedValue({ id: 'staff-2' })
+    prismaMock.treatmentPlan.findFirst.mockResolvedValue({
+      id: 'plan-1', doctorId: 'doctor-a', status: 'Planned', patientDecision: null, decisionReason: null,
+      coordinatorId: null, nextAction: null, clinicalReviewRequired: false, followUpAt: null, deferredContactAt: null,
+      createdAt: new Date(), updatedAt: new Date(),
+    })
+    prismaMock.treatmentPlan.updateMany.mockResolvedValue({ count: 1 })
+    prismaMock.treatmentPlan.findUniqueOrThrow.mockResolvedValue({ id: 'plan-1', patientId: 'patient-1' })
+    expect((await coordinate({ coordinatorId: 'staff-2' })).status).toBe(200)
+    expect(syncTreatmentPlanStatusFromPipeline).not.toHaveBeenCalled()
   })
 })

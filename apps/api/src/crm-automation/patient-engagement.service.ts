@@ -174,6 +174,10 @@ export async function treatmentFollowUpList(): Promise<TreatmentFollowUpItem[]> 
     where: {
       followUpAt: { not: null },
       status: { notIn: ['Completed', 'Cancelled', 'Declined'] },
+      // Same Stage 1 exclusions as the pipeline queue and alert scheduler:
+      // declined/deferred decisions and dentist clinical holds are not routine follow-ups.
+      clinicalReviewRequired: false,
+      OR: [{ patientDecision: null }, { patientDecision: { notIn: ['Declined', 'Deferred'] } }],
       patient: { isActive: true },
     },
     select: {
