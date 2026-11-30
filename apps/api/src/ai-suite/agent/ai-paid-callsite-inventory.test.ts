@@ -13,7 +13,9 @@ describe('agent paid OpenAI Responses call-site inventory', () => {
     const calls = source.match(/client\.responses\.create\s*\(/g) ?? []
     expect(calls).toHaveLength(1)
     const meteredCalls = source.match(/executeAgentOpenAiResponse\s*\(\s*client\s*,/g) ?? []
-    expect(meteredCalls).toHaveLength(5)
+    // Five original call sites plus Sarah's single bounded fallback round,
+    // which goes through the same metered wrapper (reviewed 2026-11-30).
+    expect(meteredCalls).toHaveLength(6)
   })
 
   it('keeps the hybrid routing disabled by default in production configuration', () => {

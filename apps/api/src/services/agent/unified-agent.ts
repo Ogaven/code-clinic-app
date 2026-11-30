@@ -1,3 +1,4 @@
+import { routeWorkload, isTransientProviderError } from '../../ai-suite/agent/hosted-text'
 import { trackProviderUsage } from '../../lib/track-provider-usage'
 import OpenAI from 'openai'
 import { routeAgentContext } from './agent-router'
@@ -8,10 +9,9 @@ import { shouldEscalate, getEscalationUrgency, createEscalation, getSafeEscalati
 
 const openai = new OpenAI({ apiKey: process.env.OPENAI_API_KEY })
 
-// Model choice mirrors the DM/comment-reply cutover: this path drives real
-// bookings/cancellations over voice and WhatsApp test calls, so it gets the
-// flagship tier rather than the cost-optimized one used for comment replies.
-const MODEL = 'gpt-5.6-sol'
+// Model choice comes from the central router (ai-workload-routing.ts): the
+// administrator's conversation tier, matching Sarah's chat channels, with one
+// bounded fallback round on the alternate tier after a transient failure.
 
 // ── Agent run params ──────────────────────────────────────────
 
@@ -90,14 +90,27 @@ export async function runAgent(params: AgentRunParams): Promise<AgentRunResult> 
   let finalText = ''
   const MAX_ROUNDS = 5
 
+  const route = await routeWorkload('UNIFIED_AGENT')
+  let MODEL: string = route.model
+  let fallbackModel: string | null = route.fallback?.model ?? null
   for (let round = 0; round < MAX_ROUNDS; round++) {
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const response: any = await trackProviderUsage({ workload: 'UNIFIED_AGENT', channel: params.channel, model: MODEL }, () => openai.responses.create({
-      model: MODEL,
+    const create = (model: string, workload: string) => trackProviderUsage({ workload, channel: params.channel, model }, () => openai.responses.create({
+      model,
       input,
       tools: AGENT_TOOLS,
       max_output_tokens: 1024,
     }))
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    let response: any
+    try {
+      response = await create(MODEL, 'UNIFIED_AGENT')
+    } catch (providerError) {
+      // A model round has no side effects; executed tool outputs stay in `input`.
+      if (!fallbackModel || !isTransientProviderError(providerError)) throw providerError
+      MODEL = fallbackModel
+      fallbackModel = null
+      response = await create(MODEL, 'UNIFIED_AGENT_FALLBACK')
+    }
 
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const toolCalls: any[] = (response.output ?? []).filter((o: any) => o.type === 'function_call')

@@ -1,3 +1,4 @@
+import { routeWorkload, isTransientProviderError } from '../ai-suite/agent/hosted-text'
 import { recordLocalReply, trackProviderUsage } from '../lib/track-provider-usage'
 import { Router } from 'express'
 import { AppointmentStatus } from '@prisma/client'
@@ -301,14 +302,30 @@ When using open_page or highlight_element tools, explain what you're doing in na
       ...messages,
     ]
 
+    // Central routing: the administrator's conversation tier (Luna by default)
+    // with one bounded fallback round on the alternate tier.
+    const route = await routeWorkload('STAFF_ASSISTANT')
+    let model: string = route.model
+    let fallbackModel: string | null = route.fallback?.model ?? null
     for (let iter = 0; iter < 4; iter++) {
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const response: any = await trackProviderUsage({ workload: 'STAFF_ASSISTANT', channel: 'STAFF', model: 'gpt-5.6-sol' }, () => openai.responses.create({
-        model: 'gpt-5.6-sol',
+      const create = (selected: string, workload: string) => trackProviderUsage({ workload, channel: 'STAFF', model: selected }, () => openai.responses.create({
+        model: selected,
         input,
         tools: TOOLS,
         max_output_tokens: 1024,
+        prompt_cache_key: 'codeclinic-staff-assistant',
       }))
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      let response: any
+      try {
+        response = await create(model, 'STAFF_ASSISTANT')
+      } catch (providerError) {
+        // A model round has no side effects; executed tool outputs stay in `input`.
+        if (!fallbackModel || !isTransientProviderError(providerError)) throw providerError
+        model = fallbackModel
+        fallbackModel = null
+        response = await create(model, 'STAFF_ASSISTANT_FALLBACK')
+      }
       console.log(`[ASSISTANT] call${iter + 1} in=${response.usage?.input_tokens ?? '?'} out=${response.usage?.output_tokens ?? '?'}`)
 
       // eslint-disable-next-line @typescript-eslint/no-explicit-any

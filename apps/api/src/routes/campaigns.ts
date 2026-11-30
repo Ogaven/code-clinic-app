@@ -1,6 +1,5 @@
-import { trackProviderUsage } from '../lib/track-provider-usage'
+import { completeHostedText, routeWorkload } from '../ai-suite/agent/hosted-text'
 import { Router } from 'express'
-import OpenAI from 'openai'
 import { requireAuth } from '../middleware/auth'
 import { adminAndReceptionist } from '../middleware/rbac'
 import { prisma } from '../lib/prisma'
@@ -18,7 +17,6 @@ import { reactivationCandidates } from '../crm-automation/patient-engagement.ser
 const KENYA_PHONE_NUMBER_ID = '1163288503545718'
 const BIRTHDAY_TEMPLATE     = 'cc_birthday_greeting'
 
-const openai = new OpenAI({ apiKey: process.env.OPENAI_API_KEY })
 
 const router = Router()
 
@@ -456,6 +454,45 @@ router.get('/birthdays/today', requireAuth, adminAndReceptionist, async (_req, r
   }
 })
 
+/**
+ * Draft the personalised middle of a birthday message. De-identified: the
+ * provider sees a {first_name} placeholder, never the patient's name or
+ * record, so the draft is eligible for DeepSeek-first routing. Age is only
+ * shared on an OpenAI route. The name is substituted locally afterwards.
+ */
+export async function draftBirthdayBody(
+  patient: { firstName: string; dob: Date | null },
+  styleHint?: string,
+): Promise<string | null> {
+  const route = await routeWorkload('CAMPAIGN_COPY', { personalDataTexts: [styleHint] })
+  const age    = route.provider === 'openai' && patient.dob ? kampalaAgeTurningToday(patient.dob) : null
+  const ageStr = age ? ` who is turning ${age} today` : ''
+  const styleLine = styleHint?.trim()
+    ? `\nStyle/tone guidance from staff: "${styleHint.trim()}"`
+    : ''
+
+  const result = await completeHostedText({
+    workload: 'CAMPAIGN_COPY',
+    channel: 'STAFF',
+    instructions: 'You draft short, warm WhatsApp birthday messages for Code Clinic, a dental clinic in Kampala, Uganda. Plain text only.',
+    messages: [{
+      role:    'user',
+      content: `Write the personalized body of a birthday WhatsApp message for a dental clinic patient${ageStr}. Refer to the patient only with the exact placeholder {first_name}.
+
+The message is automatically prefixed with "Happy Birthday from Code Clinic! 🎂" and signed "— The Code Clinic Team, Kampala 🦷". Write ONLY the middle 2-3 sentence body — do NOT include any greeting, "Happy Birthday", or clinic signature.
+
+Include a warm personal touch and a gentle promotional nudge (e.g. a complimentary birthday check-up this month).${styleLine}
+
+Plain text only — no markdown, no asterisks, no bullet points.`,
+    }],
+    maxOutputTokens: 200,
+  }, { route })
+
+  const filled = result.text.replace(/\{\s*first_name\s*\}/gi, () => patient.firstName).trim()
+  // Any other template-like token means the draft is unusable; staff can regenerate.
+  return filled && !/[{}]/.test(filled) ? filled : null
+}
+
 // POST /campaigns/birthdays/:patientId/generate — AI-drafted birthday message body
 // Returns ONLY the middle personalized section — the template wrapper (greeting +
 // clinic signature) is added automatically on send.
@@ -469,28 +506,7 @@ router.post('/birthdays/:patientId/generate', requireAuth, adminAndReceptionist,
     })
     if (!patient) { res.status(404).json({ error: 'Patient not found' }); return }
 
-    const age    = patient.dob ? kampalaAgeTurningToday(patient.dob) : null
-    const ageStr = age ? ` who is turning ${age} today` : ''
-    const styleLine = styleHint?.trim()
-      ? `\nStyle/tone guidance from staff: "${styleHint.trim()}"`
-      : ''
-
-    const response = await trackProviderUsage({ workload: 'CAMPAIGN_COPY', channel: 'STAFF', model: 'gpt-5.6-luna' }, () => openai.responses.create({
-      model: 'gpt-5.6-luna',
-      input: [{
-        role:    'user',
-        content: `Write the personalized body of a birthday WhatsApp message for a dental clinic patient named ${patient.firstName}${ageStr}. The clinic is Code Clinic in Kampala, Uganda.
-
-The message is automatically prefixed with "Happy Birthday from Code Clinic! 🎂" and signed "— The Code Clinic Team, Kampala 🦷". Write ONLY the middle 2-3 sentence body — do NOT include any greeting, "Happy Birthday", or clinic signature.
-
-Include a warm personal touch and a gentle promotional nudge (e.g. a complimentary birthday check-up this month).${styleLine}
-
-Plain text only — no markdown, no asterisks, no bullet points.`,
-      }],
-      max_output_tokens: 200,
-    }))
-
-    const draft = (response.output_text ?? '').trim() || null
+    const draft = await draftBirthdayBody(patient, styleHint)
     if (!draft) { res.status(500).json({ error: 'No response from AI' }); return }
 
     res.json({ draft })

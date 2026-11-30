@@ -1,5 +1,7 @@
 import { recordLocalReply, trackProviderUsage } from '../../lib/track-provider-usage'
-import { isRoutineAvailabilityQuestion, isRoutineServiceQuestion, matchLocalCourtesyReply, readSarahRouting } from './live-provider-routing'
+import { isRoutineAvailabilityQuestion, isRoutineServiceQuestion, matchLocalCourtesyReply, readSarahRouting, type AiRoutingSettings } from './live-provider-routing'
+import { resolveWorkloadRoute } from './ai-workload-routing'
+import { isTransientProviderError } from './hosted-text'
 import { notifyStaffInApp } from '../../services/agent/guards/escalation'
 import { matchPublicRoutineFaq } from './safe-routing'
 import OpenAI from 'openai'
@@ -2619,13 +2621,10 @@ async function executeV2Tool(
   }
 }
 
-// Model: gpt-5.6-sol, OpenAI's current flagship — deliberately NOT the
-// cost-optimized luna tier used for comment replies. This channel shares the
-// full booking tool set and the anti-hallucination guard with WhatsApp, so
-// correctness matters far more than shaving cost on an unproven path; luna
-// is a lever to revisit only after flagship-level correctness is proven.
-// Controlled cost pilot: explicitly opt in to the tested lower-cost model.
-// Defaults to the existing flagship until booking and clinical regression tests pass.
+// Initial model only. Each turn's model comes from the central router
+// (ai-workload-routing.ts): the administrator's conversation tier (Luna by
+// default), escalated to Sol for clinical-concern turns and failed booking or
+// price verification. If routing settings cannot be read, Sol is used.
 const OPENAI_WEBSITE_MODEL = process.env.SARAH_OPENAI_MODEL === 'gpt-5.6-luna'
   ? 'gpt-5.6-luna'
   : 'gpt-5.6-sol'
@@ -2675,8 +2674,9 @@ export async function getAgentReplyV2OpenAI(
       : `Hi! I've noted everything and will make sure the team picks this up first thing when we open 😊 Feel free to call us on +256 394 836 298 if it's urgent.`
   }
 
-  let selectedModel = OPENAI_WEBSITE_MODEL
+  let selectedModel: string = OPENAI_WEBSITE_MODEL
   let routedRoutine = false
+  let routingSettings: AiRoutingSettings | null = null
 
   try {
     // Capture only a visitor's explicit self-introduction. Never infer names
@@ -2813,10 +2813,25 @@ export async function getAgentReplyV2OpenAI(
     const patientIsMinor = !isPlaceholderName && patient?.dob ? isMinor(patient.dob) : false
     const bookingState = getBookingState(from).state
     const availabilityEnquiry = isRoutineAvailabilityQuestion(latestMessage, bookingState)
-    routedRoutine = supportsPublicFaq && !handoffNote && !patientIsMinor &&
+    routingSettings = await readSarahRouting()
+    // Central routing: the administrator's conversation tier, escalated to Sol
+    // for clinical-concern turns. Patient conversations never reach DeepSeek
+    // without written controller approval (enforced inside the router).
+    const clinicalTurn = isClinicalConcern(latestMessage)
+    const sarahRoute = resolveWorkloadRoute('SARAH_CONVERSATION', routingSettings,
+      { connectionReady: false, ledgerReconciled: false, remainingUsd: null }, { escalate: clinicalTurn })
+    if (sarahRoute.provider !== 'openai') throw new Error('Sarah tool conversations require an OpenAI route')
+    selectedModel = sarahRoute.model
+    routedRoutine = supportsPublicFaq && !handoffNote && !patientIsMinor && !clinicalTurn &&
       (availabilityEnquiry || isRoutineServiceQuestion(latestMessage, bookingState)) &&
-      (await readSarahRouting()).routineLuna
+      routingSettings.routineLuna
     if (routedRoutine) selectedModel = 'gpt-5.6-luna'
+    // Read-only routine turns hand off to staff instead of replaying on a more
+    // expensive model; full conversations get one bounded fallback round.
+    let fallbackModel: string | null = routedRoutine ? null : sarahRoute.fallback?.model ?? null
+    if (fallbackModel === selectedModel) fallbackModel = null
+    let sarahWorkloadSuffix = clinicalTurn && selectedModel === 'gpt-5.6-sol' && routingSettings.conversationModel !== 'sol' ? '_ESCALATION' : ''
+    let escalatedAfterVerification = false
     const [guardianContext, patientContextSummary] = await Promise.all([
       patient && !routedRoutine ? getGuardianDependentsContext(patient.id) : Promise.resolve(''),
       patient && !routedRoutine ? buildPatientContextSummary(patient.id) : Promise.resolve(''),
@@ -2971,7 +2986,8 @@ export async function getAgentReplyV2OpenAI(
 
     console.log('[SarahRouting]', JSON.stringify({
       channel: channel ?? 'WHATSAPP', provider: 'openai', model: selectedModel,
-      reason: routedRoutine ? (availabilityEnquiry ? 'read_only_availability' : 'read_only_service_enquiry') : 'existing_conversation_route',
+      reason: routedRoutine ? (availabilityEnquiry ? 'read_only_availability' : 'read_only_service_enquiry')
+        : sarahWorkloadSuffix ? 'clinical_concern_escalation' : `conversation_${routingSettings.conversationModel}`,
     }))
     const client = new OpenAI({ apiKey, maxRetries: 0, timeout: 20_000 })
     const shownSlots: AvailableSlot[] = []
@@ -2989,9 +3005,10 @@ export async function getAgentReplyV2OpenAI(
       ].join('\n') },
       { role: 'user', content: latestMessage },
     ] : [
+      // Static instructions first so the longest possible prefix is cached.
       { role: 'system', content: SARAH_V2_SYSTEM_BASE },
-      { role: 'system', content: dynamicSystemPrompt },
       { role: 'system', content: OPENAI_REPLY_TAG_INSTRUCTION },
+      { role: 'system', content: dynamicSystemPrompt },
       ...apiMessages,
     ]
 
@@ -3006,13 +3023,30 @@ export async function getAgentReplyV2OpenAI(
     let turnInputTokens = 0
     let turnOutputTokens = 0
     for (let iter = 0; iter < maxToolRounds; iter++) {
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const response: any = await executeAgentOpenAiResponse(client, {
-        model:             selectedModel,
+      const baseWorkload = availabilityEnquiry && routedRoutine ? 'AVAILABILITY' : 'SARAH_CONVERSATION'
+      const roundRequest = (model: string) => ({
+        model,
         input,
         tools:             permittedTools,
         max_output_tokens: routedRoutine ? 512 : 1024,
-      }, { workload: availabilityEnquiry && routedRoutine ? 'AVAILABILITY' : 'SARAH_CONVERSATION', channel: channel ?? 'WHATSAPP', conversationId })
+        prompt_cache_key:  routedRoutine ? 'codeclinic-sarah-routine' : 'codeclinic-sarah-v2',
+      })
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      let response: any
+      try {
+        response = await executeAgentOpenAiResponse(client, roundRequest(selectedModel),
+          { workload: baseWorkload + sarahWorkloadSuffix, channel: channel ?? 'WHATSAPP', conversationId })
+      } catch (providerError) {
+        // Bounded fallback: one retry of this same model round on the alternate
+        // tier. A model round has no side effects; tools already executed are
+        // carried in `input` and never re-run, so nothing can be duplicated.
+        if (!fallbackModel || !isTransientProviderError(providerError)) throw providerError
+        console.warn(`[AgentV2-OpenAI] ${selectedModel} failed transiently; one fallback round on ${fallbackModel}`)
+        selectedModel = fallbackModel
+        fallbackModel = null
+        response = await executeAgentOpenAiResponse(client, roundRequest(selectedModel),
+          { workload: baseWorkload + '_FALLBACK', channel: channel ?? 'WHATSAPP', conversationId })
+      }
 
       const usage = response.usage
       turnInputTokens += usage?.input_tokens ?? 0
@@ -3046,6 +3080,18 @@ export async function getAgentReplyV2OpenAI(
             console.warn(`[GUARD-FIRED-OPENAI] Blocked reply: "${rawReply.slice(0, 120)}"`)
 
             if (routedRoutine) throw new Error('Read-only reply failed verification')
+
+            // The blocked reply was never sent. Regenerate this round once on
+            // Sol before any automatic booking retry or human hand-off.
+            if (routingSettings.solEscalation && selectedModel !== 'gpt-5.6-sol' &&
+                !escalatedAfterVerification && iter < maxToolRounds - 1) {
+              escalatedAfterVerification = true
+              selectedModel = 'gpt-5.6-sol'
+              sarahWorkloadSuffix = '_ESCALATION'
+              if (fallbackModel === 'gpt-5.6-sol') fallbackModel = 'gpt-5.6-luna'
+              console.warn(`[GUARD-FIRED-OPENAI] Regenerating once on gpt-5.6-sol conv=${conversationId}`)
+              continue
+            }
 
             if (shownSlots.length === 0) {
               const cachedForRetry = await redis.get(`v2:slots:${conversationId}`).catch(() => null)
