@@ -56,12 +56,36 @@ psqlx -1 -f "$work/base.sql"
 # 3. Representative synthetic pre-existing rows (no real patient data).
 psqlx -f "$repo/scripts/deploy/fixtures/stage1-rehearsal-synthetic-rows.sql"
 
-# 4. Apply the exact checked-in Stage 1 SQL in ledger order, as the operator would.
-for m in "${stage1[@]}"; do
-  f="$migrations/$m/migration.sql"
-  printf 'APPLY %s sha256=%s\n' "$m" "$(shasum -a 256 "$f" | cut -d' ' -f1)"
-  if [[ $m == 20261130130000_treatment_followup_audit_retention ]]; then psqlx -f "$f"; else psqlx -1 -f "$f"; fi
+# 4. Apply Stage 1 exactly as production does: production-migrations.cjs runs
+# `prisma migrate deploy` against a ledger holding the historical 0_init plus
+# every main migration. Reproduce that ledger shape in this DISPOSABLE database
+# (0_init gets a placeholder checksum: it is absent locally, as on the server).
+psqlx -c 'CREATE TABLE "_prisma_migrations" (id varchar(36) PRIMARY KEY, checksum varchar(64) NOT NULL,
+  finished_at timestamptz, migration_name varchar(255) NOT NULL, logs text, rolled_back_at timestamptz,
+  started_at timestamptz NOT NULL DEFAULT now(), applied_steps_count integer NOT NULL DEFAULT 0)'
+psqlx -c "INSERT INTO _prisma_migrations VALUES (md5('0_init'), repeat('0', 64), now(), '0_init', NULL, NULL, now(), 1)"
+for m in $(git -C "$repo" ls-tree --name-only "$base_ref" packages/database/prisma/migrations/ | xargs -n1 basename | grep -v '\.toml$'); do
+  sum=$(git -C "$repo" show "$base_ref:packages/database/prisma/migrations/$m/migration.sql" | shasum -a 256 | cut -d' ' -f1)
+  psqlx -c "INSERT INTO _prisma_migrations VALUES (md5('$m'), '$sum', now(), '$m', NULL, NULL, now(), 1)"
 done
+psqlx -Atc "SELECT json_agg(m ORDER BY id) FROM _prisma_migrations m" > "$work/ledger-before.json"
+for m in "${stage1[@]}"; do
+  printf 'PENDING %s sha256=%s\n' "$m" "$(shasum -a 256 "$migrations/$m/migration.sql" | cut -d' ' -f1)"
+  # Must be byte-identical to the deploy gate's allow-list entry.
+  node -e 'const [a,f,n]=process.argv.slice(1);const fs=require("fs");if(JSON.parse(fs.readFileSync(a,"utf8"))[n]!==fs.readFileSync(f,"utf8"))process.exit(1)' \
+    "$repo/scripts/deploy/approved-migrations.json" "$migrations/$m/migration.sql" "$m" ||
+    { echo "$m is not in approved-migrations.json with identical content" >&2; exit 1; }
+done
+(cd "$repo/packages/database" && DATABASE_URL="$url" pnpm exec prisma migrate deploy --schema prisma/schema.prisma) > "$work/deploy.log" 2>&1 ||
+  { cat "$work/deploy.log" >&2; exit 1; }
+added=$(psqlx -Atc "SELECT string_agg(migration_name, ',' ORDER BY migration_name) FROM _prisma_migrations
+  WHERE finished_at IS NOT NULL AND rolled_back_at IS NULL AND migration_name LIKE '20261%' AND id NOT IN (
+  SELECT x->>'id' FROM json_array_elements('$(cat "$work/ledger-before.json")'::json) x)")
+[[ $added == "$(IFS=,; echo "${stage1[*]}")" ]] || { echo "Unexpected ledger additions: $added" >&2; exit 1; }
+[[ $(psqlx -Atc "SELECT json_agg(m ORDER BY id) FROM _prisma_migrations m WHERE id IN (
+  SELECT x->>'id' FROM json_array_elements('$(cat "$work/ledger-before.json")'::json) x)") == "$(cat "$work/ledger-before.json")" ]] ||
+  { echo 'Existing ledger rows changed' >&2; exit 1; }
+echo 'PRISMA_DEPLOY_PATH=PASS (approved allow-list, exactly 3 ledger additions, existing ledger unchanged)'
 
 # 5. Zero drift: resulting database must equal this branch's schema.prisma.
 if ! prisma migrate diff --from-url "$url" --to-schema-datamodel "$repo/packages/database/prisma/schema.prisma" --exit-code > "$work/drift.txt" 2>&1; then
