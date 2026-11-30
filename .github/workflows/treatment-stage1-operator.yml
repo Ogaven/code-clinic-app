@@ -109,7 +109,10 @@ jobs:
           esac
           run_id="$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           set +e
-          ssh -o BatchMode=yes -o StrictHostKeyChecking=yes "root@$DEPLOY_HOST" bash -s -- "$REVIEW_SHA" "$script" "$args" "$run_id" "$APPROVED_SCRIPTS_TREE" <<'REMOTE'
+          # ssh joins its arguments into one remote command line: quote each one
+          # so values containing spaces (args) are not re-split on the server.
+          ssh -o BatchMode=yes -o StrictHostKeyChecking=yes "root@$DEPLOY_HOST" \
+            "bash -s -- $(printf '%q ' "$REVIEW_SHA" "$script" "$args" "$run_id" "$APPROVED_SCRIPTS_TREE")" <<'REMOTE'
           set -uo pipefail
           umask 077
           sha=$1; script=$2; args=$3; run_id=$4; tree=$5
