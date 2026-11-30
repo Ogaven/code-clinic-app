@@ -98,38 +98,6 @@ export function ProductionQueue({ items, onRecorded }: { items: QueueItem[]; onR
   )
 }
 
-function GoalsEditor({ onSaved }: { onSaved: () => void }) {
-  const [weekday, setWeekday] = useState('')
-  const [saturday, setSaturday] = useState('')
-  const [status, setStatus] = useState('')
-  const [busy, setBusy] = useState(false)
-  useEffect(() => {
-    piFetch<{ weekdayProductionGoalUGX: number | null; saturdayProductionGoalUGX: number | null }>('/scheduling/practice-production-goals')
-      .then(g => { setWeekday(g.weekdayProductionGoalUGX?.toString() ?? ''); setSaturday(g.saturdayProductionGoalUGX?.toString() ?? '') })
-      .catch(() => setStatus('Goals could not be loaded.'))
-  }, [])
-  async function save(e: React.FormEvent) {
-    e.preventDefault()
-    const w = Number(weekday), s = Number(saturday)
-    if (!Number.isInteger(w) || !Number.isInteger(s) || w < 0 || s < 0) { setStatus('Enter whole UGX amounts.'); return }
-    setBusy(true)
-    try {
-      await piFetch('/scheduling/practice-production-goals', { method: 'PUT', body: JSON.stringify({ weekdayProductionGoalUGX: w, saturdayProductionGoalUGX: s }) })
-      setStatus('Goals saved.')
-      onSaved()
-    } catch (err) {
-      setStatus(err instanceof Error ? err.message : 'Unable to save goals')
-    } finally { setBusy(false) }
-  }
-  return (
-    <form onSubmit={save} className="grid gap-3 sm:grid-cols-[1fr_1fr_auto] sm:items-end">
-      <label className="text-xs">Weekday goal (UGX)<input type="number" min={0} step={1000} value={weekday} onChange={e => setWeekday(e.target.value)} className="mt-1 w-full rounded-lg border border-gray-200 p-2 text-sm dark:border-white/10 dark:bg-slate-800" /></label>
-      <label className="text-xs">Saturday goal (UGX)<input type="number" min={0} step={1000} value={saturday} onChange={e => setSaturday(e.target.value)} className="mt-1 w-full rounded-lg border border-gray-200 p-2 text-sm dark:border-white/10 dark:bg-slate-800" /></label>
-      <button type="submit" disabled={busy} className="rounded-lg px-4 py-2 text-xs font-semibold text-white disabled:opacity-60" style={{ background: 'linear-gradient(135deg,#1A237E,#29ABE2)' }}>{busy ? 'Saving…' : 'Save goals'}</button>
-      {status && <p className="text-xs text-gray-600 sm:col-span-3" role="status">{status}</p>}
-    </form>
-  )
-}
 
 export default function ProductionTab({ data, reload }: { data: Overview; reload: () => void }) {
   const p = data.production
@@ -141,7 +109,7 @@ export default function ProductionTab({ data, reload }: { data: Overview; reload
       {error && <ErrorNote message={error} />}
       <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
         <Kpi label="Approved production" value={compactUgx(p.netApprovedUGX)} sub="Approved clinical ledger only" icon={Wallet} tone={p.netApprovedUGX > 0 ? 'good' : 'bad'} />
-        <Kpi label="Period goal" value={p.periodGoalUGX === null ? 'Not set' : compactUgx(p.periodGoalUGX)} sub={p.goalsConfigured ? 'Weekday and Saturday goals' : 'Set goals below'} icon={Target} />
+        <Kpi label="Period goal" value={p.periodGoalUGX === null ? 'Not set' : compactUgx(p.periodGoalUGX)} sub={p.goalsConfigured ? 'From Business Goals' : 'Set in Business Goals'} icon={Target} />
         <Kpi label="Goal achieved" value={percent(p.goalAchievedPercent)} icon={Goal} progress={p.goalAchievedPercent}
           tone={p.goalAchievedPercent === null ? 'default' : p.goalAchievedPercent >= 90 ? 'good' : p.goalAchievedPercent >= 60 ? 'warn' : 'bad'} />
         <Kpi label="Awaiting approval" value={`${p.pendingApprovalCount}`} sub="Entries pending a second admin" icon={BadgeCheck} tone={p.pendingApprovalCount ? 'warn' : 'default'} />
@@ -172,7 +140,10 @@ export default function ProductionTab({ data, reload }: { data: Overview; reload
           <ProductionQueue items={data.completedWithoutProduction} onRecorded={reload} />
         </Panel>
         <div className="space-y-4">
-          <Panel title="Daily production goals" icon={Goal}><GoalsEditor onSaved={reload} /></Panel>
+          <Panel title="Production goals" icon={Goal}>
+            <p className="text-xs text-gray-600 dark:text-white/70">Goals are set per working day in Business Goals, with an effective date and management approval. Past periods keep the goal that applied at the time.</p>
+            <a href="#goals" className="mt-2 inline-block text-xs font-semibold text-cyan-700 dark:text-cyan-300">Open Business Goals →</a>
+          </Panel>
           <Panel title="Treatment acceptance" icon={Stethoscope} actions={<Link href="/treatment-pipeline" className="text-xs font-semibold text-cyan-700 dark:text-cyan-300">Pipeline →</Link>}>
             <div className="space-y-2 text-xs">
               <div className="flex justify-between"><span>Plans presented</span><span className="font-semibold">{t.presented}</span></div>

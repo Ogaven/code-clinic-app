@@ -39,10 +39,7 @@ export type Overview = {
     byDay: Array<{ day: string; goal: number | null; actual: number }>
   }
   treatment: { presented: number; accepted: number; declined: number; presentedValueUGX: number; acceptedValueUGX: number; acceptanceRatePercent: number | null; acceptedValuePercent: number | null }
-  doctors: Array<{
-    doctorId: string; name: string; availableMinutes: number; occupiedMinutes: number; utilizationPercent: number | null
-    openDays: number; absentDays: number; profileScheduleDays: number; attended: number; noShows: number; cancellations: number; productionUGX: number
-  }>
+  doctors: DentistRow[]
   findings: Finding[]
   overlaps: Array<{ doctorId: string; minutes: number; samePatient: boolean; first: Evidence; second: Evidence }>
   unresolved: Evidence[]
@@ -72,14 +69,14 @@ export type Task = { id: string; approvalStatus: string | null; status: string; 
 
 export type ActionItem = {
   evidenceKey: string
-  type: 'FILL_SLOT' | 'SCHEDULE_TREATMENT' | 'SEND_REMINDER' | 'RESCHEDULE_APPOINTMENT' | 'RECALL_PATIENT'
+  type: 'FILL_SLOT' | 'SCHEDULE_TREATMENT' | 'SEND_REMINDER' | 'RESCHEDULE_APPOINTMENT' | 'RECALL_PATIENT' | 'REBOOK_PATIENT'
   title: string
   detail: string
   priority: 'high' | 'medium' | 'low'
   valueUGX: number | null
   when: string | null
   links: Array<{ label: string; href: string }>
-  candidates?: Array<{ patientId: string; patientName: string; reason: string; source: string; href: string }>
+  candidates?: Array<{ patientId: string; patientName: string; reason: string; source: string; href: string; contactNote?: string | null }>
   draft?: string
   task: Task | null
 }
@@ -87,7 +84,10 @@ export type ActionItem = {
 export type Actions = {
   generatedAt: string
   actions: ActionItem[]
-  summary: { openSlots: number; openMinutes: number; unscheduledTreatmentUGX: number; unscheduledTreatments: number; activeWaitlist: number; recallWithoutBooking: number }
+  summary: {
+    openSlots: number; openMinutes: number; unscheduledTreatmentUGX: number; unscheduledTreatments: number; activeWaitlist: number; recallWithoutBooking: number
+    acceptedUnscheduled?: number; acceptedUnscheduledUGX?: number; onHoldUntilFollowUp?: number; missedNotRebooked?: number
+  }
   autonomousActionsEnabled: boolean
 }
 
@@ -108,3 +108,109 @@ export type DataQuality = {
 }
 
 export type Doctor = { id: string; name: string }
+
+export type DentistRow = {
+  doctorId: string; name: string; availableMinutes: number; occupiedMinutes: number; utilizationPercent: number | null
+  openDays: number; absentDays: number; profileScheduleDays: number; attended: number; noShows: number; cancellations: number; productionUGX: number
+  bookedMinutes?: number; measuredTreatmentMinutes?: number; timedVisits?: number; medianProcedureMinutes?: number | null; medianBookedMinutes?: number | null
+  overruns?: number; attendanceRatePercent?: number | null; plansPresented?: number; plansAccepted?: number; acceptanceRatePercent?: number | null
+  productionPerAvailableHourUGX?: number | null; openActions?: number; completedActions?: number
+}
+
+export type BriefingPeriod = 'yesterday' | 'today' | 'tomorrow' | 'week' | 'month'
+
+export type Opportunity = { key: string; title: string; detail: string; count: number; valueUGX: number | null; section: string; priority: 'high' | 'medium' | 'low' }
+
+export type Briefing = {
+  period: BriefingPeriod; label: string; headline: string; startDate: string; endDate: string; today: string
+  timeframe: 'past' | 'current' | 'future'; mood: 'good' | 'warn' | 'neutral'
+  narrative: string[]; notes: string[]
+  hero: { kind: 'production' | 'scheduled'; label: string; valueUGX: number; goalUGX: number | null; gapUGX: number | null; percentOfGoal: number | null }
+  goal: {
+    configured: boolean; businessUGX: number | null; operationalUGX: number | null; achievedPercent: number | null; remainingUGX: number | null
+    projectedUGX: number; projectedPercent: number | null; remainingWorkingDays: number; closedDays: number; sources: string[]
+    days: Array<{ day: string; businessGoalUGX: number | null; operationalGoalUGX: number | null; closed: boolean; source: string }>
+  }
+  scheduled: { totalUGX: number; planLinkedUGX: number; standardFeeUGX: number; planLinkedVisits: number; standardFeeVisits: number; unpricedVisits: number; plansCounted: number; aheadUGX: number }
+  production: { approvedUGX: number; pendingCount: number; pendingUGX: number; completedVisitsWithoutEntry: number }
+  patients: { booked: number; ahead: number; attended: number; noShows: number; unconfirmed: number; newPatients: number }
+  attendance: { attended: number; noShows: number; ratePercent: number | null; unresolved: number; targetPercent: number | null }
+  capacity: { availableMinutes: number; normalMinutes: number; freeMinutesRemaining: number; unusedMinutes: number; lostToAbsenceMinutes: number; utilisationPercent: number | null; targetPercent: number | null }
+  treatment: { presented: number; accepted: number; acceptanceRatePercent: number | null; targetPercent: number | null }
+  unscheduled: { acceptedCount: number; acceptedUGX: number; plannedCount: number; plannedUGX: number; onHoldCount: number; totalCount: number; totalUGX: number }
+  satisfaction: { averageRating: number | null; responses: number; lowRatings: number; targetRating: number | null }
+  collections: { recorded: boolean; collectedUGX: number; invoicedUGX: number; outstandingUGX: number; targetPercent: number | null; collectionPercent: number | null }
+  opportunities: Opportunity[]
+  topFindings: Array<{ key: string; title: string; metric: string; severity: 'info' | 'warning' | 'critical'; category: string; records: number }>
+  generatedAt: string
+}
+
+export type GoalTargets = {
+  treatmentAcceptancePercent: number | null; attendancePercent: number | null; capacityUtilisationPercent: number | null
+  satisfactionRating: number | null; collectionPercent: number | null
+}
+export type GoalVersion = {
+  id: string; effectiveFrom: string; dailyProductionUGX: number[]; targets: GoalTargets; note: string | null
+  status: 'PENDING' | 'APPROVED' | 'REJECTED'; proposedByName: string; proposedAt: string; decidedByName: string | null; decidedAt: string | null; decisionNote: string | null
+}
+export type DayOverride = { id: string; date: string; goalUGX: number; reason: string; status: 'PENDING' | 'APPROVED' | 'REJECTED'; proposedByName: string; proposedAt: string; decidedByName: string | null; decidedAt: string | null }
+export type GoalsPayload = {
+  today: string; source: 'VERSION' | 'LEGACY' | 'NONE'; current: GoalVersion | null; upcoming: GoalVersion | null; dailyProductionUGX: number[] | null; targets: GoalTargets | null
+  implied: { weekly: number; monthly: number; annual: number; monthLabel: string; year: number } | null
+  monthGoalAfterClosuresUGX: number | null
+  pending: GoalVersion[]; history: GoalVersion[]; overrides: DayOverride[]; upcomingClosures: Array<{ date: string; note: string | null }>
+}
+
+export type ImpactPayload = {
+  month: string; startDate: string; endDate: string; attributionWindowDays: number
+  attribution: { appointmentsRecovered: number; recoveredAttended: number; reactivatedAttended: number; bookedTreatmentAttended: number; remindedAttended: number; slotsFilled: number; hoursFilled: number; treatmentsBooked: number; patientsReactivated: number; deliveredValueUGX: number; deliveredEntries: number; collectedUGX: number | null }
+  activity: { recommendationsCreated: number; approved: number; rejected: number; completed: number; medianHoursToDecision: number | null; medianHoursToComplete: number | null; openApproved: number; awaitingApproval: number }
+  potential: { openRecommendationValueUGX: number; note: string }
+  context: { clinicProductionThisMonthUGX: number; clinicProductionLastMonthUGX: number; note: string }
+  collectionsRecorded: boolean
+  outcomes: Array<{ taskId: string; type: string; recordId: string; at: string; minutes?: number; valueUGX?: number; recommendation: string }>
+  trend: Array<{ month: string; outcomes: number; deliveredUGX: number; hoursFilled: number }>
+  rules: string[]
+}
+
+export type FinancialPayload = {
+  startDate: string; endDate: string
+  approvedProductionUGX: number; approvedEntries: number; pendingProductionUGX: number; pendingEntries: number
+  invoicedUGX: number; invoices: number; collectionsRecorded: boolean; collectedUGX: number | null; payments: number
+  outstandingUGX: number; outstandingInvoices: number
+  paymentMethods: Array<{ method: string; amountUGX: number; count: number }>
+  invoiceStatus: Array<{ status: string; count: number; totalUGX: number }>
+  trend: Array<{ month: string; approvedUGX: number; invoicedUGX: number; collectedUGX: number | null }>
+  definitions: Array<{ term: string; meaning: string }>
+  collectionsExplanation: string | null
+}
+
+export type ExperiencePayload = {
+  startDate: string; endDate: string; responses: number; averageRating: number | null
+  distribution: Array<{ rating: number; count: number }>; withComments: number
+  lowRatings: Array<{ id: string; rating: number; comment: string | null; channel: string; submittedAt: string; patientName: string; dentist: string | null; href: string }>
+  lowRatingCount: number
+  recentComments: Array<{ rating: number; comment: string | null; submittedAt: string }>
+  trend: Array<{ weekStart: string; responses: number; averageRating: number | null }>
+  reviewRequests: { active: boolean; byStatus: Record<string, number> }
+  guardrail: string
+}
+
+export type GrowthPayload = {
+  startDate: string; endDate: string; newPatients: number; newBySource: Array<{ source: string; count: number }>
+  patientsSeen: number; firstVisits: number; returningPatientsSeen: number
+  recall: Record<string, number>; recallDueWithoutBooking: number
+  leads: { total: number; byStatus: Record<string, number> }
+}
+
+export type DentistsPayload = {
+  startDate: string; endDate: string
+  clinic: { availableMinutes: number; occupiedMinutes: number; utilizationPercent: number | null; productionUGX: number }
+  dentists: DentistRow[]
+  fairness: string[]
+}
+
+export type AdvisorAnswer = {
+  intent: string; period: BriefingPeriod; basis: 'CLINIC_RECORDS' | 'AI_FROM_AGGREGATES'
+  answer: string[]; figures: Array<{ label: string; value: string }>; links: Array<{ label: string; section: string; period: BriefingPeriod }>
+}

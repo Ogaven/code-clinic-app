@@ -7,9 +7,9 @@ import type { DoctorDay } from './schedule'
  * message, books, moves or cancels an appointment. Staff open the linked
  * record or workflow, or submit the item for approval and assignment.
  */
-export type ActionType = 'FILL_SLOT' | 'SCHEDULE_TREATMENT' | 'SEND_REMINDER' | 'RESCHEDULE_APPOINTMENT' | 'RECALL_PATIENT'
+export type ActionType = 'FILL_SLOT' | 'SCHEDULE_TREATMENT' | 'SEND_REMINDER' | 'RESCHEDULE_APPOINTMENT' | 'RECALL_PATIENT' | 'REBOOK_PATIENT'
 
-export type Candidate = { patientId: string; patientName: string; reason: string; source: 'WAITLIST' | 'TREATMENT_PLAN' | 'RECALL'; href: string }
+export type Candidate = { patientId: string; patientName: string; reason: string; source: 'WAITLIST' | 'TREATMENT_PLAN' | 'MISSED' | 'RECALL'; href: string; contactNote?: string | null }
 
 export type ActionItem = {
   evidenceKey: string
@@ -68,7 +68,13 @@ export function buildActions(input: {
   waitlist: Array<{ id: string; patientId: string; patientName: string; serviceName: string; durationMins: number; preferredDoctorId: string | null; preferredDateFrom: Date | null; preferredDateTo: Date | null; requestedAt: Date }>
   treatmentPlans: Array<{ id: string; patientId: string; patientName: string; doctorId: string | null; status: string; value: number; label: string; createdAt: Date }>
   recall: Array<{ patientId: string; patientName: string; recallStatus: string }>
+  /** Missed appointments (last 30 days) whose patient has nothing booked since. */
+  missed?: Array<{ appointmentId: string; patientId: string; patientName: string; serviceName: string; doctorId: string; startAt: Date; durationMins: number }>
+  /** Communication preference notes by patient (opt-outs, preferred channel). */
+  contactNotes?: Map<string, string>
 }): ActionItem[] {
+  const contact = (patientId: string) => input.contactNotes?.get(patientId) ?? null
+  const missed = input.missed ?? []
   const now = input.now.getTime()
   const actions: ActionItem[] = []
   const used = new Set<string>()
@@ -90,12 +96,17 @@ export function buildActions(input: {
       if (p.doctorId && p.doctorId !== gap.doctorId) continue
       candidates.push({ patientId: p.patientId, patientName: p.patientName, source: 'TREATMENT_PLAN', reason: `Unscheduled ${p.label} · UGX ${p.value.toLocaleString()}`, href: `/patients/${p.patientId}?tab=treatment` })
     }
+    for (const m of missed) {
+      if (candidates.length >= 3) break
+      if (used.has(m.patientId) || candidates.some(c => c.patientId === m.patientId) || m.durationMins > gap.minutes) continue
+      candidates.push({ patientId: m.patientId, patientName: m.patientName, source: 'MISSED', reason: `Missed ${m.serviceName} on ${kampalaDayOf(m.startAt)} (${m.durationMins} min)`, href: `/patients/${m.patientId}?tab=appointments` })
+    }
     for (const r of input.recall) {
       if (candidates.length >= 3) break
       if (used.has(r.patientId) || candidates.some(c => c.patientId === r.patientId)) continue
       candidates.push({ patientId: r.patientId, patientName: r.patientName, source: 'RECALL', reason: `Recall ${r.recallStatus.toLowerCase().replace(/_/g, ' ')}`, href: `/patients/${r.patientId}?tab=appointments` })
     }
-    candidates.forEach(c => used.add(c.patientId))
+    candidates.forEach(c => { used.add(c.patientId); c.contactNote = contact(c.patientId) })
     actions.push({
       evidenceKey: `slot:${gap.doctorId.slice(0, 36)}:${gap.day}:${gap.start.replace(':', '')}`,
       type: 'FILL_SLOT',
@@ -160,6 +171,19 @@ export function buildActions(input: {
       detail: `Suggested for rescheduling because ${reason}.${alt ? ` Nearest suitable opening: ${alt.doctorName}, ${alt.day} ${alt.start}.` : ' No suitable opening found in the next 14 days.'}`,
       priority: 'high', valueUGX: null, when: a.startAt.toISOString(),
       links: [{ label: 'Open appointment', href: `/scheduling?date=${day}&appointment=${encodeURIComponent(a.id)}` }, ...(alt ? [{ label: 'Open suggested day', href: `/scheduling?date=${alt.day}` }] : [])],
+    })
+  }
+
+  // ── Missed appointments with nothing rebooked ────────────────────────────
+  for (const m of missed.filter(m => !used.has(m.patientId)).slice(0, 15)) {
+    const note = contact(m.patientId)
+    actions.push({
+      evidenceKey: `rebook:${m.patientId.slice(0, 100)}`,
+      type: 'REBOOK_PATIENT',
+      title: `Rebook ${m.patientName}`,
+      detail: `Missed ${m.serviceName} on ${kampalaDayOf(m.startAt)} and has nothing booked since.${note ? ` ${note}.` : ''}`,
+      priority: 'medium', valueUGX: null, when: null,
+      links: [{ label: 'Open patient', href: `/patients/${m.patientId}?tab=appointments` }, { label: 'Missed appointment', href: `/scheduling?date=${kampalaDayOf(m.startAt)}&appointment=${encodeURIComponent(m.appointmentId)}` }],
     })
   }
 

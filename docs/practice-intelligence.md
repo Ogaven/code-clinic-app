@@ -4,16 +4,63 @@
 
 **Where the figures come from.** Every figure is calculated directly from the clinic's database. A language model is used only for the optional "Summarise this period" text. That summary receives totals only and goes through the central provider router as the `PRACTICE_INSIGHTS` workload.
 
+## Executive briefing (dashboard)
+
+Administrators see the briefing at the top of the Overview dashboard. It has five periods in Kampala time: Yesterday, Today, Tomorrow, This week and This month. Each period has its own headline and a narrative built only from clinic records (`GET /practice-intelligence/briefing?period=`). No language model is involved.
+
+Every card and opportunity links to `/practice-intelligence?period=<period>#<section>`, so the selected period is kept.
+
+**Scheduled treatment value versus approved production.** These two figures are never mixed.
+
+- *Scheduled treatment value* is booked work that has not been delivered yet.
+  - A visit linked to a treatment plan carries that plan's undelivered value. The value is shared evenly across the plan's remaining live visits. A multi-visit plan is therefore counted once. A partly completed plan counts only what is left.
+  - An unlinked visit is valued at the standard fee of its booked service. The briefing labels this separately.
+  - A visit with no price is not counted.
+  - Value is never inferred from the number of appointments.
+- *Approved production* is completed treatment that a second administrator has approved. It is the primary business measure.
+
+**Collections** are shown only when payment records exist. Today there are none, so collections read "Not recorded", never zero.
+
+## Business Goals
+
+Goals are versioned in `app_settings` (`practice_business_goals_v1`). No schema migration is needed.
+
+- **Daily goals.** Each version holds one daily production goal per weekday. Weekly, monthly and annual goals are calculated from the calendar.
+- **Supporting targets.** A version can also hold acceptance, attendance, capacity, satisfaction and collection targets.
+- **Approval.** A proposal is inactive until management approves it. The effective date cannot be in the past, so a past day always keeps the goal that applied at the time. Every proposal and decision is written to the audit log (`resource = BUSINESS_GOALS`).
+- **One-day overrides.** These need approval too.
+- **Closures.** Clinic days off (special days of type `DAY_OFF`) carry no goal.
+- **Original goals.** The original weekday and Saturday goals keep applying until the first version takes effect. Once versions exist, the old two-value endpoint is read-only.
+- **Business goal versus operational goal.** The *business goal* is the management target. The *capacity-adjusted operational goal* scales it to the dentist time actually available that day, after approved absences and blocked time. It never exceeds the business goal.
+
 ## Sections
 
-| Section | What it answers |
+The workspace groups its sections as follows.
+
+| Group | Sections |
 |---|---|
-| Overview | Attended vs booked visits, attendance rate, chair time used, approved production vs goal, treatment acceptance, no-shows and cancellations, ranked findings with their records, per-dentist table |
-| Capacity & Scheduling | Available vs booked dentist time, time booked outside working hours, waiting time, lateness, procedure duration vs booked time, confirmation vs no-show rates |
-| Clinical Production | Approved production by day against daily goals, the goals editor, a queue for recording completed visits, treatment acceptance |
-| Forecasts & Insights | Expected attendance and production with 80% ranges, a backtest against past weeks, no-show and overrun risk, known gaps over the next 14 days, all findings |
-| Action Centre | Open slots with suggested patients, unscheduled treatment, reminder drafts, reschedule suggestions, recalls, plus approval, assignment and outcome tracking |
-| Data Quality | Schedule confirmation, overlapping bookings, past appointments with no outcome, missing production entries, the collections root cause |
+| Today | Daily Briefing, Action Centre, Smart Scheduling (patient finder) |
+| Performance | Performance Board, Dentist Performance, Clinical Production, Financial Intelligence |
+| Patients | Growth & Retention, Patient Experience |
+| Insights | Forecasts & Insights, Intelligence Impact, Ask Your Advisor |
+| Setup | Business Goals, Data Quality |
+
+- **Dentist Performance.** Figures are adjusted for each dentist's own available hours, and approved absences reduce availability, not performance. The page shows measured treatment time, attendance, acceptance, production per available hour and assigned actions. Production is never presented as a measure of clinical quality.
+- **Smart Scheduling.** Suggested patients come from:
+  - accepted but unscheduled plans
+  - the waitlist
+  - missed appointments not yet rebooked
+  - follow-ups that have reached their agreed date
+  - recall
+
+  The following are excluded:
+  - plans with a future agreed follow-up date
+  - declined and on-hold plans
+  - patients who already have a later booking
+
+  Each patient's channel preference and opt-outs are shown. Staff approve every contact and booking.
+- **Intelligence Impact.** An outcome counts only when it is linked to an *approved* recommendation and recorded after that approval, within 60 days. Each appointment, production entry or payment is credited once, to the earliest approval. Delivered value counts approved production only, from visits booked after the approval. Open recommendations are shown as potential value, not earned revenue. Clinic-wide trends are shown as context and are not attributed.
+- **Ask Your Advisor.** Recognised questions are answered deterministically from the same calculations, with links to the supporting section. Other questions go through the central provider router (`PRACTICE_INSIGHTS`) with aggregate figures only.
 
 ## Appointment lifecycle
 

@@ -3,10 +3,11 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import Link from 'next/link'
 import {
-  BarChart3, BrainCircuit, CalendarRange, ClipboardCheck, ListChecks, RefreshCw, ShieldCheck, Stethoscope, Wand2,
+  Award, BarChart3, Bot, BrainCircuit, CalendarRange, ClipboardCheck, Goal, HeartHandshake, ListChecks, Newspaper, RefreshCw, ShieldCheck,
+  Sparkles, Stethoscope, TrendingUp, UserPlus, Wallet, Wand2, type LucideIcon,
 } from 'lucide-react'
 import { cn } from '@/lib/utils'
-import type { Actions, DataQuality, Doctor, Forecast, Overview } from '@/components/practice-intelligence/types'
+import type { Actions, BriefingPeriod, DataQuality, Doctor, Forecast, Overview } from '@/components/practice-intelligence/types'
 import { ErrorNote, Skeleton, piFetch } from '@/components/practice-intelligence/ui'
 import OverviewTab from '@/components/practice-intelligence/OverviewTab'
 import CapacityTab from '@/components/practice-intelligence/CapacityTab'
@@ -14,23 +15,60 @@ import ProductionTab from '@/components/practice-intelligence/ProductionTab'
 import ForecastTab from '@/components/practice-intelligence/ForecastTab'
 import ActionCentreTab from '@/components/practice-intelligence/ActionCentreTab'
 import DataQualityTab from '@/components/practice-intelligence/DataQualityTab'
+import {
+  AdvisorTab, BriefingTab, DentistsTab, ExperienceTab, FinancialTab, GoalsTab, GrowthTab, ImpactTab,
+} from '@/components/practice-intelligence/ExecutiveTabs'
 
 /**
- * AI Practice Intelligence: descriptive, diagnostic, predictive and
- * prescriptive views of clinic performance. Figures are deterministic
- * database calculations; the Action Centre only proposes work for staff.
+ * AI Practice Intelligence workspace: descriptive, diagnostic, predictive,
+ * prescriptive and agentic views of clinic performance. Figures are
+ * deterministic database calculations; the Action Centre only proposes work
+ * for staff to approve. The selected period travels in the URL
+ * (?period=…#section) so every dashboard link opens the matching view.
  */
-const TABS = [
-  { key: 'overview', label: 'Overview', icon: BarChart3 },
-  { key: 'capacity', label: 'Capacity & Scheduling', icon: CalendarRange },
-  { key: 'production', label: 'Clinical Production', icon: Stethoscope },
-  { key: 'forecasts', label: 'Forecasts & Insights', icon: BrainCircuit },
-  { key: 'actions', label: 'Action Centre', icon: Wand2 },
-  { key: 'data-quality', label: 'Data Quality', icon: ShieldCheck },
-] as const
-type TabKey = typeof TABS[number]['key']
+type SectionKey =
+  | 'briefing' | 'actions' | 'scheduling' | 'performance' | 'dentists' | 'production' | 'financial'
+  | 'growth' | 'experience' | 'forecasts' | 'impact' | 'advisor' | 'goals' | 'data-quality'
 
-type Preset = 'this-week' | 'last-week' | 'last-30' | 'this-month' | 'custom'
+const GROUPS: Array<{ key: string; label: string; sections: Array<{ key: SectionKey; label: string; icon: LucideIcon }> }> = [
+  { key: 'today', label: 'Today', sections: [
+    { key: 'briefing', label: 'Daily Briefing', icon: Newspaper },
+    { key: 'actions', label: 'Action Centre', icon: Wand2 },
+    { key: 'scheduling', label: 'Smart Scheduling', icon: CalendarRange },
+  ] },
+  { key: 'performance', label: 'Performance', sections: [
+    { key: 'performance', label: 'Performance Board', icon: BarChart3 },
+    { key: 'dentists', label: 'Dentist Performance', icon: Award },
+    { key: 'production', label: 'Clinical Production', icon: Stethoscope },
+    { key: 'financial', label: 'Financial Intelligence', icon: Wallet },
+  ] },
+  { key: 'patients', label: 'Patients', sections: [
+    { key: 'growth', label: 'Growth & Retention', icon: UserPlus },
+    { key: 'experience', label: 'Patient Experience', icon: HeartHandshake },
+  ] },
+  { key: 'insights', label: 'Insights', sections: [
+    { key: 'forecasts', label: 'Forecasts & Insights', icon: BrainCircuit },
+    { key: 'impact', label: 'Intelligence Impact', icon: TrendingUp },
+    { key: 'advisor', label: 'Ask Your Advisor', icon: Bot },
+  ] },
+  { key: 'setup', label: 'Setup', sections: [
+    { key: 'goals', label: 'Business Goals', icon: Goal },
+    { key: 'data-quality', label: 'Data Quality', icon: ShieldCheck },
+  ] },
+]
+const ALL_SECTIONS = GROUPS.flatMap(g => g.sections.map(s => ({ ...s, group: g.key })))
+// Earlier links used these keys.
+const LEGACY: Record<string, SectionKey> = { overview: 'performance', capacity: 'scheduling' }
+const isSection = (k: string): k is SectionKey => ALL_SECTIONS.some(s => s.key === k)
+
+type Preset = BriefingPeriod | 'last-week' | 'last-30' | 'custom'
+const PRESETS: Array<{ key: Preset; label: string }> = [
+  { key: 'yesterday', label: 'Yesterday' }, { key: 'today', label: 'Today' }, { key: 'tomorrow', label: 'Tomorrow' },
+  { key: 'week', label: 'This week' }, { key: 'month', label: 'This month' },
+  { key: 'last-week', label: 'Last week' }, { key: 'last-30', label: 'Last 30 days' }, { key: 'custom', label: 'Custom (up to 92 days)' },
+]
+const BRIEFING: BriefingPeriod[] = ['yesterday', 'today', 'tomorrow', 'week', 'month']
+const isPreset = (v: string | null): v is Preset => PRESETS.some(p => p.key === v)
 
 function kampalaToday(): string {
   return new Date(Date.now() + 3 * 3_600_000).toISOString().slice(0, 10)
@@ -42,22 +80,28 @@ function presetRange(preset: Exclude<Preset, 'custom'>): { startDate: string; en
   const today = kampalaToday()
   const weekday = new Date(today + 'T12:00:00Z').getUTCDay()
   const monday = addDays(today, -((weekday + 6) % 7))
-  if (preset === 'this-week') return { startDate: monday, endDate: addDays(monday, 6) }
-  if (preset === 'last-week') return { startDate: addDays(monday, -7), endDate: addDays(monday, -1) }
-  if (preset === 'this-month') {
-    const next = new Date(Date.UTC(Number(today.slice(0, 4)), Number(today.slice(5, 7)), 1)).toISOString().slice(0, 10)
-    return { startDate: today.slice(0, 8) + '01', endDate: addDays(next, -1) }
+  switch (preset) {
+    case 'yesterday': return { startDate: addDays(today, -1), endDate: addDays(today, -1) }
+    case 'today': return { startDate: today, endDate: today }
+    case 'tomorrow': return { startDate: addDays(today, 1), endDate: addDays(today, 1) }
+    case 'week': return { startDate: monday, endDate: addDays(monday, 6) }
+    case 'last-week': return { startDate: addDays(monday, -7), endDate: addDays(monday, -1) }
+    case 'month': {
+      const next = new Date(Date.UTC(Number(today.slice(0, 4)), Number(today.slice(5, 7)), 1)).toISOString().slice(0, 10)
+      return { startDate: today.slice(0, 8) + '01', endDate: addDays(next, -1) }
+    }
+    case 'last-30': return { startDate: addDays(today, -29), endDate: today }
   }
-  return { startDate: addDays(today, -29), endDate: today }
 }
 
 export default function PracticeIntelligencePage() {
   const [authorized, setAuthorized] = useState<boolean | null>(null)
-  const [tab, setTab] = useState<TabKey>('overview')
-  const [preset, setPreset] = useState<Preset>('this-week')
-  const [range, setRange] = useState(() => presetRange('this-week'))
+  const [section, setSection] = useState<SectionKey>('briefing')
+  const [preset, setPreset] = useState<Preset>('today')
+  const [range, setRange] = useState(() => presetRange('today'))
   const [doctorId, setDoctorId] = useState('')
   const [doctors, setDoctors] = useState<Doctor[]>([])
+  const [impactMonth, setImpactMonth] = useState(() => kampalaToday().slice(0, 7))
   const [overview, setOverview] = useState<Overview | null>(null)
   const [forecast, setForecast] = useState<Forecast | null>(null)
   const [actions, setActions] = useState<Actions | null>(null)
@@ -65,21 +109,43 @@ export default function PracticeIntelligencePage() {
   const [loading, setLoading] = useState<Record<string, boolean>>({})
   const [errors, setErrors] = useState<Record<string, string>>({})
 
+  const writeUrl = useCallback((s: SectionKey, p: Preset) => {
+    window.history.replaceState(null, '', `?period=${p}#${s}`)
+  }, [])
+
+  // Read the section and period from the URL (dashboard links preserve the selected period).
   useEffect(() => {
     try {
       const user = JSON.parse(localStorage.getItem('cc_user') || 'null') as { role?: string } | null
       setAuthorized(user?.role === 'ADMIN')
     } catch { setAuthorized(false) }
-    const hash = window.location.hash.slice(1) as TabKey
-    if (TABS.some(t => t.key === hash)) setTab(hash)
+    const applyUrl = () => {
+      const raw = window.location.hash.slice(1)
+      const key = LEGACY[raw] ?? raw
+      if (isSection(key)) setSection(key)
+      const p = new URLSearchParams(window.location.search).get('period')
+      if (isPreset(p) && p !== 'custom') { setPreset(p); setRange(presetRange(p)) }
+    }
+    applyUrl()
+    window.addEventListener('hashchange', applyUrl)
+    return () => window.removeEventListener('hashchange', applyUrl)
   }, [])
 
-  const navigate = useCallback((key: string) => {
-    if (!TABS.some(t => t.key === key)) return
-    setTab(key as TabKey)
-    window.history.replaceState(null, '', `#${key}`)
+  const navigate = useCallback((key: string, period?: BriefingPeriod) => {
+    const target = LEGACY[key] ?? key
+    if (!isSection(target)) return
+    setSection(target)
+    let p = preset
+    if (period) { p = period; setPreset(period); setRange(presetRange(period)) }
+    writeUrl(target, p)
     window.scrollTo({ top: 0, behavior: 'smooth' })
-  }, [])
+  }, [preset, writeUrl])
+
+  const choosePreset = (p: Preset) => {
+    setPreset(p)
+    if (p !== 'custom') setRange(presetRange(p))
+    writeUrl(section, p)
+  }
 
   const run = useCallback(async <T,>(key: string, load: () => Promise<T>, set: (v: T) => void) => {
     setLoading(prev => ({ ...prev, [key]: true }))
@@ -95,24 +161,29 @@ export default function PracticeIntelligencePage() {
   const loadActions = useCallback(() => run('actions', () => piFetch<Actions>(`/practice-intelligence/actions${doctorQuery}`), setActions), [run, doctorQuery])
   const loadQuality = useCallback(() => run('quality', () => piFetch<DataQuality>('/practice-intelligence/data-quality'), setQuality), [run])
 
+  const needsOverview = ['performance', 'scheduling', 'production', 'forecasts'].includes(section)
   useEffect(() => {
     if (!authorized) return
     piFetch<{ doctors: Doctor[] }>('/practice-intelligence/doctors').then(r => setDoctors(r.doctors)).catch(() => {})
   }, [authorized])
-  useEffect(() => { if (authorized) void loadOverview() }, [authorized, loadOverview])
+  useEffect(() => { setOverview(null) }, [query])
+  useEffect(() => { if (authorized && needsOverview && !overview && !loading.overview && !errors.overview) void loadOverview() }, [authorized, needsOverview, overview, loading.overview, errors.overview, loadOverview])
   useEffect(() => { setForecast(null); setActions(null); setErrors(prev => ({ ...prev, forecast: '', actions: '' })) }, [doctorId])
   useEffect(() => {
     if (!authorized) return
-    if (tab === 'forecasts' && !forecast && !loading.forecast && !errors.forecast) void loadForecast()
-    if (tab === 'actions' && !actions && !loading.actions && !errors.actions) void loadActions()
-    if (tab === 'data-quality' && !quality && !loading.quality && !errors.quality) void loadQuality()
-  }, [authorized, tab, forecast, actions, quality, loading, errors, loadForecast, loadActions, loadQuality])
+    if (section === 'forecasts' && !forecast && !loading.forecast && !errors.forecast) void loadForecast()
+    if ((section === 'actions' || section === 'scheduling') && !actions && !loading.actions && !errors.actions) void loadActions()
+    if (section === 'data-quality' && !quality && !loading.quality && !errors.quality) void loadQuality()
+  }, [authorized, section, forecast, actions, quality, loading, errors, loadForecast, loadActions, loadQuality])
 
+  const [refreshKey, setRefreshKey] = useState(0)
   function refresh() {
-    void loadOverview()
-    if (tab === 'forecasts') void loadForecast()
-    if (tab === 'actions') void loadActions()
-    if (tab === 'data-quality') void loadQuality()
+    setErrors({})
+    if (needsOverview) void loadOverview()
+    if (section === 'forecasts') void loadForecast()
+    if (section === 'actions' || section === 'scheduling') void loadActions()
+    if (section === 'data-quality') void loadQuality()
+    setRefreshKey(k => k + 1)
   }
 
   if (authorized === null) return <div className="p-6"><Skeleton className="h-40" /></div>
@@ -126,77 +197,123 @@ export default function PracticeIntelligencePage() {
   }
 
   const busy = Boolean(loading.overview || loading.forecast || loading.actions || loading.quality)
-  const tabError = tab === 'forecasts' ? errors.forecast || errors.overview : tab === 'actions' ? errors.actions : tab === 'data-quality' ? errors.quality : errors.overview
-  const usesRange = tab === 'overview' || tab === 'capacity' || tab === 'production'
+  const tabError = section === 'forecasts' ? errors.forecast || errors.overview
+    : section === 'actions' ? errors.actions
+      : section === 'scheduling' ? errors.actions || errors.overview
+        : section === 'data-quality' ? errors.quality
+          : needsOverview ? errors.overview : ''
+  const current = ALL_SECTIONS.find(s => s.key === section)!
+  const activeGroup = current.group
+  const usesRange = ['performance', 'scheduling', 'production', 'dentists', 'financial', 'growth', 'experience'].includes(section)
+  const usesDoctor = ['performance', 'scheduling', 'production', 'forecasts', 'actions'].includes(section)
+  const briefingPeriod: BriefingPeriod = (BRIEFING as string[]).includes(preset) ? preset as BriefingPeriod : 'week'
+  const scope = section === 'briefing' ? 'Kampala time' : section === 'impact' ? `Report month ${impactMonth}`
+    : section === 'data-quality' ? 'Last 30 and next 30 days' : section === 'forecasts' || section === 'actions' ? 'Next 7–14 days, from 12 weeks of history'
+      : section === 'goals' || section === 'advisor' ? '' : `${range.startDate} → ${range.endDate}`
 
   return (
     <div className="mx-auto max-w-[1500px] space-y-4 px-3 py-4 sm:px-5">
-      <header className="overflow-hidden rounded-2xl p-4 text-white shadow-sm sm:p-5" style={{ background: 'linear-gradient(135deg,#0c1e50,#1A237E 45%,#29ABE2)' }}>
+      <header className="pi-hero relative overflow-hidden rounded-3xl p-4 text-white shadow-[0_14px_40px_-20px_rgba(7,15,51,0.7)] sm:p-5">
         <div className="flex flex-wrap items-start justify-between gap-3">
-          <div>
-            <h1 className="flex items-center gap-2 text-lg font-bold text-white sm:text-xl dark:text-white"><BrainCircuit size={20} className="text-white" aria-hidden />AI Practice Intelligence</h1>
-            <p className="mt-0.5 text-xs text-white/85">What happened, why, what is likely next, and what to do about it.</p>
+          <div className="flex items-center gap-3">
+            <span className="pi-orb h-10 w-10 shrink-0" aria-hidden />
+            <div>
+              <h1 className="flex items-center gap-2 text-lg font-extrabold text-white sm:text-xl dark:text-white">AI Practice Intelligence</h1>
+              <p className="mt-0.5 text-xs text-white/85">What happened, why, what is likely next, and what your team can do about it.</p>
+            </div>
           </div>
           <div className="flex flex-wrap gap-2">
-            <Link href="/practice-intelligence/reviews" className="inline-flex items-center gap-1.5 rounded-lg bg-white/15 px-3 py-1.5 text-xs font-semibold hover:bg-white/25"><ClipboardCheck size={13} aria-hidden />Reviews</Link>
-            <Link href="/practice-intelligence/my-assignments" className="inline-flex items-center gap-1.5 rounded-lg bg-white/15 px-3 py-1.5 text-xs font-semibold hover:bg-white/25"><ListChecks size={13} aria-hidden />My assignments</Link>
-            <button type="button" onClick={refresh} disabled={busy} className="inline-flex items-center gap-1.5 rounded-lg bg-white px-3 py-1.5 text-xs font-semibold text-[#1A237E] disabled:opacity-70">
-              <RefreshCw size={13} className={cn(busy && 'animate-spin')} aria-hidden />Refresh
+            <Link href="/practice-intelligence/reviews" className="inline-flex items-center gap-1.5 rounded-full bg-white/15 px-3 py-1.5 text-xs font-semibold hover:bg-white/25"><ClipboardCheck size={13} aria-hidden />Reviews</Link>
+            <Link href="/practice-intelligence/my-assignments" className="inline-flex items-center gap-1.5 rounded-full bg-white/15 px-3 py-1.5 text-xs font-semibold hover:bg-white/25"><ListChecks size={13} aria-hidden />My assignments</Link>
+            <button type="button" onClick={refresh} disabled={busy} className="inline-flex items-center gap-1.5 rounded-full bg-white px-3 py-1.5 text-xs font-semibold text-[#1A237E] disabled:opacity-70">
+              <RefreshCw size={13} className={cn(busy && 'motion-safe:animate-spin')} aria-hidden />Refresh
             </button>
           </div>
         </div>
-        <div className="mt-4 flex flex-wrap items-end gap-2">
-          <label className="text-[11px] text-white/85">Period
-            <select value={preset} disabled={!usesRange}
-              onChange={e => { const p = e.target.value as Preset; setPreset(p); if (p !== 'custom') setRange(presetRange(p)) }}
-              className="select-on-dark mt-0.5 block rounded-lg border-0 bg-white/15 px-2 py-1.5 text-xs font-semibold text-white disabled:opacity-60 [&>option]:text-gray-900">
-              <option value="this-week">This week</option>
-              <option value="last-week">Last week</option>
-              <option value="this-month">This month</option>
-              <option value="last-30">Last 30 days</option>
-              <option value="custom">Custom (up to 92 days)</option>
-            </select>
-          </label>
-          {preset === 'custom' && usesRange && (
-            <>
-              <label className="text-[11px] text-white/85">From<input type="date" value={range.startDate} max={range.endDate} onChange={e => e.target.value && setRange(r => ({ ...r, startDate: e.target.value }))} className="mt-0.5 block rounded-lg border-0 bg-white/15 px-2 py-1 text-xs text-white" /></label>
-              <label className="text-[11px] text-white/85">To<input type="date" value={range.endDate} min={range.startDate} onChange={e => e.target.value && setRange(r => ({ ...r, endDate: e.target.value }))} className="mt-0.5 block rounded-lg border-0 bg-white/15 px-2 py-1 text-xs text-white" /></label>
-            </>
-          )}
-          <label className="text-[11px] text-white/85">Dentist
-            <select value={doctorId} onChange={e => setDoctorId(e.target.value)} disabled={tab === 'data-quality'}
-              className="select-on-dark mt-0.5 block rounded-lg border-0 bg-white/15 px-2 py-1.5 text-xs font-semibold text-white disabled:opacity-60 [&>option]:text-gray-900">
-              <option value="">All dentists</option>
-              {doctors.map(d => <option key={d.id} value={d.id}>{d.name}</option>)}
-            </select>
-          </label>
-          <span className="pb-1.5 text-[11px] text-white/70">
-            {usesRange ? `${range.startDate} → ${range.endDate}` : tab === 'data-quality' ? 'Last 30 and next 30 days' : 'Next 7–14 days, from 12 weeks of history'}
-          </span>
-        </div>
+        {(usesRange || usesDoctor) && (
+          <div className="mt-4 flex flex-wrap items-end gap-2">
+            {usesRange && (
+              <label className="text-[11px] text-white/85">Period
+                <select value={preset} onChange={e => choosePreset(e.target.value as Preset)}
+                  className="select-on-dark mt-0.5 block rounded-lg border-0 bg-white/15 px-2 py-1.5 text-xs font-semibold text-white [&>option]:text-gray-900">
+                  {PRESETS.map(p => <option key={p.key} value={p.key}>{p.label}</option>)}
+                </select>
+              </label>
+            )}
+            {preset === 'custom' && usesRange && (
+              <>
+                <label className="text-[11px] text-white/85">From<input type="date" value={range.startDate} max={range.endDate} onChange={e => e.target.value && setRange(r => ({ ...r, startDate: e.target.value }))} className="mt-0.5 block rounded-lg border-0 bg-white/15 px-2 py-1 text-xs text-white" /></label>
+                <label className="text-[11px] text-white/85">To<input type="date" value={range.endDate} min={range.startDate} onChange={e => e.target.value && setRange(r => ({ ...r, endDate: e.target.value }))} className="mt-0.5 block rounded-lg border-0 bg-white/15 px-2 py-1 text-xs text-white" /></label>
+              </>
+            )}
+            {usesDoctor && (
+              <label className="text-[11px] text-white/85">Dentist
+                <select value={doctorId} onChange={e => setDoctorId(e.target.value)}
+                  className="select-on-dark mt-0.5 block rounded-lg border-0 bg-white/15 px-2 py-1.5 text-xs font-semibold text-white [&>option]:text-gray-900">
+                  <option value="">All dentists</option>
+                  {doctors.map(d => <option key={d.id} value={d.id}>{d.name}</option>)}
+                </select>
+              </label>
+            )}
+            {scope && <span className="pb-1.5 text-[11px] text-white/70">{scope}</span>}
+          </div>
+        )}
       </header>
 
-      <nav className="-mx-3 overflow-x-auto px-3 sm:mx-0 sm:px-0" aria-label="Practice Intelligence sections">
-        <div className="flex min-w-max gap-1 rounded-2xl border border-gray-100 bg-white p-1 shadow-sm dark:border-white/10 dark:bg-white/5" role="tablist">
-          {TABS.map(t => (
-            <button key={t.key} type="button" role="tab" aria-selected={tab === t.key} onClick={() => navigate(t.key)}
-              className={cn('flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold transition',
-                tab === t.key ? 'bg-[#1A237E] text-white shadow-sm' : 'text-gray-600 hover:bg-gray-100 dark:text-white/70 dark:hover:bg-white/10')}>
-              <t.icon size={14} aria-hidden />{t.label}
-            </button>
-          ))}
+      <nav aria-label="Practice Intelligence sections" className="space-y-2">
+        <div className="-mx-3 overflow-x-auto px-3 sm:mx-0 sm:px-0">
+          <div className="flex min-w-max gap-1 rounded-2xl border border-gray-100 bg-white p-1 shadow-sm dark:border-white/10 dark:bg-white/5">
+            {GROUPS.map(g => (
+              <button key={g.key} type="button" aria-current={activeGroup === g.key ? 'true' : undefined} onClick={() => navigate(g.sections[0].key)}
+                className={cn('rounded-xl px-3.5 py-2 text-xs font-bold transition',
+                  activeGroup === g.key ? 'bg-[#1A237E] text-white shadow-sm' : 'text-gray-600 hover:bg-gray-100 dark:text-white/70 dark:hover:bg-white/10')}>
+                {g.label}
+              </button>
+            ))}
+          </div>
+        </div>
+        <div className="-mx-3 overflow-x-auto px-3 sm:mx-0 sm:px-0" role="tablist" aria-label={`${GROUPS.find(g => g.key === activeGroup)?.label} sections`}>
+          <div className="flex min-w-max gap-1.5">
+            {GROUPS.find(g => g.key === activeGroup)!.sections.map(s => (
+              <button key={s.key} type="button" role="tab" aria-selected={section === s.key} onClick={() => navigate(s.key)}
+                className={cn('flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-semibold transition',
+                  section === s.key ? 'border-cyan-300 bg-cyan-50 text-cyan-900 dark:border-cyan-400/40 dark:bg-cyan-400/10 dark:text-cyan-100' : 'border-gray-200 bg-white text-gray-600 hover:border-cyan-200 dark:border-white/10 dark:bg-white/5 dark:text-white/70')}>
+                <s.icon size={13} aria-hidden />{s.label}
+              </button>
+            ))}
+          </div>
         </div>
       </nav>
 
       {tabError && <ErrorNote message={tabError} onRetry={refresh} />}
 
-      <main>
-        {tab === 'overview' && (overview ? <OverviewTab data={overview} onNavigate={navigate} /> : !errors.overview && <LoadingGrid />)}
-        {tab === 'capacity' && (overview ? <CapacityTab data={overview} onNavigate={navigate} /> : !errors.overview && <LoadingGrid />)}
-        {tab === 'production' && (overview ? <ProductionTab data={overview} reload={() => void loadOverview()} /> : !errors.overview && <LoadingGrid />)}
-        {tab === 'forecasts' && (forecast && overview ? <ForecastTab forecast={forecast} overview={overview} onNavigate={navigate} /> : !errors.forecast && <LoadingGrid />)}
-        {tab === 'actions' && (actions ? <ActionCentreTab data={actions} reload={() => void loadActions()} /> : !errors.actions && <LoadingGrid />)}
-        {tab === 'data-quality' && (quality ? <DataQualityTab data={quality} reload={() => { void loadQuality(); void loadOverview() }} /> : !errors.quality && <LoadingGrid />)}
+      <main key={`${section}-${refreshKey}`}>
+        {section === 'briefing' && <BriefingTab period={briefingPeriod} onPeriodChange={p => choosePreset(p)} onOpen={navigate} />}
+        {section === 'performance' && (overview ? <OverviewTab data={overview} onNavigate={navigate} /> : !errors.overview && <LoadingGrid />)}
+        {section === 'scheduling' && (
+          <div className="space-y-4">
+            <div className="flex items-start gap-2 rounded-2xl border border-cyan-100 bg-white p-4 shadow-sm dark:border-white/10 dark:bg-white/5">
+              <Sparkles size={18} className="mt-0.5 shrink-0 text-cyan-600" aria-hidden />
+              <div className="text-xs text-gray-700 dark:text-white/80">
+                <p className="text-sm font-bold text-gray-900 dark:text-white">Smart Scheduling and Patient Finder</p>
+                <p className="mt-0.5">Open time is found from each dentist’s real schedule, breaks, absences and existing bookings, using each appointment’s actual length. Suggested patients come from accepted but unscheduled treatment, the waitlist, missed appointments not yet rebooked, agreed follow-ups and recall. Patients with a future follow-up date, declined plans or an existing booking are excluded, and communication preferences are shown. Staff approve every contact and booking.</p>
+              </div>
+            </div>
+            {actions ? <ActionCentreTab data={{ ...actions, actions: actions.actions.filter(a => a.type === 'FILL_SLOT' || a.type === 'SCHEDULE_TREATMENT' || a.type === 'REBOOK_PATIENT') }} reload={() => void loadActions()} initialFilter="FILL_SLOT" /> : !errors.actions && <LoadingGrid />}
+            {overview && <CapacityTab data={overview} onNavigate={navigate} />}
+          </div>
+        )}
+        {section === 'production' && (overview ? <ProductionTab data={overview} reload={() => void loadOverview()} /> : !errors.overview && <LoadingGrid />)}
+        {section === 'forecasts' && (forecast && overview ? <ForecastTab forecast={forecast} overview={overview} onNavigate={navigate} /> : !errors.forecast && <LoadingGrid />)}
+        {section === 'actions' && (actions ? <ActionCentreTab data={actions} reload={() => void loadActions()} /> : !errors.actions && <LoadingGrid />)}
+        {section === 'data-quality' && (quality ? <DataQualityTab data={quality} reload={() => { void loadQuality(); setOverview(null) }} /> : !errors.quality && <LoadingGrid />)}
+        {section === 'dentists' && <DentistsTab range={range} />}
+        {section === 'financial' && <FinancialTab range={range} />}
+        {section === 'growth' && <GrowthTab range={range} onOpen={navigate} />}
+        {section === 'experience' && <ExperienceTab range={range} />}
+        {section === 'impact' && <ImpactTab month={impactMonth} onMonthChange={setImpactMonth} />}
+        {section === 'advisor' && <AdvisorTab onOpen={navigate} />}
+        {section === 'goals' && <GoalsTab onChanged={() => setOverview(null)} />}
       </main>
     </div>
   )

@@ -45,6 +45,8 @@ export type PiInput = {
   pendingProductionCount: number
   productionEntryAppointmentIds: Set<string>
   goals: { weekdayProductionGoalUGX: number | null; saturdayProductionGoalUGX: number | null }
+  /** Business goal per day from approved Business Goals versions (overrides and closures applied). Takes precedence over goals. */
+  dayGoals?: Map<string, number | null>
   treatmentPlans: Array<{ id: string; patientId: string; doctorId: string | null; status: string; value: number; createdAt: Date }>
 }
 
@@ -174,7 +176,7 @@ export function computePracticeOverview(input: PiInput) {
   let confirmedResolved = 0, confirmedNoShow = 0, unconfirmedResolved = 0, unconfirmedNoShowCount = 0
   const waits: number[] = [], lateness: number[] = []
   const overruns: Array<{ a: PiAppointment; actual: number; scheduled: number }> = []
-  const durations: Array<{ actual: number; scheduled: number }> = []
+  const durations: Array<{ actual: number; scheduled: number; doctorId: string }> = []
   const cancelledNotRefilled: PiAppointment[] = []
   const attendedByDay = new Map<string, number>()
   for (const a of appts) {
@@ -232,7 +234,7 @@ export function computePracticeOverview(input: PiInput) {
       const actual = actualProcedureMinutes(a, events)
       if (actual !== null) {
         const scheduled = Math.round(minutesBetween(a.startAt, a.endAt))
-        durations.push({ actual, scheduled })
+        durations.push({ actual, scheduled, doctorId: a.doctorId })
         if (actual > scheduled + OVERRUN_MINUTES) overruns.push({ a, actual, scheduled })
       }
     }
@@ -261,8 +263,10 @@ export function computePracticeOverview(input: PiInput) {
     productionByDay.set(day, (productionByDay.get(day) ?? 0) + p.amountUGX)
   }
   const netProduction = production.reduce((s, p) => s + p.amountUGX, 0)
-  const goalDays = days.map(day => ({ day, goal: dayGoal(day, input.goals), actual: productionByDay.get(day) ?? 0 }))
-  const goalsConfigured = input.goals.weekdayProductionGoalUGX !== null && input.goals.saturdayProductionGoalUGX !== null
+  const goalDays = days.map(day => ({ day, goal: input.dayGoals ? input.dayGoals.get(day) ?? null : dayGoal(day, input.goals), actual: productionByDay.get(day) ?? 0 }))
+  const goalsConfigured = input.dayGoals
+    ? goalDays.some(d => d.goal !== null)
+    : input.goals.weekdayProductionGoalUGX !== null && input.goals.saturdayProductionGoalUGX !== null
   const periodGoal = goalsConfigured ? goalDays.reduce((s, d) => s + (d.goal ?? 0), 0) : null
   const completedVisits = appts.filter(a => ['COMPLETED', 'CHECKED_OUT'].includes(lifecycleStage(a.status)))
   const completedWithoutProduction = completedVisits.filter(a => !input.productionEntryAppointmentIds.has(a.id))
@@ -425,7 +429,26 @@ export function computePracticeOverview(input: PiInput) {
   const doctorRows = doctors.map(d => {
     const v = perDoctor.get(d.id) ?? { available: 0, occupied: 0, openDays: 0, absentDays: 0, profileDays: 0 }
     const theirs = appts.filter(a => a.doctorId === d.id)
+    const timed = durations.filter(x => x.doctorId === d.id)
+    const theirPlans = plans.filter(p => p.doctorId === d.id)
+    const theirAccepted = theirPlans.filter(p => p.status === 'In Progress' || p.status === 'Completed').length
+    const pastResolved = theirs.filter(a => a.startAt.getTime() <= now.getTime() && (isNoShow(a.status) || isAttended(a.status, a.arrivedAt)))
+    const productionUGX = production.filter(p => p.doctorId === d.id).reduce((s, p) => s + p.amountUGX, 0)
+    const bookedMinutes = Math.round(mergeIntervals(theirs.filter(a => occupiesTime(a.status)).map(a => ({ start: a.startAt.getTime(), end: a.endAt.getTime() })))
+      .reduce((s, i) => s + (i.end - i.start) / 60_000, 0))
     return {
+      bookedMinutes,
+      measuredTreatmentMinutes: timed.reduce((s, x) => s + x.actual, 0),
+      timedVisits: timed.length,
+      medianProcedureMinutes: median(timed.map(x => x.actual)),
+      medianBookedMinutes: median(timed.map(x => x.scheduled)),
+      overruns: timed.filter(x => x.actual > x.scheduled + OVERRUN_MINUTES).length,
+      attendanceRatePercent: pct(pastResolved.filter(a => isAttended(a.status, a.arrivedAt)).length, pastResolved.length),
+      plansPresented: theirPlans.length,
+      plansAccepted: theirAccepted,
+      acceptanceRatePercent: pct(theirAccepted, theirPlans.length),
+      // Capacity-adjusted: production per available hour, so absences and part-time schedules are not penalised.
+      productionPerAvailableHourUGX: v.available > 0 ? Math.round(productionUGX / (v.available / 60)) : null,
       doctorId: d.id, name: d.name,
       availableMinutes: v.available, occupiedMinutes: Math.round(v.occupied),
       utilizationPercent: pct(v.occupied, v.available),
@@ -433,7 +456,7 @@ export function computePracticeOverview(input: PiInput) {
       attended: theirs.filter(a => isAttended(a.status, a.arrivedAt)).length,
       noShows: theirs.filter(a => isNoShow(a.status)).length,
       cancellations: theirs.filter(a => isCancelled(a.status)).length,
-      productionUGX: production.filter(p => p.doctorId === d.id).reduce((s, p) => s + p.amountUGX, 0),
+      productionUGX,
     }
   })
 
