@@ -11,7 +11,7 @@ import { cn, formatUGX, getGreeting, kampalaMonthToDateLabel } from '@/lib/utils
 import { readTheme, applyTheme } from '@/lib/theme'
 import Avatar from '@/components/ui/Avatar'
 import InfoTooltip from '@/components/ui/InfoTooltip'
-import PracticeIntelligencePreview from '@/components/dashboard/PracticeIntelligencePreview'
+import ExecutiveBriefing from '@/components/practice-intelligence/ExecutiveBriefing'
 
 // Dashboard finance figures use recorded sources only; no demonstration balances.
 
@@ -435,10 +435,14 @@ export default function DashboardPage() {
   return (
     <div className="animate-fade-in space-y-3">
 
+      {/* ═══ AI PRACTICE INTELLIGENCE — executive briefing (administrators; deterministic figures) ═══ */}
+      {user?.role === 'ADMIN' && <ExecutiveBriefing firstName={name} />}
+
       {/* ═══ ROW 1 — Welcome + actions | KPI | KPI | KPI ═══ */}
       <div className="grid grid-cols-1 gap-3 xl:grid-cols-[1.1fr_1fr_1fr_1fr]">
         <div className="flex flex-col justify-center">
-          <h2 className="text-2xl font-bold leading-tight text-clinic-navy dark:text-white">{greeting}, {displayName}! 👋</h2>
+          {user?.role !== 'ADMIN' && <h2 className="text-2xl font-bold leading-tight text-clinic-navy dark:text-white">{greeting}, {displayName}! 👋</h2>}
+          {user?.role === 'ADMIN' && <p className="text-[11px] font-bold uppercase tracking-wide text-gray-500 dark:text-slate-400">Quick actions</p>}
           <div className="mt-2.5 flex flex-wrap items-center gap-2">
             <Link href="/patients" className="flex items-center gap-1.5 rounded-full px-3 py-1.5 text-[11px] font-semibold text-white shadow-sm transition hover:-translate-y-0.5" style={{ background: 'linear-gradient(135deg,#1A237E,#29ABE2)' }}>
               <Plus size={12} /> New Patient
@@ -525,9 +529,6 @@ export default function DashboardPage() {
           </div>
         </div>
       </div>
-
-      {/* ═══ AI PRACTICE INTELLIGENCE preview (administrators; live, deterministic figures) ═══ */}
-      {user?.role === 'ADMIN' && <PracticeIntelligencePreview />}
 
       {/* ═══ ROW 2 — Patient Satisfaction | Financial Snapshot | CRM Growth ═══ */}
       <div className="grid grid-cols-1 gap-3 xl:grid-cols-[0.85fr_1.6fr_0.85fr]">

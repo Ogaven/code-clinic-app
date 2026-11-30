@@ -20,7 +20,7 @@ export async function piFetch<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 export const ugx = (n: number | null | undefined) => (n === null || n === undefined ? '—' : `UGX ${Math.round(n).toLocaleString()}`)
-export const compactUgx = (n: number) => (Math.abs(n) >= 1_000_000 ? `${(n / 1_000_000).toFixed(1)}M` : Math.abs(n) >= 1000 ? `${Math.round(n / 1000)}k` : String(Math.round(n)))
+export const compactUgx = (n: number) => (Math.abs(n) >= 1_000_000_000 ? `${(n / 1_000_000_000).toFixed(2)}B` : Math.abs(n) >= 1_000_000 ? `${(n / 1_000_000).toFixed(1)}M` : Math.abs(n) >= 1000 ? `${Math.round(n / 1000)}k` : String(Math.round(n)))
 export const hours = (minutes: number) => `${(minutes / 60).toFixed(minutes >= 600 ? 0 : 1)} h`
 export const percent = (v: number | null | undefined) => (v === null || v === undefined ? '—' : `${v.toFixed(v >= 10 ? 0 : 1)}%`)
 

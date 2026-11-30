@@ -7,7 +7,7 @@ process.env.DATABASE_URL       ??= 'postgresql://test:test@localhost:5432/test'
 process.env.JWT_SECRET         ??= 'test-jwt-secret-not-real-'.padEnd(32, '0')
 process.env.JWT_REFRESH_SECRET ??= 'test-jwt-refresh-not-real-'.padEnd(32, '0')
 
-const state = vi.hoisted(() => ({ upserts: [] as any[], audit: [] as any[], hosted: [] as any[] }))
+const state = vi.hoisted(() => ({ upserts: [] as any[], audit: [] as any[], hosted: [] as any[], goals: null as string | null }))
 
 vi.mock('../lib/prisma', () => {
   const doctor = {
@@ -24,6 +24,11 @@ vi.mock('../lib/prisma', () => {
   const tx = {
     doctorSchedule: { upsert: vi.fn(async (args: any) => { state.upserts.push(args); return {} }) },
     auditLog: { create: vi.fn(async ({ data }: any) => { state.audit.push(data); return data }) },
+    appSetting: {
+      upsert: vi.fn(async ({ create }: any) => { if (state.goals === null) state.goals = create.value; return {} }),
+      update: vi.fn(async ({ data }: any) => { state.goals = data.value; return {} }),
+    },
+    $queryRaw: vi.fn(async () => [{ value: state.goals }]),
   }
   return {
     prisma: {
@@ -33,14 +38,27 @@ vi.mock('../lib/prisma', () => {
       specialDay: { findMany: vi.fn(async () => []) },
       auditLog: { findMany: vi.fn(async () => []) },
       patientActivity: { findMany: vi.fn(async () => []) },
-      clinicalProductionEntry: { findMany: vi.fn(async () => []), count: vi.fn(async () => 0) },
-      appSetting: { findMany: vi.fn(async () => []) },
+      clinicalProductionEntry: { findMany: vi.fn(async () => []), count: vi.fn(async () => 0), aggregate: vi.fn(async () => ({ _sum: { amountUGX: null }, _count: { _all: 0 } })), groupBy: vi.fn(async () => []) },
+      appSetting: {
+        findMany: vi.fn(async () => (state.goals ? [{ key: 'practice_business_goals_v1', value: state.goals }] : [])),
+        findUnique: vi.fn(async () => (state.goals ? { key: 'practice_business_goals_v1', value: state.goals } : null)),
+      },
       treatmentPlan: { findMany: vi.fn(async () => []) },
+      consentLog: { findMany: vi.fn(async () => []) },
+      payment: { count: vi.fn(async () => 0), aggregate: vi.fn(async () => ({ _sum: { amountUGX: null }, _count: { _all: 0 } })), findMany: vi.fn(async () => []), groupBy: vi.fn(async () => []) },
+      invoice: { aggregate: vi.fn(async () => ({ _sum: { totalUGX: 250000 }, _count: { _all: 1 } })), findMany: vi.fn(async () => []), groupBy: vi.fn(async () => []) },
+      patientFeedback: { findMany: vi.fn(async () => []) },
+      reviewRequestLog: { groupBy: vi.fn(async () => []) },
+      reviewRequestConfig: { findFirst: vi.fn(async () => null) },
+      lead: { groupBy: vi.fn(async () => []) },
+      user: { findUnique: vi.fn(async () => ({ firstName: 'Synthetic', lastName: 'Manager' })) },
+      $queryRaw: vi.fn(async () => [{ count: 0n }]),
       waitlistEntry: { findMany: vi.fn(async () => []) },
-      patient: { findMany: vi.fn(async () => []) },
+      patient: { findMany: vi.fn(async () => []), count: vi.fn(async () => 0), groupBy: vi.fn(async () => []) },
       service: { findMany: vi.fn(async () => []) },
       task: {
         findMany: vi.fn(async () => []),
+        count: vi.fn(async () => 2),
         groupBy: vi.fn(async () => [
           { approvalStatus: 'PENDING_REVIEW', status: 'OPEN', _count: { _all: 2 } },
           { approvalStatus: 'APPROVED', status: 'OPEN', _count: { _all: 1 } },
@@ -75,7 +93,7 @@ const week = (overrides: Record<string, unknown> = {}) => [0, 1, 2, 3, 4, 5, 6].
   breaks: d >= 1 && d <= 5 ? [{ start: '13:00', end: '14:00' }] : [], ...overrides,
 }))
 
-beforeEach(() => { state.upserts.length = 0; state.audit.length = 0; state.hosted.length = 0 })
+beforeEach(() => { state.upserts.length = 0; state.audit.length = 0; state.hosted.length = 0; state.goals = null })
 
 describe('Practice Intelligence API', () => {
   it('is mounted behind authentication and administrator-only access', async () => {
@@ -132,5 +150,86 @@ describe('Practice Intelligence API', () => {
     expect(r.body.forecast.attendance).toBeNull()
     expect(r.body.forecast.attendanceRequirements.length).toBeGreaterThan(0)
     expect(JSON.stringify(r.body)).not.toMatch(/Zephyrine|Secretname|\+256700000000/)
+  })
+
+  it('prepares all five Kampala briefing periods with their own headline and no AI call', async () => {
+    const briefing = await route('get', '/briefing')
+    const headlines: Record<string, string> = {
+      yesterday: "Here's how you performed yesterday!", today: "Here's what's going on today!", tomorrow: "Let's make tomorrow a great day!",
+      week: "Here's how your week is shaping up!", month: "Here's how your business is growing!",
+    }
+    for (const period of Object.keys(headlines)) {
+      const r = await call(briefing, { query: { period } })
+      expect(r.status).toBe(200)
+      expect(r.body.headline).toBe(headlines[period])
+      expect(r.body.startDate <= r.body.endDate).toBe(true)
+      expect(Array.isArray(r.body.narrative)).toBe(true)
+      expect(r.body.narrative.length).toBeGreaterThan(0)
+      // Payments are not recorded: collections are withheld, not shown as zero.
+      expect(r.body.collections.recorded).toBe(false)
+      expect(r.body.collections.collectionPercent).toBeNull()
+      expect(r.body.notes.join(' ')).toMatch(/not recorded/)
+    }
+    expect(state.hosted).toHaveLength(0)
+  })
+
+  it('keeps proposed goals inactive until management approves them, with an audited history', async () => {
+    const propose = await route('post', '/goals/versions')
+    const decide = await route('post', '/goals/versions/:id/decision')
+    const goals = await route('get', '/goals')
+    const body = {
+      effectiveFrom: '2099-01-01', dailyProductionUGX: [0, 3_000_000, 3_000_000, 3_000_000, 3_000_000, 3_000_000, 1_500_000],
+      targets: { treatmentAcceptancePercent: 65, attendancePercent: 90, capacityUtilisationPercent: 80, satisfactionRating: 4.5, collectionPercent: null },
+      note: 'Synthetic test',
+    }
+    expect((await call(propose, { body: { ...body, effectiveFrom: '2020-01-01' } })).status).toBe(400)
+    const created = await call(propose, { body })
+    expect(created.status).toBe(201)
+    expect(created.body.active).toBe(false)
+    expect((await call(propose, { body })).status).toBe(409)
+    let g = await call(goals, {})
+    expect(g.body.current).toBeNull()
+    expect(g.body.pending).toHaveLength(1)
+    const approved = await call(decide, { params: { id: created.body.version.id }, body: { decision: 'APPROVED' } })
+    expect(approved.status).toBe(200)
+    expect((await call(decide, { params: { id: created.body.version.id }, body: { decision: 'REJECTED' } })).status).toBe(409)
+    g = await call(goals, {})
+    // Effective in the future: today's goal is unchanged; history is kept.
+    expect(g.body.current).toBeNull()
+    expect(g.body.history[0].status).toBe('APPROVED')
+    expect(state.audit.map(a => a.actionType)).toEqual(['PROPOSE', 'APPROVE'])
+    expect(state.audit.every(a => a.resource === 'BUSINESS_GOALS')).toBe(true)
+  })
+
+  it('answers recognised advisor questions from clinic records and only sends aggregates to the AI', async () => {
+    const advisor = await route('post', '/advisor')
+    const r = await call(advisor, { body: { question: 'How did we perform yesterday?' } })
+    expect(r.status).toBe(200)
+    expect(r.body.basis).toBe('CLINIC_RECORDS')
+    expect(r.body.links[0]).toMatchObject({ section: 'briefing', period: 'yesterday' })
+    expect(state.hosted).toHaveLength(0)
+    const open = await call(advisor, { body: { question: 'Should we open on Sundays?' } })
+    expect(open.body.basis).toBe('AI_FROM_AGGREGATES')
+    expect(state.hosted).toHaveLength(1)
+    expect(JSON.stringify(state.hosted[0])).not.toMatch(/Zephyrine|Secretname|\+256700000000|appt-1|pat-1/)
+  })
+
+  it('reports impact without treating potential value as earned', async () => {
+    const impact = await route('get', '/impact')
+    const r = await call(impact, { query: { month: '2026-11' } })
+    expect(r.status).toBe(200)
+    expect(r.body.attribution.deliveredValueUGX).toBe(0)
+    expect(r.body.attribution.collectedUGX).toBeNull()
+    expect(r.body.potential.note).toMatch(/not earned/)
+    expect(r.body.trend).toHaveLength(6)
+  })
+
+  it('withholds collections in financial intelligence when no payments are recorded', async () => {
+    const financial = await route('get', '/financial')
+    const r = await call(financial, { query: { startDate: '2026-11-01', endDate: '2026-11-30' } })
+    expect(r.status).toBe(200)
+    expect(r.body.collectedUGX).toBeNull()
+    expect(r.body.invoicedUGX).toBe(250000)
+    expect(r.body.collectionsExplanation).toMatch(/not shown rather than shown as zero/)
   })
 })

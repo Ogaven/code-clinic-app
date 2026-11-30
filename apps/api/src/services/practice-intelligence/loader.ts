@@ -1,6 +1,7 @@
 import type { PrismaClient } from '@prisma/client'
 import type { PiAppointment, PiInput, PiStatusEvent } from './analytics'
 import type { DoctorScheduleInput } from './schedule'
+import { BUSINESS_GOALS_KEY, goalsForRange, parseStore } from './goals'
 
 /** Bounded, read-only queries feeding the deterministic analytics. */
 type Db = Pick<PrismaClient, 'doctor' | 'appointment' | 'blockedTime' | 'specialDay' | 'auditLog' | 'patientActivity' |
@@ -137,6 +138,10 @@ export async function loadOverviewInput(db: Db, args: { startDate: string; endDa
       take: 10_000,
     }),
   ])
+  const store = parseStore((await db.appSetting.findUnique({ where: { key: BUSINESS_GOALS_KEY } }))?.value)
+  const closures = specialDays.map(s => ({ day: s.date.toISOString().slice(0, 10), type: s.type }))
+  const resolved = goalsForRange(args.startDate, args.endDate, store, goals, closures)
+  const dayGoals = new Map(resolved.days.map(d => [d.day, d.businessGoalUGX]))
   const statusEvents = await loadStatusEvents(db, appointments.map(a => a.id), new Date(start.getTime() - 30 * 86_400_000))
   return {
     startDate: args.startDate, endDate: args.endDate, now: args.now, doctorId: args.doctorId,
@@ -151,6 +156,7 @@ export async function loadOverviewInput(db: Db, args: { startDate: string; endDa
     pendingProductionCount,
     productionEntryAppointmentIds: new Set(entryLinks.map(e => e.appointmentId!).filter(Boolean)),
     goals,
+    dayGoals,
     treatmentPlans: plans.map(p => ({
       id: p.id, patientId: p.patientId, doctorId: p.doctorId, status: p.status, createdAt: p.createdAt,
       value: Math.max(0, p.quantity * p.costPerUnit - p.discount),

@@ -503,3 +503,55 @@ select.select-on-dark:not([multiple]):not([size]):not(.appearance-none) {
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23ffffff' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
 }
 select option { color: #111827; background-color: #ffffff; }
+
+/* ── AI Practice Intelligence: executive briefing ─────────────────────────── */
+.pi-hero {
+  background:
+    radial-gradient(1200px 420px at 100% 0%, rgba(34, 211, 238, 0.28), transparent 60%),
+    radial-gradient(700px 360px at 0% 100%, rgba(59, 130, 246, 0.30), transparent 65%),
+    linear-gradient(125deg, #070f33 0%, #13206b 38%, #1d3fb8 68%, #0b8fc0 100%);
+}
+.pi-orb {
+  position: relative;
+  border-radius: 9999px;
+  background: radial-gradient(circle at 32% 28%, #ffffff 0%, #a5f3fc 18%, #22d3ee 42%, #2563eb 72%, #1e1b4b 100%);
+  box-shadow: 0 0 0 1px rgba(255,255,255,.25) inset, 0 0 24px rgba(34,211,238,.65), 0 0 60px rgba(37,99,235,.45);
+  animation: piOrbPulse 4.5s ease-in-out infinite;
+}
+.pi-orb::before {
+  content: '';
+  position: absolute;
+  inset: -6px;
+  border-radius: inherit;
+  background: conic-gradient(from 0deg, transparent 0 55%, rgba(165,243,252,.9) 70%, transparent 85%);
+  -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 2px), #000 calc(100% - 1px));
+          mask: radial-gradient(farthest-side, transparent calc(100% - 2px), #000 calc(100% - 1px));
+  animation: piOrbSpin 6s linear infinite;
+}
+.pi-orb::after {
+  content: '';
+  position: absolute;
+  inset: 22%;
+  border-radius: inherit;
+  background: radial-gradient(circle, rgba(255,255,255,.95), rgba(255,255,255,0) 70%);
+  filter: blur(2px);
+  animation: piOrbCore 3.2s ease-in-out infinite;
+}
+@keyframes piOrbPulse { 0%, 100% { transform: scale(1); } 50% { transform: scale(1.06); } }
+@keyframes piOrbSpin { to { transform: rotate(360deg); } }
+@keyframes piOrbCore { 0%, 100% { opacity: .55; } 50% { opacity: 1; } }
+@keyframes piRise { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+.pi-rise { animation: piRise .45s cubic-bezier(.2,.7,.2,1) both; }
+.pi-glass {
+  background: rgba(255, 255, 255, 0.09);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+}
+.pi-glass-hover { transition: transform .2s ease, background-color .2s ease, border-color .2s ease, box-shadow .2s ease; }
+.pi-glass-hover:hover { transform: translateY(-2px); background: rgba(255,255,255,.15); border-color: rgba(165,243,252,.45); box-shadow: 0 10px 28px -12px rgba(8, 47, 73, .8); }
+.pi-glass-hover:focus-visible { outline: 2px solid #a5f3fc; outline-offset: 2px; }
+@media (prefers-reduced-motion: reduce) {
+  .pi-orb, .pi-orb::before, .pi-orb::after, .pi-rise { animation: none !important; }
+  .pi-glass-hover, .pi-glass-hover:hover { transition: none; transform: none; }
+}

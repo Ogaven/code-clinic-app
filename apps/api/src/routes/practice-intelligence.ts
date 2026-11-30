@@ -13,6 +13,14 @@ import {
   kampalaEndExclusive, kampalaStart, loadAppointments, loadDoctors, loadOverviewInput, loadStatusEvents,
 } from '../services/practice-intelligence/loader'
 import { completeHostedText } from '../ai-suite/agent/hosted-text'
+import { loadBriefing, loadGoalStore, loadUnscheduledTreatment } from '../services/practice-intelligence/briefing-loader'
+import {
+  BUSINESS_GOALS_KEY, GoalError, decideOverride, decideVersion, goalsForRange, impliedTotals, legacyDaily, parseStore,
+  proposeOverride, proposeVersion, versionForDay, type GoalStore,
+} from '../services/practice-intelligence/goals'
+import { isPeriod, type PeriodKey } from '../services/practice-intelligence/periods'
+import { loadDentistPerformance, loadExperience, loadFinancial, loadGrowth, loadImpact } from '../services/practice-intelligence/sections'
+import { SUGGESTED_QUESTIONS, aggregateContext, answerDeterministic, classifyQuestion, INTENT_PERIOD } from '../services/practice-intelligence/advisor'
 
 /**
  * AI Practice Intelligence API (administrators only).
@@ -129,9 +137,33 @@ router.get('/forecast', async (req, res) => {
   }
 })
 
+/**
+ * Communication preferences shown next to suggested patients, so staff
+ * contact patients only on channels they have agreed to.
+ */
+async function loadContactNotes(patientIds: string[]): Promise<Map<string, string>> {
+  const notes = new Map<string, string>()
+  if (!patientIds.length) return notes
+  const [patients, consent] = await Promise.all([
+    prisma.patient.findMany({ where: { id: { in: patientIds } }, select: { id: true, commsChannelPref: true } }),
+    prisma.consentLog.findMany({ where: { patientId: { in: patientIds } }, select: { patientId: true, channel: true, status: true, createdAt: true }, orderBy: { createdAt: 'desc' }, take: 5000 }),
+  ])
+  const label: Record<string, string> = { SMS: 'SMS', WHATSAPP: 'WhatsApp', EMAIL: 'email' }
+  for (const p of patients) {
+    const latest = new Map<string, string>()
+    for (const c of consent) if (c.patientId === p.id && !latest.has(c.channel)) latest.set(c.channel, c.status)
+    const optedOut = [...latest.entries()].filter(([, status]) => status === 'OPT_OUT').map(([ch]) => label[ch] ?? ch)
+    const parts: string[] = []
+    if (p.commsChannelPref) parts.push(`Prefers ${label[p.commsChannelPref] ?? p.commsChannelPref}`)
+    if (optedOut.length) parts.push(`Opted out of ${optedOut.join(' and ')}`)
+    if (parts.length) notes.set(p.id, parts.join('. '))
+  }
+  return notes
+}
+
 async function buildActionsPayload(doctorId: string | null, now: Date) {
   const context = await upcomingContext(doctorId, now)
-  const [waitlist, plans, recall, tasks] = await Promise.all([
+  const [waitlist, unscheduledData, recall, tasks, missedRows] = await Promise.all([
     prisma.waitlistEntry.findMany({
       where: { isActive: true, fulfilledAt: null, cancelledAt: null },
       select: {
@@ -140,17 +172,10 @@ async function buildActionsPayload(doctorId: string | null, now: Date) {
       },
       orderBy: [{ priority: 'desc' }, { requestedAt: 'asc' }], take: 100,
     }),
-    prisma.treatmentPlan.findMany({
-      where: { status: { in: ['Planned', 'In Progress'] }, ...(doctorId ? { doctorId } : {}) },
-      select: {
-        id: true, patientId: true, doctorId: true, serviceId: true, status: true, quantity: true, costPerUnit: true, discount: true, createdAt: true, toothNumber: true,
-        patient: { select: { firstName: true, lastName: true } },
-        appointments: { where: { startAt: { gte: now } }, select: { status: true } },
-      },
-      orderBy: { createdAt: 'desc' }, take: 300,
-    }),
+    loadUnscheduledTreatment(prisma, now, doctorId),
     prisma.patient.findMany({
       where: {
+        isActive: true,
         recallStatus: { in: ['DUE', 'OVERDUE_30', 'OVERDUE_90'] },
         appointments: { none: { startAt: { gte: now }, status: { notIn: ['CANCELLED', 'CANCELLED_RESCHEDULED', 'NO_SHOW'] } } },
       },
@@ -162,19 +187,34 @@ async function buildActionsPayload(doctorId: string | null, now: Date) {
       select: { id: true, entityId: true, approvalStatus: true, status: true, assignedToId: true },
       orderBy: { createdAt: 'desc' }, take: 500,
     }),
+    // Missed appointments in the last 30 days.
+    prisma.appointment.findMany({
+      where: { status: 'NO_SHOW', startAt: { gte: new Date(now.getTime() - 30 * DAY), lt: now }, ...(doctorId ? { doctorId } : {}) },
+      select: {
+        id: true, patientId: true, doctorId: true, startAt: true, endAt: true,
+        patient: { select: { firstName: true, lastName: true, isActive: true } }, service: { select: { name: true } },
+      },
+      orderBy: { startAt: 'desc' }, take: 200,
+    }),
   ])
-  const serviceIds = [...new Set(plans.map(p => p.serviceId).filter((x): x is string => Boolean(x)))]
-  const services = serviceIds.length ? await prisma.service.findMany({ where: { id: { in: serviceIds } }, select: { id: true, name: true } }) : []
-  const serviceNames = new Map(services.map(s => [s.id, s.name]))
-  const unscheduled = plans
-    .filter(p => !p.appointments.some(a => occupiesTime(a.status)))
-    .map(p => ({
-      id: p.id, patientId: p.patientId, doctorId: p.doctorId, status: p.status, createdAt: p.createdAt,
-      patientName: `${p.patient.firstName} ${p.patient.lastName}`.trim(),
-      value: Math.max(0, p.quantity * p.costPerUnit - p.discount),
-      label: `${(p.serviceId && serviceNames.get(p.serviceId)) || 'treatment'}${p.toothNumber ? ` (tooth ${p.toothNumber})` : ''}`,
+  // Do not suggest rebooking a patient who already has a later booking (prevents duplicate appointments).
+  const laterBookings = missedRows.length ? await prisma.appointment.findMany({
+    where: { patientId: { in: [...new Set(missedRows.map(m => m.patientId))] }, startAt: { gte: new Date(now.getTime() - 30 * DAY) }, status: { notIn: ['CANCELLED', 'CANCELLED_RESCHEDULED', 'RESCHEDULED', 'NO_SHOW', 'IMPORTED'] } },
+    select: { patientId: true, startAt: true },
+  }) : []
+  const seenMissed = new Set<string>()
+  const missed = missedRows
+    .filter(m => m.patient.isActive !== false && !laterBookings.some(l => l.patientId === m.patientId && l.startAt > m.startAt))
+    .filter(m => (seenMissed.has(m.patientId) ? false : (seenMissed.add(m.patientId), true)))
+    .map(m => ({
+      appointmentId: m.id, patientId: m.patientId, patientName: `${m.patient.firstName} ${m.patient.lastName}`.trim(),
+      serviceName: m.service.name, doctorId: m.doctorId, startAt: m.startAt,
+      durationMins: Math.max(15, Math.round((m.endAt.getTime() - m.startAt.getTime()) / 60_000)),
     }))
-    .filter(p => p.value > 0)
+  const unscheduled = unscheduledData.rows
+  const contactNotes = await loadContactNotes([...new Set([
+    ...waitlist.map(w => w.patientId), ...unscheduled.map(u => u.patientId), ...recall.map(r => r.id), ...missed.map(m => m.patientId),
+  ])])
   const actions = buildActions({
     now, gaps: context.gaps, upcoming: context.upcoming, doctorDays: context.doctorDays,
     waitlist: waitlist.map(w => ({
@@ -182,8 +222,10 @@ async function buildActionsPayload(doctorId: string | null, now: Date) {
       serviceName: w.service.name, durationMins: w.service.durationMins, preferredDoctorId: w.preferredDoctorId,
       preferredDateFrom: w.preferredDateFrom, preferredDateTo: w.preferredDateTo, requestedAt: w.requestedAt,
     })),
-    treatmentPlans: unscheduled,
+    treatmentPlans: unscheduled.map(u => ({ ...u, label: u.followUpAt && u.followUpAt.getTime() <= now.getTime() ? `${u.label}, agreed follow-up date reached` : u.label })),
     recall: recall.map(r => ({ patientId: r.id, patientName: `${r.firstName} ${r.lastName}`.trim(), recallStatus: r.recallStatus })),
+    missed,
+    contactNotes,
   })
   const taskByKey = new Map<string, typeof tasks[number]>()
   for (const t of tasks) if (!taskByKey.has(t.entityId)) taskByKey.set(t.entityId, t)
@@ -195,8 +237,12 @@ async function buildActionsPayload(doctorId: string | null, now: Date) {
       openMinutes: context.gaps.filter(g => g.startAt < now.getTime() + 7 * DAY).reduce((s, g) => s + g.minutes, 0),
       unscheduledTreatmentUGX: unscheduled.reduce((s, p) => s + p.value, 0),
       unscheduledTreatments: unscheduled.length,
+      acceptedUnscheduled: unscheduledData.summary.acceptedCount,
+      acceptedUnscheduledUGX: unscheduledData.summary.acceptedUGX,
+      onHoldUntilFollowUp: unscheduledData.summary.onHoldCount,
       activeWaitlist: waitlist.length,
       recallWithoutBooking: recall.length,
+      missedNotRebooked: missed.length,
     },
     autonomousActionsEnabled: false as const,
   }
@@ -458,6 +504,245 @@ router.post('/explain', async (req, res) => {
   } catch (error) {
     console.error('[PracticeIntelligence] explanation failed:', (error as Error)?.message)
     res.status(503).json({ error: 'The explanation is unavailable right now. All figures above remain valid.' })
+  }
+})
+
+// ── Executive briefing ──────────────────────────────────────────────────────
+
+router.get('/briefing', async (req, res) => {
+  const period = isPeriod(req.query.period) ? req.query.period : 'today'
+  try {
+    res.json(await loadBriefing(prisma, period, new Date(), doctorParam(req.query.doctorId)))
+  } catch (error) {
+    console.error('[PracticeIntelligence] briefing failed:', error)
+    res.status(500).json({ error: 'Unable to prepare the briefing' })
+  }
+})
+
+// ── Business Goals ──────────────────────────────────────────────────────────
+
+const actorName = async (userId: string) => {
+  const u = await prisma.user.findUnique({ where: { id: userId }, select: { firstName: true, lastName: true } })
+  return u ? `${u.firstName} ${u.lastName}`.trim() : 'Administrator'
+}
+
+/**
+ * Read-modify-write of the goal store under a row lock, so two
+ * administrators cannot overwrite each other's changes.
+ */
+async function mutateGoals<T>(userId: string, change: (store: GoalStore) => { store: GoalStore; result: T; audit: { action: string; notes: string; before?: unknown; after?: unknown } }): Promise<T> {
+  return prisma.$transaction(async tx => {
+    await tx.appSetting.upsert({ where: { key: BUSINESS_GOALS_KEY }, create: { key: BUSINESS_GOALS_KEY, value: JSON.stringify({ versions: [], overrides: [] }) }, update: {} })
+    const rows = await tx.$queryRaw<{ value: string }[]>`SELECT value FROM app_settings WHERE key = ${BUSINESS_GOALS_KEY} FOR UPDATE`
+    const { store, result, audit } = change(parseStore(rows[0]?.value))
+    await tx.appSetting.update({ where: { key: BUSINESS_GOALS_KEY }, data: { value: JSON.stringify(store) } })
+    await tx.auditLog.create({ data: {
+      userId, action: audit.action, resource: 'BUSINESS_GOALS', resourceId: BUSINESS_GOALS_KEY,
+      entityType: 'BUSINESS_GOALS', entityId: BUSINESS_GOALS_KEY, actionType: audit.action,
+      fieldChanges: JSON.stringify({ before: audit.before ?? null, after: audit.after ?? null }), notes: audit.notes,
+    } })
+    return result
+  })
+}
+
+function goalErrorResponse(res: import('express').Response, error: unknown, fallback: string) {
+  if (error instanceof GoalError) return res.status(error.status).json({ error: error.message })
+  console.error('[PracticeIntelligence] goals:', error)
+  return res.status(500).json({ error: fallback })
+}
+
+router.get('/goals', async (_req, res) => {
+  const now = new Date()
+  const day = today(now)
+  try {
+    const { store, legacy } = await loadGoalStore(prisma)
+    const current = versionForDay(store, day)
+    const daily = current?.dailyProductionUGX ?? legacyDaily(legacy)
+    const specials = await prisma.specialDay.findMany({
+      where: { date: { gte: new Date(day + 'T00:00:00.000Z'), lt: new Date(Date.parse(day + 'T00:00:00.000Z') + 120 * DAY) } },
+      select: { date: true, type: true, note: true }, orderBy: { date: 'asc' },
+    })
+    const monthEnd = new Date(Date.UTC(Number(day.slice(0, 4)), Number(day.slice(5, 7)), 0)).toISOString().slice(0, 10)
+    const month = goalsForRange(`${day.slice(0, 7)}-01`, monthEnd, store, legacy, specials.map(s => ({ day: s.date.toISOString().slice(0, 10), type: s.type, note: s.note })))
+    res.json({
+      today: day,
+      source: current ? 'VERSION' : daily ? 'LEGACY' : 'NONE',
+      current: current ?? null,
+      upcoming: store.versions.filter(v => v.status === 'APPROVED' && v.effectiveFrom > day).sort((a, b) => a.effectiveFrom.localeCompare(b.effectiveFrom))[0] ?? null,
+      dailyProductionUGX: daily,
+      targets: current?.targets ?? null,
+      implied: daily ? impliedTotals(daily, day) : null,
+      monthGoalAfterClosuresUGX: month.totalUGX,
+      legacy,
+      pending: store.versions.filter(v => v.status === 'PENDING'),
+      history: [...store.versions].sort((a, b) => b.proposedAt.localeCompare(a.proposedAt)),
+      overrides: [...store.overrides].sort((a, b) => b.date.localeCompare(a.date)),
+      upcomingClosures: specials.filter(s => s.type === 'DAY_OFF').map(s => ({ date: s.date.toISOString().slice(0, 10), note: s.note })),
+    })
+  } catch (error) {
+    console.error('[PracticeIntelligence] goals failed:', error)
+    res.status(500).json({ error: 'Unable to load business goals' })
+  }
+})
+
+const amount = z.number().int().min(0).max(1_000_000_000)
+const percentField = z.number().min(0).max(100).nullable()
+const versionSchema = z.object({
+  effectiveFrom: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  dailyProductionUGX: z.array(amount).length(7),
+  targets: z.object({
+    treatmentAcceptancePercent: percentField,
+    attendancePercent: percentField,
+    capacityUtilisationPercent: percentField,
+    satisfactionRating: z.number().min(1).max(5).nullable(),
+    collectionPercent: percentField,
+  }).strict(),
+  note: z.string().trim().max(500).nullable().optional(),
+}).strict()
+
+router.post('/goals/versions', async (req, res) => {
+  const parsed = versionSchema.safeParse(req.body)
+  if (!parsed.success || !isValidKampalaCalendarDate(parsed.data.effectiveFrom)) return res.status(400).json({ error: 'Provide a valid effective date, seven whole UGX daily goals and targets within range' })
+  const now = new Date()
+  try {
+    const name = await actorName(req.user!.id)
+    const version = await mutateGoals(req.user!.id, store => {
+      const r = proposeVersion(store, { ...parsed.data, note: parsed.data.note ?? null }, { id: req.user!.id, name }, today(now), now)
+      return { store: r.store, result: r.version, audit: { action: 'PROPOSE', notes: 'Business goal change proposed; not active until approved', after: r.version } }
+    })
+    res.status(201).json({ version, active: false })
+  } catch (error) { goalErrorResponse(res, error, 'Unable to propose the goal change') }
+})
+
+const decisionSchema = z.object({ decision: z.enum(['APPROVED', 'REJECTED']), note: z.string().trim().max(500).optional() }).strict()
+
+router.post('/goals/versions/:id/decision', async (req, res) => {
+  const parsed = decisionSchema.safeParse(req.body)
+  if (!parsed.success) return res.status(400).json({ error: 'Decision must be APPROVED or REJECTED' })
+  const now = new Date()
+  try {
+    const name = await actorName(req.user!.id)
+    const version = await mutateGoals(req.user!.id, store => {
+      const r = decideVersion(store, req.params.id, parsed.data.decision, parsed.data.note ?? null, { id: req.user!.id, name }, today(now), now)
+      return { store: r.store, result: r.version, audit: { action: parsed.data.decision === 'APPROVED' ? 'APPROVE' : 'REJECT', notes: `Business goal change ${parsed.data.decision.toLowerCase()} by management, effective ${r.version.effectiveFrom}`, after: r.version } }
+    })
+    res.json({ version })
+  } catch (error) { goalErrorResponse(res, error, 'Unable to record the decision') }
+})
+
+const overrideSchema = z.object({
+  date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  goalUGX: amount,
+  reason: z.string().trim().min(3).max(300),
+}).strict()
+
+router.post('/goals/overrides', async (req, res) => {
+  const parsed = overrideSchema.safeParse(req.body)
+  if (!parsed.success || !isValidKampalaCalendarDate(parsed.data.date)) return res.status(400).json({ error: 'Provide a valid date, a whole UGX goal and a reason' })
+  const now = new Date()
+  try {
+    const name = await actorName(req.user!.id)
+    const override = await mutateGoals(req.user!.id, store => {
+      const r = proposeOverride(store, parsed.data, { id: req.user!.id, name }, today(now), now)
+      return { store: r.store, result: r.override, audit: { action: 'PROPOSE', notes: `Day goal override proposed for ${r.override.date}; not active until approved`, after: r.override } }
+    })
+    res.status(201).json({ override, active: false })
+  } catch (error) { goalErrorResponse(res, error, 'Unable to propose the day goal') }
+})
+
+router.post('/goals/overrides/:id/decision', async (req, res) => {
+  const parsed = decisionSchema.safeParse(req.body)
+  if (!parsed.success) return res.status(400).json({ error: 'Decision must be APPROVED or REJECTED' })
+  const now = new Date()
+  try {
+    const name = await actorName(req.user!.id)
+    const override = await mutateGoals(req.user!.id, store => {
+      const r = decideOverride(store, req.params.id, parsed.data.decision, { id: req.user!.id, name }, today(now), now)
+      return { store: r.store, result: r.override, audit: { action: parsed.data.decision === 'APPROVED' ? 'APPROVE' : 'REJECT', notes: `Day goal override for ${r.override.date} ${parsed.data.decision.toLowerCase()}`, after: r.override } }
+    })
+    res.json({ override })
+  } catch (error) { goalErrorResponse(res, error, 'Unable to record the decision') }
+})
+
+// ── Workspace sections ──────────────────────────────────────────────────────
+
+const monthParam = (value: unknown, now: Date) => (typeof value === 'string' && /^\d{4}-(0[1-9]|1[0-2])$/.test(value) ? value : today(now).slice(0, 7))
+
+router.get('/impact', async (req, res) => {
+  const now = new Date()
+  try {
+    res.json(await loadImpact(prisma, monthParam(req.query.month, now), now))
+  } catch (error) {
+    console.error('[PracticeIntelligence] impact failed:', error)
+    res.status(500).json({ error: 'Unable to measure intelligence impact' })
+  }
+})
+
+function sectionRoute(path: string, loader: (startDate: string, endDate: string, now: Date) => Promise<unknown>, label: string) {
+  router.get(path, async (req, res) => {
+    const range = parseRange(req.query)
+    if ('error' in range) return res.status(400).json({ error: range.error })
+    try {
+      res.json(await loader(range.startDate, range.endDate, new Date()))
+    } catch (error) {
+      console.error(`[PracticeIntelligence] ${label} failed:`, error)
+      res.status(500).json({ error: `Unable to load ${label}` })
+    }
+  })
+}
+sectionRoute('/financial', (s, e, n) => loadFinancial(prisma, s, e, n), 'financial intelligence')
+sectionRoute('/experience', (s, e, n) => loadExperience(prisma, s, e, n), 'patient experience')
+sectionRoute('/growth', (s, e, n) => loadGrowth(prisma, s, e, n), 'patient growth')
+sectionRoute('/dentists', (s, e, n) => loadDentistPerformance(prisma, s, e, n), 'dentist performance')
+
+// ── Ask Your Advisor ────────────────────────────────────────────────────────
+
+const advisorSchema = z.object({ question: z.string().trim().min(3).max(500) }).strict()
+
+router.get('/advisor/suggestions', (_req, res) => { res.json({ questions: SUGGESTED_QUESTIONS }) })
+
+router.post('/advisor', async (req, res) => {
+  const parsed = advisorSchema.safeParse(req.body)
+  if (!parsed.success) return res.status(400).json({ error: 'Ask a question of 3 to 500 characters' })
+  const now = new Date()
+  const intent = classifyQuestion(parsed.data.question)
+  const period: PeriodKey = INTENT_PERIOD[intent]
+  try {
+    const briefing = await loadBriefing(prisma, period, now)
+    const ctx: Parameters<typeof answerDeterministic>[1] = { briefing }
+    if (intent === 'below-target') {
+      const o = computePracticeOverview(await loadOverviewInput(prisma, { startDate: briefing.startDate, endDate: briefing.endDate, doctorId: null, now }))
+      ctx.findings = o.findings.map(f => ({ title: f.title, metric: f.metric, detail: f.detail, severity: f.severity }))
+    }
+    if (intent === 'dentist-time') ctx.dentists = (await loadDentistPerformance(prisma, briefing.startDate, briefing.endDate, now)).dentists
+    if (intent === 'impact') ctx.impact = await loadImpact(prisma, today(now).slice(0, 7), now)
+    const answer = answerDeterministic(intent, ctx)
+    if (answer) return res.json(answer)
+    // Genuine reasoning needed: aggregate figures only, through the central provider router.
+    try {
+      const result = await completeHostedText({
+        workload: 'PRACTICE_INSIGHTS',
+        channel: 'STAFF',
+        instructions: 'You are a business advisor to a dental clinic owner. Answer the question in at most five short sentences of plain English, using ONLY the aggregate figures provided. Never invent numbers, patients or causes; say "associated with" rather than claiming causation. If the figures cannot answer the question, say so and suggest which Practice Intelligence section to open. Never recommend actions that compromise clinical care.',
+        messages: [{ role: 'user', content: `Question: ${parsed.data.question}\n\nAggregate figures for ${briefing.label.toLowerCase()} (${briefing.startDate} to ${briefing.endDate}): ${JSON.stringify(aggregateContext(briefing))}` }],
+        maxOutputTokens: 350,
+      })
+      return res.json({
+        intent, period, basis: 'AI_FROM_AGGREGATES',
+        answer: result.text.split(/\n+/).map(l => l.trim()).filter(Boolean),
+        figures: [{ label: briefing.hero.label, value: `UGX ${briefing.hero.valueUGX.toLocaleString('en-US')}` }],
+        links: [{ label: 'Open the briefing', section: 'briefing', period }],
+      })
+    } catch {
+      return res.json({
+        intent, period, basis: 'CLINIC_RECORDS',
+        answer: ["I can answer questions about performance, goals, dentist time, today's priorities and the value of Practice Intelligence. Try one of the suggested questions."],
+        figures: [], links: [{ label: 'Open the briefing', section: 'briefing', period }],
+      })
+    }
+  } catch (error) {
+    console.error('[PracticeIntelligence] advisor failed:', error)
+    res.status(500).json({ error: 'The advisor is unavailable right now' })
   }
 })
 

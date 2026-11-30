@@ -9,7 +9,6 @@ export default function SettingsPage() {
   const [weekdayGoal, setWeekdayGoal] = useState('')
   const [saturdayGoal, setSaturdayGoal] = useState('')
   const [goalMessage, setGoalMessage] = useState('')
-  const [savingGoals, setSavingGoals] = useState(false)
 
   useEffect(() => {
     const stored = localStorage.getItem('cc_user')
@@ -38,33 +37,11 @@ export default function SettingsPage() {
       {user.role === 'ADMIN' ? (
         <>
         <section className="rounded-2xl border border-gray-100 bg-white p-6 shadow-sm dark:border-white/10 dark:bg-white/5">
-          <h3 className="font-semibold text-clinic-navy dark:text-white">Daily production goals</h3>
-          <p className="mt-1 text-xs text-gray-500">Manager-defined UGX goals, independent of appointment volume. These are targets, not recorded production.</p>
-          <form className="mt-4 space-y-3" onSubmit={async e => {
-            e.preventDefault()
-            const valid = (value: string) => /^\d+$/.test(value) && Number.isSafeInteger(Number(value)) && Number(value) <= 1_000_000_000
-            if (!valid(weekdayGoal) || !valid(saturdayGoal)) { setGoalMessage('Enter valid whole UGX amounts for both days'); return }
-            const token = localStorage.getItem('cc_token')
-            if (!token) { setGoalMessage('Sign in to save goals'); return }
-            setSavingGoals(true); setGoalMessage('')
-            try {
-              const response = await fetch('/api-proxy/scheduling/practice-production-goals', {
-                method: 'PUT', headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
-                body: JSON.stringify({ weekdayProductionGoalUGX: Number(weekdayGoal), saturdayProductionGoalUGX: Number(saturdayGoal) }),
-              })
-              setGoalMessage(response.ok ? 'Production goals saved' : 'Unable to save production goals')
-            } catch { setGoalMessage('Unable to save production goals') }
-            finally { setSavingGoals(false) }
-          }}>
-            <label className="block text-xs font-semibold text-gray-600 dark:text-slate-300">Monday–Friday daily goal (UGX)
-              <input type="number" min="0" max="1000000000" step="1" required value={weekdayGoal} onChange={e => setWeekdayGoal(e.target.value)} className="mt-1 w-full rounded-lg border border-gray-200 bg-transparent p-2 text-sm dark:border-white/20" />
-            </label>
-            <label className="block text-xs font-semibold text-gray-600 dark:text-slate-300">Saturday daily goal (UGX)
-              <input type="number" min="0" max="1000000000" step="1" required value={saturdayGoal} onChange={e => setSaturdayGoal(e.target.value)} className="mt-1 w-full rounded-lg border border-gray-200 bg-transparent p-2 text-sm dark:border-white/20" />
-            </label>
-            <button disabled={savingGoals} type="submit" className="rounded-lg bg-clinic-navy px-4 py-2 text-sm font-semibold text-white disabled:opacity-50">{savingGoals ? 'Saving…' : 'Save production goals'}</button>
-            {goalMessage && <p role="status" className="text-xs text-gray-600 dark:text-slate-300">{goalMessage}</p>}
-          </form>
+          <h3 className="font-semibold text-clinic-navy dark:text-white">Business goals</h3>
+          <p className="mt-1 text-xs text-gray-500">Daily production goals for each working day, plus acceptance, attendance, capacity, satisfaction and collection targets. Changes take effect on a chosen date after management approval, and past reports keep the goals that applied at the time.</p>
+          {(weekdayGoal || saturdayGoal) && <p className="mt-3 text-xs text-gray-600 dark:text-slate-300">Original goals on record: Monday–Friday UGX {Number(weekdayGoal || 0).toLocaleString()}, Saturday UGX {Number(saturdayGoal || 0).toLocaleString()}.</p>}
+          <Link href="/practice-intelligence?period=month#goals" className="mt-4 inline-flex rounded-lg bg-clinic-navy px-4 py-2 text-sm font-semibold text-white">Open Business Goals</Link>
+          {goalMessage && <p role="status" className="mt-2 text-xs text-gray-600 dark:text-slate-300">{goalMessage}</p>}
         </section>
         <section className="bg-white dark:bg-white/5 rounded-2xl shadow-sm border border-gray-100 dark:border-white/10 p-6">
           <h3 className="font-semibold text-clinic-navy dark:text-white mb-1">Practice Administration</h3>
