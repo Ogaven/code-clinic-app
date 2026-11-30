@@ -477,6 +477,9 @@ router.get('/ai-usage', requireAuth, adminOnly, async (req, res) => {
         requests,
         failedRequests,
         localReplies,
+        publicProviderFallbackAttempts: byWorkloadModelRaw
+          .filter(row => row.workload === 'PUBLIC_GUIDANCE_FALLBACK')
+          .reduce((sum, row) => sum + row._count._all, 0),
         inputTokens:          sum.inputTokens ?? 0,
         cachedInputTokens:    sum.cachedInputTokens ?? 0,
         outputTokens:         sum.outputTokens ?? 0,

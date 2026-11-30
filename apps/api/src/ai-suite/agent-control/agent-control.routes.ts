@@ -49,7 +49,9 @@ router.patch('/agents/provider-routing', adminOnly, async (req, res) => {
 
 router.post('/agents/public-service-guidance', adminOnly, async (req, res) => {
   if (Object.keys(req.body ?? {}).length) return res.status(400).json({ error: 'This fixed public request accepts no input' })
-  if (!(await readSarahRouting()).publicDeepSeek || getAiProviderConfiguration().deepseekModel !== 'deepseek-flash') {
+  const provider = getAiProviderConfiguration()
+  if (!provider.enabled || !provider.deepseekConfigured || provider.deepseekModel !== 'deepseek-flash' ||
+      !(await readSarahRouting()).publicDeepSeek) {
     return res.status(503).json({ error: 'Public hosted routing is disabled' })
   }
   try {

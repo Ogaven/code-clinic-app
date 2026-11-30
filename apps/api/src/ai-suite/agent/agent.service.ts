@@ -2810,12 +2810,18 @@ export async function getAgentReplyV2OpenAI(
       }
     }
 
+    const patientIsMinor = !isPlaceholderName && patient?.dob ? isMinor(patient.dob) : false
+    const bookingState = getBookingState(from).state
+    const availabilityEnquiry = isRoutineAvailabilityQuestion(latestMessage, bookingState)
+    routedRoutine = supportsPublicFaq && !handoffNote && !patientIsMinor &&
+      (availabilityEnquiry || isRoutineServiceQuestion(latestMessage, bookingState)) &&
+      (await readSarahRouting()).routineLuna
+    if (routedRoutine) selectedModel = 'gpt-5.6-luna'
     const [guardianContext, patientContextSummary] = await Promise.all([
-      patient ? getGuardianDependentsContext(patient.id) : Promise.resolve(''),
-      patient ? buildPatientContextSummary(patient.id) : Promise.resolve(''),
+      patient && !routedRoutine ? getGuardianDependentsContext(patient.id) : Promise.resolve(''),
+      patient && !routedRoutine ? buildPatientContextSummary(patient.id) : Promise.resolve(''),
     ])
 
-    const patientIsMinor = !isPlaceholderName && patient?.dob ? isMinor(patient.dob) : false
     let minorPatientContext = ''
     if (patient && patientIsMinor) {
       const nokName   = patient.nextOfKinName
@@ -2854,12 +2860,6 @@ export async function getAgentReplyV2OpenAI(
       ? allHours.map(h => `${DAY_NAMES[h.dayOfWeek]}: ${h.isOpen ? `${h.openTime} – ${h.closeTime}` : 'Closed'}`).join('\n')
       : '(clinic hours not configured)'
 
-    const bookingState = getBookingState(from).state
-    const availabilityEnquiry = isRoutineAvailabilityQuestion(latestMessage, bookingState)
-    routedRoutine = supportsPublicFaq && !handoffNote && !patientIsMinor &&
-      (availabilityEnquiry || isRoutineServiceQuestion(latestMessage, bookingState)) &&
-      (await readSarahRouting()).routineLuna
-    if (routedRoutine) selectedModel = 'gpt-5.6-luna'
     const routineTools = availabilityEnquiry ? ['search_services', 'check_availability'] : ['search_services']
     const permittedTools = routedRoutine
       ? OPENAI_V2_TOOLS.filter(tool => routineTools.includes(tool.name))
@@ -2977,7 +2977,18 @@ export async function getAgentReplyV2OpenAI(
     const shownSlots: AvailableSlot[] = []
     const allToolRecords: ToolRecord[] = []
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    let input: any[] = [
+    let input: any[] = routedRoutine ? [
+      { role: 'system', content: [
+        'You are Sarah, Code Clinic’s warm and professional dental receptionist in Kampala. Reply briefly in the language of the question.',
+        'This is a read-only service enquiry. Use search_services to verify all clinic services and prices. Only quote a price when the tool confirms it. Never invent clinic details or give clinical advice.',
+        availabilityEnquiry
+          ? 'Find the requested service with search_services, then check_availability with its service ID. Offer only the exact slots returned. Do not confirm, change or cancel a booking.'
+          : 'Answer only the question asked. Never claim a booking was made or quote availability.',
+        'If the tools cannot verify an answer, say reception can help. Do not ask for a name, clinical details, or contact information.',
+        OPENAI_REPLY_TAG_INSTRUCTION,
+      ].join('\n') },
+      { role: 'user', content: latestMessage },
+    ] : [
       { role: 'system', content: SARAH_V2_SYSTEM_BASE },
       { role: 'system', content: dynamicSystemPrompt },
       { role: 'system', content: OPENAI_REPLY_TAG_INSTRUCTION },

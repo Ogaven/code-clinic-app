@@ -17,6 +17,7 @@ type ResponseUsage = {
   completion_tokens?: number
   total_tokens?: number
   input_tokens_details?: { cached_tokens?: number }
+  prompt_cache_hit_tokens?: number
   prompt_tokens_details?: { cached_tokens?: number }
   output_tokens_details?: { reasoning_tokens?: number }
   completion_tokens_details?: { reasoning_tokens?: number }
@@ -48,7 +49,7 @@ export async function trackProviderUsage<T>(attribution: Attribution, request: (
           provider: attribution.provider ?? 'openai',
           durationMs: Math.round(performance.now() - started),
           inputTokens,
-          cachedInputTokens: usage?.input_tokens_details?.cached_tokens ?? usage?.prompt_tokens_details?.cached_tokens ?? 0,
+          cachedInputTokens: Math.min(inputTokens, Math.max(0, usage?.input_tokens_details?.cached_tokens ?? usage?.prompt_cache_hit_tokens ?? usage?.prompt_tokens_details?.cached_tokens ?? 0)),
           outputTokens,
           reasoningTokens: usage?.output_tokens_details?.reasoning_tokens ?? usage?.completion_tokens_details?.reasoning_tokens ?? 0,
           totalTokens: usage?.total_tokens ?? inputTokens + outputTokens,

@@ -192,6 +192,20 @@ describe('getAgentReplyV2OpenAI — shared runtime used by every patient channel
     },
   )
 
+  it('omits earlier conversation text from standalone routine enquiries', async () => {
+    prismaMock.aiMessage.findMany.mockResolvedValueOnce([
+      { role: 'USER', content: 'Synthetic earlier private context' },
+      { role: 'AGENT', content: 'Earlier reply' },
+    ])
+    responsesCreate.mockResolvedValueOnce({ output: [], output_text: 'Reception can help.' })
+    const { getAgentReplyV2OpenAI } = await import('../ai-suite/agent/agent.service')
+    await getAgentReplyV2OpenAI('synthetic-history', 'synthetic-sender', 'How much does dental cleaning cost?', 'INSTAGRAM')
+    const call = responsesCreate.mock.calls[0][0]
+    expect(call.input).toHaveLength(2)
+    expect(JSON.stringify(call.input)).not.toContain('Synthetic earlier private context')
+    expect(call.input[1]).toEqual({ role: 'user', content: 'How much does dental cleaning cost?' })
+  })
+
   it('records one provider usage event without including message text', async () => {
     responsesCreate.mockResolvedValueOnce({
       output: [], output_text: 'Provider output stays out of usage records',
