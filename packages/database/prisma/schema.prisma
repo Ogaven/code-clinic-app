@@ -904,6 +904,9 @@ model AiUsageLog {
   conversationId    String?
   conversation      AiConversation? @relation(fields: [conversationId], references: [id], onDelete: SetNull)
   channel           String   // WHATSAPP | SMS | VOICE | WEBSITE | FACEBOOK | INSTAGRAM
+  provider          String?
+  workload          String?
+  durationMs        Int?
   model             String
   inputTokens       Int      @default(0)
   cachedInputTokens Int      @default(0)

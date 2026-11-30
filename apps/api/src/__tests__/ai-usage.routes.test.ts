@@ -73,6 +73,9 @@ function inRange(row: Row, where: any): boolean {
   if (where?.createdAt?.gte && row.createdAt < where.createdAt.gte) return false
   if (where?.createdAt?.lt && row.createdAt >= where.createdAt.lt) return false
   if (where?.succeeded !== undefined && row.succeeded !== where.succeeded) return false
+  if (typeof where?.model === 'string' && row.model !== where.model) return false
+  if (where?.model?.not === row.model) return false
+  if (where?.workload?.not === null) return false // Seed represents legacy rows.
   return true
 }
 

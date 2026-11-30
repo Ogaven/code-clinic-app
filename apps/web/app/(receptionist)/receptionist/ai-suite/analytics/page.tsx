@@ -84,7 +84,7 @@ interface Analytics {
 
 type AiUsageRange = 'today' | '7d' | '30d' | '90d' | 'month' | 'prev_month' | 'custom'
 
-interface AiUsageDayPoint { day: string; requests: number; totalTokens: number }
+interface AiUsageDayPoint { day: string; requests: number; totalTokens: number; estimatedCostUsd?: number }
 interface AiUsageChannelPoint { channel: string; requests: number; totalTokens: number }
 interface AiUsage {
   range: AiUsageRange
@@ -93,6 +93,7 @@ interface AiUsage {
   totals: {
     requests: number
     failedRequests: number
+    localReplies?: number
     inputTokens: number
     cachedInputTokens: number
     outputTokens: number
@@ -105,6 +106,15 @@ interface AiUsage {
   byDay: AiUsageDayPoint[]
   models: string[]
   unpricedModels?: string[]
+  budget?: { targetsUsd: { openai: number; deepseek: number; total: number }; combinedRemainingUsd: number | null }
+  byWorkloadModel?: {
+    provider: string | null
+    workload: string
+    model: string
+    requests: number
+    averageDurationMs: number | null
+    estimatedCostUsd: number | null
+  }[]
   cost: { value: number; currency: string; source: string }
 }
 
@@ -370,13 +380,13 @@ function MetaWabaCard({ data, label }: { data: WabaUsage; label: string }) {
 
 function TokenBarChart({ points }: { points: AiUsageDayPoint[] }) {
   if (!points.length) return <p className="text-xs text-gray-300 dark:text-white/20 italic">No usage data in this range</p>
-  const max = Math.max(...points.map(p => p.totalTokens), 1)
+  const max = Math.max(...points.map(p => p.estimatedCostUsd ?? 0), 0.0001)
   return (
     <div className="flex items-end gap-[2px] h-8 w-full">
       {points.map((p, i) => {
-        const h = Math.max(2, Math.round((p.totalTokens / max) * 32))
+        const h = Math.max(2, Math.round(((p.estimatedCostUsd ?? 0) / max) * 32))
         return (
-          <div key={i} title={`${p.day.slice(5)}: ${p.totalTokens.toLocaleString()} tokens (${p.requests} requests)`}
+          <div key={i} title={`${p.day.slice(5)}: estimated $${(p.estimatedCostUsd ?? 0).toFixed(4)} (${p.requests} requests)`}
             style={{ height: `${h}px`, flex: 1 }}
             className="rounded-sm bg-violet-400/60 dark:bg-violet-400/40 hover:bg-violet-500 transition-colors cursor-default" />
         )
@@ -463,7 +473,18 @@ function OpenAiUsageCard({
               </div>
             </div>
 
-            <TokenBarChart points={data.byDay} />
+            <div>
+              <p className="mb-1 text-xs text-gray-500">Estimated daily cost (Kampala time)</p>
+              <TokenBarChart points={data.byDay} />
+            </div>
+            {data.budget && (
+              <p className="text-xs text-gray-500">
+                Monthly application targets: OpenAI ${data.budget.targetsUsd.openai}, DeepSeek ${data.budget.targetsUsd.deepseek}, combined ${data.budget.targetsUsd.total}.
+                {data.budget.combinedRemainingUsd == null
+                  ? ' Reconciled remaining allocation is unavailable.'
+                  : ` Tracked ledger allocation remaining: $${data.budget.combinedRemainingUsd.toFixed(2)}.`}
+              </p>
+            )}
 
             <div className="flex flex-wrap justify-between gap-2 text-[10px] text-gray-400 dark:text-white/30">
               <span>Input: <span className="font-bold text-gray-500 dark:text-white/40">{data.totals.inputTokens.toLocaleString()}</span></span>
@@ -480,6 +501,34 @@ function OpenAiUsageCard({
                     {CHANNEL_META[c.channel]?.label ?? c.channel}: <span className="font-bold">{c.totalTokens.toLocaleString()}</span>
                   </span>
                 ))}
+              </div>
+            )}
+
+            {data.totals.localReplies != null && (
+              <p className="text-xs text-gray-500">Local replies without a provider call: {data.totals.localReplies.toLocaleString()}</p>
+            )}
+
+            {!!data.byWorkloadModel?.length && (
+              <div className="overflow-x-auto border-t border-gray-100 pt-3 dark:border-white/10">
+                <h4 className="mb-2 text-xs font-semibold">Usage by feature and model</h4>
+                <table className="w-full text-left text-xs">
+                  <thead><tr>
+                    <th scope="col">Feature</th><th scope="col">Provider and model</th>
+                    <th scope="col">Requests</th><th scope="col">Average duration</th>
+                    <th scope="col">Estimated cost</th>
+                  </tr></thead>
+                  <tbody>
+                    {data.byWorkloadModel.map(row => (
+                      <tr key={`${row.workload}:${row.provider}:${row.model}`}>
+                        <td className="py-1">{row.workload.toLowerCase().replace(/_/g, ' ')}</td>
+                        <td>{[row.provider, row.model].filter(Boolean).join(' · ')}</td>
+                        <td>{row.requests.toLocaleString()}</td>
+                        <td>{row.averageDurationMs == null ? '—' : `${Math.round(row.averageDurationMs)} ms`}</td>
+                        <td>{row.estimatedCostUsd == null ? 'Unavailable' : `$${row.estimatedCostUsd.toFixed(4)}`}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
               </div>
             )}
 

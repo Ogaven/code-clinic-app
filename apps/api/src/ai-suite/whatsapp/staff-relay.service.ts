@@ -1,3 +1,4 @@
+import { trackProviderUsage } from '../../lib/track-provider-usage'
 import OpenAI from 'openai'
 import { findSoonestAvailableSlot, createAppointment } from '../booking/booking.service'
 import { clearBookingState } from '../booking/booking.state'
@@ -143,14 +144,14 @@ export async function handleStaffReply(
     }
 
     const openai = new OpenAI({ apiKey })
-    const res = await openai.responses.create({
+    const res = await trackProviderUsage({ workload: 'STAFF_RELAY', channel: 'WHATSAPP', model: 'gpt-5.6-luna' }, () => openai.responses.create({
       model: 'gpt-5.6-luna',
       input: [
         { role: 'system', content: 'You are Sarah, a warm dental assistant at Code Clinic in Kampala. Write in plain conversational text only. No em dashes, no asterisks, no markdown.' },
         { role: 'user', content: `Your colleague at the front desk just told you: "${staffMessage}" regarding a patient who said: "${concernSummary}". Relay this to the patient in your own warm words, as if you just checked with your colleague and came back with an answer. Keep it under 3 sentences.` },
       ],
       max_output_tokens: 200,
-    })
+    }))
 
     const relayText = (res.output_text ?? '').trim()
       || `Hi ${firstName}, I just checked with my colleague — ${staffMessage}`

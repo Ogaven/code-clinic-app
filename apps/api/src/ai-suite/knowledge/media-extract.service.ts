@@ -1,3 +1,4 @@
+import { trackProviderUsage } from '../../lib/track-provider-usage'
 import fs from 'fs'
 import os from 'os'
 import path from 'path'
@@ -58,7 +59,7 @@ export async function extractFromImage(buffer: Buffer, mimeType: string): Promis
 
   let response
   try {
-    response = await client.chat.completions.create({
+    response = await trackProviderUsage({ workload: 'KNOWLEDGE_MEDIA', channel: 'INTERNAL', model: 'gpt-4o-mini' }, () => client.chat.completions.create({
       model: 'gpt-4o-mini',
       max_tokens: 1000,
       messages: [
@@ -74,7 +75,7 @@ export async function extractFromImage(buffer: Buffer, mimeType: string): Promis
           ],
         },
       ],
-    })
+    }))
   } catch (err) {
     throw sanitizedProviderError(err, 'read this image')
   }
@@ -91,10 +92,10 @@ export async function transcribeAudio(buffer: Buffer, filename: string): Promise
   try {
     let transcription
     try {
-      transcription = await client.audio.transcriptions.create({
+      transcription = await trackProviderUsage({ workload: 'KNOWLEDGE_MEDIA', channel: 'INTERNAL', model: 'whisper-1' }, () => client.audio.transcriptions.create({
         file: fs.createReadStream(tmpFile),
         model: 'whisper-1',
-      })
+      }))
     } catch (err) {
       throw sanitizedProviderError(err, 'transcribe this audio')
     }

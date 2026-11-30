@@ -1,3 +1,4 @@
+import { trackProviderUsage } from '../../lib/track-provider-usage'
 import OpenAI from 'openai'
 import { routeAgentContext } from './agent-router'
 import { buildSystemPrompt } from './agent-prompt'
@@ -91,12 +92,12 @@ export async function runAgent(params: AgentRunParams): Promise<AgentRunResult> 
 
   for (let round = 0; round < MAX_ROUNDS; round++) {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const response: any = await openai.responses.create({
+    const response: any = await trackProviderUsage({ workload: 'UNIFIED_AGENT', channel: params.channel, model: MODEL }, () => openai.responses.create({
       model: MODEL,
       input,
       tools: AGENT_TOOLS,
       max_output_tokens: 1024,
-    })
+    }))
 
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const toolCalls: any[] = (response.output ?? []).filter((o: any) => o.type === 'function_call')
@@ -127,7 +128,7 @@ export async function runAgent(params: AgentRunParams): Promise<AgentRunResult> 
     // If last round and still calling tools, force a final answer
     if (round === MAX_ROUNDS - 1) {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const finalResponse: any = await openai.responses.create({
+      const finalResponse: any = await trackProviderUsage({ workload: 'UNIFIED_AGENT', channel: params.channel, model: MODEL }, () => openai.responses.create({
         model: MODEL,
         input: [
           ...input,
@@ -136,7 +137,7 @@ export async function runAgent(params: AgentRunParams): Promise<AgentRunResult> 
         tools: AGENT_TOOLS,
         tool_choice: 'none',
         max_output_tokens: 512,
-      })
+      }))
       finalText = (finalResponse.output_text ?? '').trim()
     }
   }

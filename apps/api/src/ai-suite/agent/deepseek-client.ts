@@ -1,3 +1,4 @@
+import { trackProviderUsage } from '../../lib/track-provider-usage'
 import OpenAI from 'openai'
 import { DEEPSEEK_BASE_URL, getAiProviderConfiguration } from './provider-config'
 
@@ -37,7 +38,8 @@ export async function completeDeepSeekTurn(
     temperature: 0.3,
     thinking: { type: 'disabled' },
   }
-  const response = await client.chat.completions.create(params)
+  const response = await trackProviderUsage({ provider: 'deepseek', model: params.model, workload: 'PUBLIC_GUIDANCE', channel: 'INTERNAL' },
+    () => client.chat.completions.create(params))
   const usage = response.usage
   if (!usage || !Number.isSafeInteger(usage.prompt_tokens) || usage.prompt_tokens <= 0 ||
       !Number.isSafeInteger(usage.completion_tokens) || usage.completion_tokens < 0) {

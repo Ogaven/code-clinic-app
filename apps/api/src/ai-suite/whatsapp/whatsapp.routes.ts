@@ -1,3 +1,4 @@
+import { trackProviderUsage } from '../../lib/track-provider-usage'
 import { Router, Request, Response } from 'express'
 import OpenAI from 'openai'
 import { executeAgentOpenAiResponse } from '../agent/agent.service'
@@ -482,11 +483,11 @@ router.post('/webhook', async (req: Request, res: Response) => {
                   formData.append('model', 'whisper-1')
                   // Do not set a forced language or translate endpoint: preserve local-language speech.
 
-                  const whisperRes    = await fetch('https://api.openai.com/v1/audio/transcriptions', {
+                  const whisperRes    = await trackProviderUsage({ provider: 'openai', model: 'whisper-1', workload: 'TRANSCRIPTION', channel: 'WHATSAPP' }, () => fetch('https://api.openai.com/v1/audio/transcriptions', {
                     method:  'POST',
                     headers: { Authorization: `Bearer ${process.env.OPENAI_API_KEY}` },
                     body:    formData,
-                  })
+                  }))
                   const result        = await whisperRes.json() as { text?: string; error?: unknown }
                   const transcription = typeof result.text === 'string' ? result.text.trim() : null
 
