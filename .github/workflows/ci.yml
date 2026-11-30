@@ -149,6 +149,44 @@ jobs:
       - name: Verify migration status
         run: pnpm --filter database exec prisma migrate status
 
+  # Stage 1 SQL on the schema the production ledger verifies (main's applied
+  # migrations, issue #462), with zero-drift, no-fabrication and app-rollback
+  # compatibility checks. Additive: the full replay job above stays active.
+  stage1-ledger-schema-rehearsal:
+    name: Stage 1 Ledger-Schema Rehearsal
+    runs-on: ubuntu-latest
+    env:
+      REHEARSAL_DATABASE_URL: postgresql://postgres:testpass@localhost:5432/codeclinic_stage1_rehearsal
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_DB: codeclinic_stage1_rehearsal
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: testpass
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: pnpm/action-setup@v3
+        with:
+          version: 9
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'pnpm'
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Rehearse Stage 1 migrations against main's ledger-level schema
+        run: bash scripts/deploy/rehearse-stage1-on-ledger-schema.sh origin/main
+
   # Stage 1 SQL smoke test independent of the incomplete legacy migration chain.
   # Build the current schema in a disposable DB, remove ONLY Stage 1 additions,
   # then apply the actual checked-in Stage 1 SQL and check its resulting objects.

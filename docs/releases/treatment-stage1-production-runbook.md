@@ -23,6 +23,8 @@ The existing `scripts/deploy/classify.sh` reads `/var/www/codeclinic/.deploy-sta
 
 Commit `c177d944` documents the former automatic `prisma db push` and migration directory ignored by Git. The pre-CRM schema at `83145fc9d435130fb919b56d9ec6c1255e430d4d` is committed historical evidence. Generating its PostgreSQL DDL with Prisma and enabling pgvector in a disposable database allowed the first migration and the subsequent chain through Meta inbound events to apply. The November 25 WhatsApp receipt migration then failed on the missing historical `ai_messages.wamid` column. The generated May schema cannot stand in for the production `0_init` baseline. [Issue #462](https://github.com/Ogaven/code-clinic-app/issues/462) tracks the full replay gap. Keep the full replay check active.
 
+**Update 30 Nov 2026:** see [treatment-stage1-verification.md](treatment-stage1-verification.md). `scripts/deploy/rehearse-stage1-on-ledger-schema.sh` (CI job *Stage 1 Ledger-Schema Rehearsal*) rehearses the three Stage 1 migrations on the ledger-verified `main` schema with zero-drift, no-fabrication and rollback-compatibility checks. `scripts/deploy/capture-migration-baseline-evidence.cjs` is the read-only operator step that establishes the genuine `0_init` baseline for the full replay.
+
 The authorized database operator can rehearse these specific migrations on the real schema history without modifying the live database:
 
 1. Verify the production ledger and run the two read-only scripts under `scripts/deploy`. Retain only approved aggregate output and migration metadata.
