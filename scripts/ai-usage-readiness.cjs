@@ -19,6 +19,17 @@ async function main() {
       WHERE "createdAt" >= (now() AT TIME ZONE 'UTC') - interval '1 hour'
     `
     console.log('AI usage schema and last-hour attributed counts: ' + JSON.stringify(usage))
+    const models = await db.$queryRaw`
+      SELECT model, COUNT(*)::int AS requests,
+             COALESCE(SUM("inputTokens"), 0)::float8 AS input,
+             COALESCE(SUM("cachedInputTokens"), 0)::float8 AS cached,
+             COALESCE(SUM("outputTokens"), 0)::float8 AS output
+      FROM ai_usage_logs
+      WHERE "createdAt" >= (now() AT TIME ZONE 'UTC') - interval '24 hours'
+        AND model IN ('gpt-5.6-luna', 'gpt-5.6-sol', 'deepseek-flash')
+      GROUP BY model ORDER BY model
+    `
+    console.log('Logged model usage over the last 24 hours: ' + JSON.stringify(models))
   } finally {
     await db.$disconnect()
   }

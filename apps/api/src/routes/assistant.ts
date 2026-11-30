@@ -249,12 +249,18 @@ router.post('/chat', requireAuth, async (req, res) => {
     const question = latestMessage?.role === 'user' && typeof latestMessage.content === 'string'
       ? latestMessage.content.trim().toLowerCase().replace(/[?.!]+$/, '')
       : ''
-    if (question === 'how many appointments today' || question === 'how many appointments are there today') {
-      recordLocalReply('STAFF_APPOINTMENT_COUNT', 'STAFF')
-      res.json({
-        content: `There are ${stats.total} appointments today, including ${stats.confirmed} confirmed and ${stats.inProgress} in progress.`,
-        clientActions: [],
-      })
+    const localCounts = new Map([
+      ['how many appointments today', `There are ${stats.total} appointments today, including ${stats.confirmed} confirmed and ${stats.inProgress} in progress.`],
+      ['how many confirmed appointments today', `Confirmed appointments today: ${stats.confirmed}.`],
+      ['how many appointments are in progress', `Appointments in progress today: ${stats.inProgress}.`],
+      ['how many ai escalations today', `AI escalations today: ${stats.escalationsToday}.`],
+    ])
+    const localAnswer = localCounts.get(question === 'how many appointments are there today'
+      ? 'how many appointments today'
+      : question)
+    if (localAnswer) {
+      recordLocalReply('STAFF_DASHBOARD_COUNT', 'STAFF')
+      res.json({ content: localAnswer, clientActions: [] })
       return
     }
     const kampalaTime = new Date().toLocaleString('en-UG', {

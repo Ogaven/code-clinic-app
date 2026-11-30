@@ -94,6 +94,7 @@ interface AiUsage {
     requests: number
     failedRequests: number
     localReplies?: number
+    publicProviderFallbackAttempts?: number
     inputTokens: number
     cachedInputTokens: number
     outputTokens: number
@@ -502,6 +503,10 @@ function OpenAiUsageCard({
                   </span>
                 ))}
               </div>
+            )}
+
+            {data.totals.publicProviderFallbackAttempts != null && (
+              <p className="text-xs text-gray-500">Public guidance fallback attempts: {data.totals.publicProviderFallbackAttempts.toLocaleString()}</p>
             )}
 
             {data.totals.localReplies != null && (
