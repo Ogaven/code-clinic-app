@@ -91,11 +91,20 @@ guard
 echo "TARGET_SERVER_VERSION=$(psql -XAtc 'SHOW server_version')"
 
 # 3. Restore and fidelity
-nice -n 19 pg_restore --no-owner --no-privileges --exit-on-error -d "$PGDATABASE" "$dump" 2> "$work/restore.log" || fail 'restore failed (private log on host)'
+# Let pg_restore finish and report every error (DDL messages only, sealed);
+# the strict test is that the restored schema equals the archive's schema.
+if ! nice -n 19 pg_restore --no-owner --no-privileges -d "$PGDATABASE" "$dump" 2> "$work/restore.log"; then
+  echo "RESTORE_ERRORS count=$(grep -c 'pg_restore: error' "$work/restore.log" || true) (sealed detail follows)"
+  grep -m 30 -E 'pg_restore: (error|warning)|^(ERROR|DETAIL|HINT|Command was):?' "$work/restore.log" | cut -c1-300
+fi
 guard
 fp > "$work/restored-schema.sql"
 if cmp -s "$work/backup-schema.sql" "$work/restored-schema.sql"; then echo 'RESTORE_FIDELITY=PASS (restored schema equals archive schema)'
-else echo "RESTORE_FIDELITY=DIFF lines=$(diff "$work/backup-schema.sql" "$work/restored-schema.sql" | grep -c '^[<>]' || true) (DDL diff kept privately on host)"; fi
+else
+  echo "RESTORE_FIDELITY=FAIL lines=$(diff "$work/backup-schema.sql" "$work/restored-schema.sql" | grep -c '^[<>]' || true) (DDL differences, sealed):"
+  diff "$work/backup-schema.sql" "$work/restored-schema.sql" | grep '^[<>]' | head -40 | cut -c1-300
+  fail 'restored schema differs from the backup archive'
+fi
 counts() { psql -XAtc "SELECT 'patients='||(SELECT count(*) FROM patients)||' treatment_plans='||(SELECT count(*) FROM treatment_plans)||' appointments='||(SELECT count(*) FROM appointments)||' invoices='||(SELECT count(*) FROM invoices)"; }
 c0=$(counts); echo "RESTORED_COUNTS $c0"
 
@@ -106,7 +115,10 @@ cmp -s "$work/prod-ledger.txt" "$work/rest-ledger.txt" && echo 'LEDGER_MATCHES_P
 fp > "$work/rest-schema.sql"
 rest_fp=$(sha256sum < "$work/rest-schema.sql" | cut -d' ' -f1)
 if [[ $rest_fp == "$prod_fp" ]]; then echo "SCHEMA_MATCHES_PRODUCTION=PASS sha256=$rest_fp"
-else echo "SCHEMA_MATCHES_PRODUCTION=DIFF restored=$rest_fp lines=$(diff "$work/prod-schema.sql" "$work/rest-schema.sql" | grep -c '^[<>]' || true) (DDL-only diff kept privately on host)"; fi
+else
+  echo "SCHEMA_MATCHES_PRODUCTION=DIFF restored=$rest_fp lines=$(diff "$work/prod-schema.sql" "$work/rest-schema.sql" | grep -c '^[<>]' || true) (DDL differences, sealed):"
+  diff "$work/prod-schema.sql" "$work/rest-schema.sql" | grep '^[<>]' | head -40 | cut -c1-300
+fi
 
 # 5. Stage 1 exactly as the deploy gate applies it
 for m in "${stage1[@]}"; do
