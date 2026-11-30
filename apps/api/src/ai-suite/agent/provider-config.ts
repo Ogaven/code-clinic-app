@@ -37,7 +37,7 @@ export function getAiProviderConfiguration() {
  */
 export function chooseAiProvider(workload: AiWorkload): AiProvider {
   const config = getAiProviderConfiguration()
-  if (config.enabled && config.deepseekConfigured && workload === 'routine') {
+  if (config.enabled && config.deepseekConfigured && config.deepseekModel === 'deepseek-flash' && workload === 'routine') {
     return 'deepseek'
   }
   return 'openai'

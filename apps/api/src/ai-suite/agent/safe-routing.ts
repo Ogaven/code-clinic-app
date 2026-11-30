@@ -8,6 +8,9 @@ export const PUBLIC_ROUTINE_FAQS = Object.freeze({
   clinic_hours: 'What are Code Clinic opening hours?',
   clinic_location: 'Where is Code Clinic located?',
   general_services: 'What general dental services does Code Clinic offer?',
+  reception_welcome: 'Draft a short public welcome for a dental clinic reception desk. Do not make claims about the clinic, services, hours, or prices.',
+  visit_preparation: 'Draft a public reception notice asking visitors to contact reception if they have questions about preparing for a dental appointment. Do not provide medical advice or patient-specific instructions.',
+
 } as const)
 
 export type PublicRoutineFaq = keyof typeof PUBLIC_ROUTINE_FAQS
