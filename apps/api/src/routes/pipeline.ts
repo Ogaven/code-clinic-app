@@ -71,7 +71,7 @@ async function logPatientActivity(patientId: string, userId: string, userName: s
   }
 }
 
-function canAccessTreatmentCoordination(user: AuthUser): boolean {
+function canAccessTreatmentCoordination(user: { role: AuthUser['role'] | string; permissions?: string | null }): boolean {
   if (user.role === 'ADMIN' || user.role === 'DOCTOR') return true
   if (user.role !== 'RECEPTIONIST') return false
   try {
@@ -80,6 +80,16 @@ function canAccessTreatmentCoordination(user: AuthUser): boolean {
   } catch {
     return false
   }
+}
+
+// A case owner must be able to open the case: active Admin, or active
+// Receptionist whose Treatment Pipeline access has not been switched off.
+async function eligibleCoordinatorIds(): Promise<Set<string>> {
+  const staff = await prisma.user.findMany({
+    where: { isActive: true, role: { in: ['ADMIN', 'RECEPTIONIST'] } },
+    select: { id: true, role: true, permissions: true },
+  })
+  return new Set(staff.filter(member => canAccessTreatmentCoordination(member)).map(member => member.id))
 }
 
 const router = Router()
@@ -308,17 +318,13 @@ router.get('/treatment', requireAuth, async (req, res) => {
     const todayStart = kampalaMidnightUTC(today.y, today.m, today.day)
     const tomorrowStart = kampalaMidnightUTC(today.y, today.m, today.day + 1)
     const assessmentStart = treatmentCurrentCaseStart(now)
-    const [eligibleOwners, coordinationEvents] = await Promise.all([
-      prisma.user.findMany({
-        where: { isActive: true, role: { in: ['ADMIN', 'RECEPTIONIST'] } },
-        select: { id: true },
-      }),
+    const [ownerIds, coordinationEvents] = await Promise.all([
+      eligibleCoordinatorIds(),
       prisma.treatmentFollowUpEvent.findMany({
         where: { ...(doctorId ? { treatmentPlan: { doctorId } } : {}) },
         select: { treatmentPlanId: true, eventType: true, createdAt: true, previousValues: true, newValues: true },
       }),
     ])
-    const ownerIds = new Set(eligibleOwners.map(owner => owner.id))
     const followedUpIds = new Set(coordinationEvents.filter(event => TREATMENT_REVIEW_ACTIVATION_EVENTS.includes(event.eventType)).map(event => event.treatmentPlanId))
     const isUnresolved = (p: typeof enriched[number]) => !NON_ACTIONABLE_STATUSES.includes(p.status)
     const isRoutine = (p: typeof enriched[number]) =>
@@ -515,10 +521,10 @@ router.get('/treatment/coordinators', requireAuth, async (req, res) => {
     if (!canAccessTreatmentCoordination(req.user!)) { res.status(403).json({ error: 'Access denied' }); return }
     const staff = await prisma.user.findMany({
       where: { role: { in: ['ADMIN', 'RECEPTIONIST'] }, isActive: true },
-      select: { id: true, firstName: true, lastName: true },
+      select: { id: true, firstName: true, lastName: true, role: true, permissions: true },
       orderBy: [{ firstName: 'asc' }, { lastName: 'asc' }],
     })
-    res.json({ coordinators: staff })
+    res.json({ coordinators: staff.filter(member => canAccessTreatmentCoordination(member)).map(({ id, firstName, lastName }) => ({ id, firstName, lastName })) })
   } catch (error) {
     console.error('[Pipeline] coordinator list failed:', error)
     res.status(500).json({ error: 'Failed to load coordinators' })
@@ -571,8 +577,8 @@ router.patch('/treatment/:id/coordination', requireAuth, async (req, res) => {
     if ('coordinatorId' in req.body) {
       if (coordinatorId !== null && (typeof coordinatorId !== 'string' || coordinatorId.length > 200 || (coordinatorId.length > 0 && !coordinatorId.trim()))) { res.status(400).json({ error: 'Invalid coordinatorId' }); return }
       if (coordinatorId) {
-        const owner = await prisma.user.findFirst({ where: { id: coordinatorId, isActive: true, role: { in: ['ADMIN', 'RECEPTIONIST'] } }, select: { id: true } })
-        if (!owner) { res.status(400).json({ error: 'Coordinator must be an active authorised staff member' }); return }
+        const owner = await prisma.user.findFirst({ where: { id: coordinatorId, isActive: true, role: { in: ['ADMIN', 'RECEPTIONIST'] } }, select: { id: true, role: true, permissions: true } })
+        if (!owner || !canAccessTreatmentCoordination(owner)) { res.status(400).json({ error: 'Coordinator must be an active authorised staff member' }); return }
       }
       changes.coordinatorId = coordinatorId || null
     }

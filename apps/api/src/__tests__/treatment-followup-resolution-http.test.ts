@@ -279,7 +279,7 @@ describe('treatment coordination HTTP access and clinical holds', () => {
     expect(prismaMock.$transaction).not.toHaveBeenCalled()
   })
   it('accepts an active coordinator and records the assigned staff member', async () => {
-    prismaMock.user.findFirst.mockResolvedValue({ id: 'reception-user' })
+    prismaMock.user.findFirst.mockResolvedValue({ id: 'reception-user', role: 'RECEPTIONIST', permissions: '{}' })
     prismaMock.treatmentPlan.findFirst.mockResolvedValue({
       id: 'plan-1', doctorId: 'doctor-a', status: 'Planned',
       patientDecision: 'Accepted', decisionReason: null, coordinatorId: null,
@@ -301,7 +301,7 @@ describe('treatment coordination HTTP access and clinical holds', () => {
     }))
   })
   it('does not assign a coordinator when the treatment plan is missing', async () => {
-    prismaMock.user.findFirst.mockResolvedValue({ id: 'reception-user' })
+    prismaMock.user.findFirst.mockResolvedValue({ id: 'reception-user', role: 'RECEPTIONIST', permissions: '{}' })
     prismaMock.treatmentPlan.findFirst.mockResolvedValue(null)
     const response = await coordinate({ coordinatorId: 'reception-user' })
     expect(response.status).toBe(404)
@@ -604,7 +604,7 @@ describe('automated outreach eligibility after coordination changes', () => {
     expect(syncTreatmentPlanStatusFromPipeline).toHaveBeenCalledWith('patient-1')
   })
   it('does not re-derive tags for owner-only changes', async () => {
-    prismaMock.user.findFirst.mockResolvedValue({ id: 'staff-2' })
+    prismaMock.user.findFirst.mockResolvedValue({ id: 'staff-2', role: 'RECEPTIONIST', permissions: '{}' })
     prismaMock.treatmentPlan.findFirst.mockResolvedValue({
       id: 'plan-1', doctorId: 'doctor-a', status: 'Planned', patientDecision: null, decisionReason: null,
       coordinatorId: null, nextAction: null, clinicalReviewRequired: false, followUpAt: null, deferredContactAt: null,
@@ -614,5 +614,12 @@ describe('automated outreach eligibility after coordination changes', () => {
     prismaMock.treatmentPlan.findUniqueOrThrow.mockResolvedValue({ id: 'plan-1', patientId: 'patient-1' })
     expect((await coordinate({ coordinatorId: 'staff-2' })).status).toBe(200)
     expect(syncTreatmentPlanStatusFromPipeline).not.toHaveBeenCalled()
+  })
+
+  it('rejects an owner whose Treatment Pipeline access is switched off', async () => {
+    prismaMock.user.findFirst.mockResolvedValue({ id: 'staff-3', role: 'RECEPTIONIST', permissions: JSON.stringify({ treatmentPipeline: false }) })
+    prismaMock.treatmentPlan.findFirst.mockResolvedValue({ id: 'plan-1' })
+    expect((await coordinate({ coordinatorId: 'staff-3' })).status).toBe(400)
+    expect(prismaMock.$transaction).not.toHaveBeenCalled()
   })
 })
