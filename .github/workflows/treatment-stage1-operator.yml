@@ -1,0 +1,163 @@
+name: Treatment Stage 1 operator
+run-name: "Operator ${{ inputs.task }} @ ${{ inputs.review_sha }}"
+
+# Manually dispatched production operator for PR #435 / issue #462.
+# Runs ONE allow-listed script, taken from a reviewed commit, on the production
+# host through the existing deploy key. Nothing here deploys, restarts or
+# migrates production. Because this repository is PUBLIC, the script's full
+# output is sealed ON THE SERVER with the operator's public key and attached as
+# an encrypted artifact; the public log shows only strict status lines.
+#   readonly-evidence  read-only session: ledger/baseline, preflight, aggregate
+#                      reconciliation, backup, host and staging-capacity facts
+#   restore-rehearsal  restores the private on-host backup into an ISOLATED
+#                      target, rehearses Stage 1, then removes it
+# Decrypt locally with: bash scripts/deploy/operator/open-evidence.sh <artifact.tar>
+on:
+  workflow_dispatch:
+    inputs:
+      review_sha:
+        description: Full 40-character reviewed commit SHA (must be on the PR #435 branch or main)
+        required: true
+      task:
+        description: Operator task
+        type: choice
+        options: [readonly-evidence, restore-rehearsal]
+        default: readonly-evidence
+      restore_target:
+        description: Isolated restore target (restore-rehearsal only)
+        type: choice
+        options: [host, managed]
+        default: managed
+      confirm:
+        description: For restore-rehearsal type REHEARSE-ISOLATED-COPY
+        required: false
+
+permissions:
+  contents: read
+
+# Never overlap a production deploy or another operator run.
+concurrency:
+  group: production-deploy
+  cancel-in-progress: false
+
+jobs:
+  operate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    # Required-reviewer approval is configured on this environment: every run
+    # waits for an explicit human approval showing the task and commit.
+    environment: production-operator
+    env:
+      DEPLOY_HOST: 46.101.255.243
+      REVIEW_SHA: ${{ inputs.review_sha }}
+      TASK: ${{ inputs.task }}
+      RESTORE_TARGET: ${{ inputs.restore_target }}
+      CONFIRM: ${{ inputs.confirm }}
+      ALLOWED_BRANCHES: feature/treatment-stage1-decision-foundation-oct26 main
+      # Approval is bound to reviewed CONTENT: the git tree of scripts/deploy at
+      # the reviewed commit (a1e479cd). Any change to operator scripts needs a
+      # reviewed update of this value on main. Checked on the runner and server.
+      APPROVED_SCRIPTS_TREE: c5c1467f24c3b20ef05aad5253e0a870743ee182
+    steps:
+      - name: Check out history for commit verification
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Validate request and approved commit
+        run: |
+          set -euo pipefail
+          [[ $REVIEW_SHA =~ ^[0-9a-f]{40}$ ]] || { echo '::error::review_sha must be a full commit SHA'; exit 1; }
+          [[ $TASK =~ ^(readonly-evidence|restore-rehearsal)$ && $RESTORE_TARGET =~ ^(host|managed)$ ]]
+          git cat-file -e "$REVIEW_SHA^{commit}" 2>/dev/null || { echo '::error::commit not found in this repository'; exit 1; }
+          ok=no
+          for b in $ALLOWED_BRANCHES; do
+            git merge-base --is-ancestor "$REVIEW_SHA" "origin/$b" 2>/dev/null && ok=yes
+          done
+          [[ $ok == yes ]] || { echo '::error::commit is not on an allowed branch'; exit 1; }
+          tree=$(git rev-parse "$REVIEW_SHA:scripts/deploy")
+          [[ $tree == "$APPROVED_SCRIPTS_TREE" ]] || { echo "::error::scripts/deploy at this commit ($tree) is not the reviewed version"; exit 1; }
+          if [[ $TASK == restore-rehearsal ]]; then
+            [[ $CONFIRM == REHEARSE-ISOLATED-COPY ]] || { echo '::error::restore-rehearsal requires confirm=REHEARSE-ISOLATED-COPY'; exit 1; }
+            hour=$(TZ=Africa/Kampala date +%H)
+            if (( 10#$hour >= 8 && 10#$hour < 19 )); then
+              echo '::error::Run restore rehearsals outside 08:00-19:00 Kampala time'; exit 1
+            fi
+          fi
+          echo "APPROVED_COMMIT=$REVIEW_SHA TASK=$TASK"
+      - name: Set up SSH with pinned host keys
+        env:
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+        run: |
+          set -euo pipefail
+          install -d -m 700 ~/.ssh
+          printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/id_ed25519
+          chmod 600 ~/.ssh/id_ed25519
+          # Verified 30 Nov 2026 against keys independently trusted before this
+          # workflow existed. A changed host key fails the run (no keyscan TOFU).
+          cat > ~/.ssh/known_hosts <<'KNOWN'
+          46.101.255.243 ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBE0PA/LUv3WQEReyefR2X3Ma8j5PIxjFq55IFF/OgWZpT6A9VSCmaBrWCLa7JaRtMdPABTlvcal3Tq58PdkaW3k=
+          46.101.255.243 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBw02hWdxJ00hyMDiEoJ0TE8ZITiw5FUHNiVDYm1DoZt
+          46.101.255.243 ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABgQDZdQew1YpMnOAya9Mjw3qYjBehCe0IVW7AHbfx4Ks7pjn8YKF4Q8k+rM/9tFPzSg/nwrhHXe1u0Dg7ESMRYcgOgk8jSlzO2Zk/T7ThxgOPCBjsO2NdFTq2aE4ph/zSYI9UDGFJwxrnOHjmTa8OikEnb+rTAltx4OzW2LCqnrxW77d4oQ9WWWKspsIzyy7huT5ebQLUYlK1fO7JtrMJ21561zcZy3idUv/09N/2SvoyNFOpCki8Rhp59xMQuYrTGXsvOhvRQme/YG8UAMSn935mhk/e0VeIxwQN8g+jZ/5Lixh4PXdmbrYGjD38y+xF63pFa3wg7uc3jrFZMtUoBAd8VSxUadhp9cIpxA2W42tOdvlY7pwqw6IJhTDz3iudWUe9uRbXlTDTJCQwUaCdT3/vJdf37oNLQB8ZFvgCKFxU55fqRa0nM3hlbDo8Rfmbe6otKwPprXyI/HgjJj2h8GgwdiNRQ1sqWniW5SjoiB5KIoz+DDvPxi8EtEHEWXlkr/E=
+          KNOWN
+      - name: Run allow-listed script on the production host (output sealed on the server)
+        run: |
+          set -euo pipefail
+          case $TASK in
+            readonly-evidence) script=scripts/deploy/operator/stage1-readonly-evidence.sh; args="$REVIEW_SHA" ;;
+            restore-rehearsal) script=scripts/deploy/operator/stage1-restore-rehearsal.sh; args="$REVIEW_SHA $RESTORE_TARGET" ;;
+          esac
+          run_id="$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          set +e
+          ssh -o BatchMode=yes -o StrictHostKeyChecking=yes "root@$DEPLOY_HOST" bash -s -- "$REVIEW_SHA" "$script" "$args" "$run_id" "$APPROVED_SCRIPTS_TREE" <<'REMOTE'
+          set -uo pipefail
+          umask 077
+          sha=$1; script=$2; args=$3; run_id=$4; tree=$5
+          exec 2>/dev/null   # nothing from the host reaches the public log except the filtered status lines below
+          out=/root/codeclinic-operator-out/$run_id
+          install -d -m 700 "$out"
+          cat > "$out/recipient.pem" <<'PUB'
+          -----BEGIN PUBLIC KEY-----
+          MIICIjANBgkqhkiG9w0BAQEFAAOCAg8AMIICCgKCAgEAtYTd75f1L4/9zJohV92z
+          HbU/z3n+5uM72jeWDwz+ucegp1rBEIoxjf1Gv3GlnhXvsw0mYb3ePU9gL0UtkEJT
+          vx8V/ESlpFUeVcYUwJRqnrTsLhwVVkQNq0YZutxuC/sAIYqSP7/8yoL8TTTV3+UQ
+          2c8wZko6aWe/EyKBUOGs1EC7gQbSkGmz4rFNM2hphEiXG8DUqtVbn6Oc0bF/Go27
+          Y8GE+gZTysJa5lRVhDkfitx7JuZg/patGNpFKw+fxG79+KoiOFKJFQMLX/IkOBFq
+          9+7bHZ0cmKusLz8NDmiEyaqCD3t7XDLWWs2eXzq+cTE3ylK7+LtEvDtEvIYUMPjL
+          JhWv36cUOiUicT2o8E3hLkzp02SnEn4T1OEMu1kmzrZFnqLAM7HCJeu2LoMo0hdd
+          CSvfh3lhs6yIY3o6tlttAk1JsZfJo8o4f2hAbMgpkY3Hr/FJwX1tyZRR5SNmGpmP
+          m/PZql4J/wnoO25d4BHmChGMeujV7FkZjLMk1P372B0gcxo7BbnEDBnY2RFHIPQY
+          jWRcHE2khcu4keg2AP4h+ATfLnIP39WeQa4HG3uWRwefLqRJAZhvsl65vRKBS45J
+          lYHfutmoAUF/QJuIP9r9Odv2xnf5H9XfPesguxZ9ivl+nYNHH8AeVb/jBlxiZMLE
+          PCvuJH52WlneTBSd8BF8La8CAwEAAQ==
+          -----END PUBLIC KEY-----
+          PUB
+          cd /var/www/codeclinic && git fetch origin --quiet && git cat-file -e "$sha^{commit}" || exit 3
+          [[ $(git rev-parse "$sha:scripts/deploy") == "$tree" ]] || { echo 'OPERATOR_SCRIPTS_TREE=FAIL'; exit 4; }
+          echo 'OPERATOR_SCRIPTS_TREE=OK'
+          git show "$sha:$script" | bash -s -- $args > "$out/output.txt" 2>&1
+          rc=$?
+          # Public log (the repository is public): ONLY a status key and one fixed
+          # word, never anything after it. Failure reasons stay in the sealed output.
+          grep -aoE '^[A-Z][A-Z0-9_]{1,60}=(PASS|FAIL|FAILED|DIFF|BLOCKED|COMPLETE|OK)\b|^REHEARSAL_(FAILED|BLOCKED)\b' "$out/output.txt" | sort -u || true
+          openssl rand -hex 32 > "$out/k"
+          openssl enc -aes-256-cbc -pbkdf2 -salt -pass "file:$out/k" -in "$out/output.txt" -out "$out/output.enc"
+          openssl pkeyutl -encrypt -pubin -inkey "$out/recipient.pem" -pkeyopt rsa_padding_mode:oaep -pkeyopt rsa_oaep_md:sha256 -in "$out/k" -out "$out/key.enc"
+          rm -f -- "$out/k" "$out/output.txt"
+          tar -C "$out" -cf "$out/sealed.tar" output.enc key.enc
+          echo "SCRIPT_EXIT=$rc"
+          exit $rc
+          REMOTE
+          rc=$?
+          set -e
+          scp -o BatchMode=yes -o StrictHostKeyChecking=yes "root@$DEPLOY_HOST:/root/codeclinic-operator-out/$run_id/sealed.tar" "operator-$TASK-$run_id.tar" || true
+          ssh -o BatchMode=yes -o StrictHostKeyChecking=yes "root@$DEPLOY_HOST" "rm -rf -- /root/codeclinic-operator-out/$run_id" || true
+          exit $rc
+      - name: Attach sealed evidence (readable only with the operator private key)
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: sealed-operator-${{ inputs.task }}-${{ github.run_id }}
+          path: operator-*.tar
+          if-no-files-found: ignore
+          retention-days: 30
