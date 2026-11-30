@@ -167,6 +167,8 @@ export function computePracticeOverview(input: PiInput) {
   const rescheduledIds = new Set<string>()
   let booked = 0, attended = 0, walkIns = 0, noShows = 0, cancellations = 0, lateCancellations = 0, rescheduled = 0
   let pastEligible = 0, pastEligibleScheduled = 0, attendedScheduled = 0, unresolved = 0
+  // Rates use one population: appointments that have started, with a recorded outcome.
+  let attendedPast = 0, attendedScheduledPast = 0
   const noShowList: PiAppointment[] = [], unresolvedList: PiAppointment[] = [], lateList: PiAppointment[] = []
   const unconfirmedNoShow: PiAppointment[] = []
   let confirmedResolved = 0, confirmedNoShow = 0, unconfirmedResolved = 0, unconfirmedNoShowCount = 0
@@ -198,6 +200,7 @@ export function computePracticeOverview(input: PiInput) {
       if (isNoShow(a.status) || attendedNow) {
         pastEligible++
         if (!walkIn) pastEligibleScheduled++
+        if (attendedNow) { attendedPast++; if (!walkIn) attendedScheduledPast++ }
         const confirmed = Boolean(a.staffConfirmedAt) || events.some(e => e.to === 'CONFIRMED') || a.status === 'CONFIRMED'
         if (!walkIn) {
           if (confirmed) { confirmedResolved++; if (isNoShow(a.status)) confirmedNoShow++ }
@@ -393,6 +396,18 @@ export function computePracticeOverview(input: PiInput) {
       action: { label: 'Open Data Quality', href: '#data-quality' },
     })
   }
+  const futureOutcomes = appts.filter(a => a.startAt.getTime() > now.getTime() && isAttended(a.status, a.arrivedAt))
+  if (futureOutcomes.length) {
+    findings.push({
+      key: 'future-outcomes', category: 'data', severity: 'warning',
+      title: 'Visits marked attended before they happened',
+      detail: 'These appointments have not started yet but already show an attended or completed status. They are excluded from attendance rates until corrected.',
+      metric: `${futureOutcomes.length} appointments`,
+      evidence: futureOutcomes.slice(0, MAX_EVIDENCE).map(a => apptEvidence(a)),
+      evidenceCount: futureOutcomes.length,
+      action: { label: 'Review in the calendar', href: `/scheduling?date=${kampalaDayOf(futureOutcomes[0].startAt)}` },
+    })
+  }
   if (completedVisits.length && netProduction === 0) {
     findings.push({
       key: 'production-not-recorded', category: 'production', severity: 'critical',
@@ -426,8 +441,8 @@ export function computePracticeOverview(input: PiInput) {
     range: { startDate: input.startDate, endDate: input.endDate, days: days.length, doctorId: input.doctorId },
     appointments: {
       booked, attended, walkIns, noShows, cancellations, lateCancellations, rescheduled, unresolvedOutcomes: unresolved,
-      attendanceRatePercent: pct(attended, pastEligible),
-      scheduledAttendanceRatePercent: pct(attendedScheduled, pastEligibleScheduled),
+      attendanceRatePercent: pct(attendedPast, pastEligible),
+      scheduledAttendanceRatePercent: pct(attendedScheduledPast, pastEligibleScheduled),
       noShowRatePercent: pct(noShows, pastEligible),
       cancellationRatePercent: pct(cancellations, appts.length),
       stageCounts,
@@ -452,6 +467,8 @@ export function computePracticeOverview(input: PiInput) {
       medianWaitMinutes: median(waits), waitSamples: waits.length,
       medianLatenessMinutes: lateness.length ? Math.round(median(lateness)!) : null, lateArrivals: lateList.length, arrivalSamples: lateness.length,
       medianProcedureMinutes: median(durations.map(d => d.actual)), procedureSamples: durations.length,
+      // Measured chair time (seated → session complete) only for visits where both were recorded.
+      treatedMinutes: durations.reduce((sum, d) => sum + d.actual, 0),
       medianScheduledMinutes: median(durations.map(d => d.scheduled)), overruns: overruns.length,
     },
     production: {

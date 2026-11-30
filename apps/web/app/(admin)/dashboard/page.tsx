@@ -11,6 +11,7 @@ import { cn, formatUGX, getGreeting, kampalaMonthToDateLabel } from '@/lib/utils
 import { readTheme, applyTheme } from '@/lib/theme'
 import Avatar from '@/components/ui/Avatar'
 import InfoTooltip from '@/components/ui/InfoTooltip'
+import PracticeIntelligencePreview from '@/components/dashboard/PracticeIntelligencePreview'
 
 // Dashboard finance figures use recorded sources only; no demonstration balances.
 
@@ -525,6 +526,9 @@ export default function DashboardPage() {
         </div>
       </div>
 
+      {/* ═══ AI PRACTICE INTELLIGENCE preview (administrators; live, deterministic figures) ═══ */}
+      {user?.role === 'ADMIN' && <PracticeIntelligencePreview />}
+
       {/* ═══ ROW 2 — Patient Satisfaction | Financial Snapshot | CRM Growth ═══ */}
       <div className="grid grid-cols-1 gap-3 xl:grid-cols-[0.85fr_1.6fr_0.85fr]">
 
@@ -594,9 +598,6 @@ export default function DashboardPage() {
           ) : <p className="text-sm text-gray-500">
             {practiceFinancialError ? 'Financial activity unavailable; no values are estimated.' : 'Loading recorded financial activity…'}
           </p>}
-          <Link href="/practice-intelligence" className="mt-4 inline-flex rounded-lg bg-clinic-navy px-4 py-2 text-xs font-semibold text-white hover:opacity-90">
-            Open AI Practice Intelligence →
-          </Link>
         </div>
 
         {/* Growth & CRM — lifecycle and revenue are intentionally separate.

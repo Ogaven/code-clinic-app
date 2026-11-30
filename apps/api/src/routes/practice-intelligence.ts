@@ -91,117 +91,206 @@ async function upcomingContext(doctorId: string | null, now: Date) {
   return { doctors, upcoming: scopedUpcoming, doctorDays, gaps }
 }
 
+async function buildForecastPayload(doctorId: string | null, now: Date) {
+  const historyStart = kampalaStart(shiftDay(today(now), -84))
+  const [history, context] = await Promise.all([
+    loadAppointments(prisma, historyStart, now),
+    upcomingContext(doctorId, now),
+  ])
+  const scopedHistory = doctorId ? history.filter(a => a.doctorId === doctorId) : history
+  const events = await loadStatusEvents(prisma, [...scopedHistory, ...context.upcoming].map(a => a.id), new Date(historyStart.getTime() - 30 * DAY))
+  const production = await prisma.clinicalProductionEntry.findMany({
+    where: { approvalStatus: 'APPROVED', deliveredAt: { gte: historyStart, lt: now } },
+    select: { deliveredAt: true, amountUGX: true, appointment: { select: { doctorId: true } } },
+  })
+  const productionByWeek: number[] = []
+  const attendedVisitsByWeek: number[] = []
+  for (let w = 1; w <= 12; w++) {
+    const from = now.getTime() - w * 7 * DAY
+    const to = from + 7 * DAY
+    productionByWeek.push(production.filter(p => (!doctorId || p.appointment?.doctorId === doctorId) &&
+      p.deliveredAt.getTime() >= from && p.deliveredAt.getTime() < to).reduce((s, p) => s + p.amountUGX, 0))
+    attendedVisitsByWeek.push(scopedHistory.filter(a => a.startAt.getTime() >= from && a.startAt.getTime() < to && isAttended(a.status, a.arrivedAt)).length)
+  }
+  return computeForecasts({
+    now, history: scopedHistory, upcoming: context.upcoming, events, productionByWeek, attendedVisitsByWeek,
+    gaps: context.gaps.map(g => ({ doctorId: g.doctorId, doctorName: g.doctorName, day: g.day, start: g.start, end: g.end, minutes: g.minutes })),
+  })
+}
+
+const doctorParam = (value: unknown) => (typeof value === 'string' && z.string().uuid().safeParse(value).success ? value : null)
+
 router.get('/forecast', async (req, res) => {
-  const doctorId = typeof req.query.doctorId === 'string' && z.string().uuid().safeParse(req.query.doctorId).success ? req.query.doctorId : null
-  const now = new Date()
   try {
-    const historyStart = kampalaStart(shiftDay(today(now), -84))
-    const [history, context] = await Promise.all([
-      loadAppointments(prisma, historyStart, now),
-      upcomingContext(doctorId, now),
-    ])
-    const scopedHistory = doctorId ? history.filter(a => a.doctorId === doctorId) : history
-    const events = await loadStatusEvents(prisma, [...scopedHistory, ...context.upcoming].map(a => a.id), new Date(historyStart.getTime() - 30 * DAY))
-    const production = await prisma.clinicalProductionEntry.findMany({
-      where: { approvalStatus: 'APPROVED', deliveredAt: { gte: historyStart, lt: now } },
-      select: { deliveredAt: true, amountUGX: true, appointment: { select: { doctorId: true } } },
-    })
-    const productionByWeek: number[] = []
-    const attendedVisitsByWeek: number[] = []
-    for (let w = 1; w <= 12; w++) {
-      const from = now.getTime() - w * 7 * DAY
-      const to = from + 7 * DAY
-      productionByWeek.push(production.filter(p => (!doctorId || p.appointment?.doctorId === doctorId) &&
-        p.deliveredAt.getTime() >= from && p.deliveredAt.getTime() < to).reduce((s, p) => s + p.amountUGX, 0))
-      attendedVisitsByWeek.push(scopedHistory.filter(a => a.startAt.getTime() >= from && a.startAt.getTime() < to && isAttended(a.status, a.arrivedAt)).length)
-    }
-    res.json(computeForecasts({
-      now, history: scopedHistory, upcoming: context.upcoming, events, productionByWeek, attendedVisitsByWeek,
-      gaps: context.gaps.map(g => ({ doctorId: g.doctorId, doctorName: g.doctorName, day: g.day, start: g.start, end: g.end, minutes: g.minutes })),
-    }))
+    res.json(await buildForecastPayload(doctorParam(req.query.doctorId), new Date()))
   } catch (error) {
     console.error('[PracticeIntelligence] forecast failed:', error)
     res.status(500).json({ error: 'Unable to calculate forecasts' })
   }
 })
 
-router.get('/actions', async (req, res) => {
-  const doctorId = typeof req.query.doctorId === 'string' && z.string().uuid().safeParse(req.query.doctorId).success ? req.query.doctorId : null
-  const now = new Date()
-  try {
-    const context = await upcomingContext(doctorId, now)
-    const [waitlist, plans, recall, tasks] = await Promise.all([
-      prisma.waitlistEntry.findMany({
-        where: { isActive: true, fulfilledAt: null, cancelledAt: null },
-        select: {
-          id: true, patientId: true, preferredDoctorId: true, preferredDateFrom: true, preferredDateTo: true, requestedAt: true,
-          patient: { select: { firstName: true, lastName: true } }, service: { select: { name: true, durationMins: true } },
-        },
-        orderBy: [{ priority: 'desc' }, { requestedAt: 'asc' }], take: 100,
-      }),
-      prisma.treatmentPlan.findMany({
-        where: { status: { in: ['Planned', 'In Progress'] }, ...(doctorId ? { doctorId } : {}) },
-        select: {
-          id: true, patientId: true, doctorId: true, serviceId: true, status: true, quantity: true, costPerUnit: true, discount: true, createdAt: true, toothNumber: true,
-          patient: { select: { firstName: true, lastName: true } },
-          appointments: { where: { startAt: { gte: now } }, select: { status: true } },
-        },
-        orderBy: { createdAt: 'desc' }, take: 300,
-      }),
-      prisma.patient.findMany({
-        where: {
-          recallStatus: { in: ['DUE', 'OVERDUE_30', 'OVERDUE_90'] },
-          appointments: { none: { startAt: { gte: now }, status: { notIn: ['CANCELLED', 'CANCELLED_RESCHEDULED', 'NO_SHOW'] } } },
-        },
-        select: { id: true, firstName: true, lastName: true, recallStatus: true },
-        take: 40,
-      }),
-      prisma.task.findMany({
-        where: { entityType: 'PRACTICE_INTELLIGENCE', approvalStatus: { not: null } },
-        select: { id: true, entityId: true, approvalStatus: true, status: true, assignedToId: true },
-        orderBy: { createdAt: 'desc' }, take: 500,
-      }),
-    ])
-    const serviceIds = [...new Set(plans.map(p => p.serviceId).filter((x): x is string => Boolean(x)))]
-    const services = serviceIds.length ? await prisma.service.findMany({ where: { id: { in: serviceIds } }, select: { id: true, name: true } }) : []
-    const serviceNames = new Map(services.map(s => [s.id, s.name]))
-    const unscheduled = plans
-      .filter(p => !p.appointments.some(a => occupiesTime(a.status)))
-      .map(p => ({
-        id: p.id, patientId: p.patientId, doctorId: p.doctorId, status: p.status, createdAt: p.createdAt,
-        patientName: `${p.patient.firstName} ${p.patient.lastName}`.trim(),
-        value: Math.max(0, p.quantity * p.costPerUnit - p.discount),
-        label: `${(p.serviceId && serviceNames.get(p.serviceId)) || 'treatment'}${p.toothNumber ? ` (tooth ${p.toothNumber})` : ''}`,
-      }))
-      .filter(p => p.value > 0)
-    const actions = buildActions({
-      now, gaps: context.gaps, upcoming: context.upcoming, doctorDays: context.doctorDays,
-      waitlist: waitlist.map(w => ({
-        id: w.id, patientId: w.patientId, patientName: `${w.patient.firstName} ${w.patient.lastName}`.trim(),
-        serviceName: w.service.name, durationMins: w.service.durationMins, preferredDoctorId: w.preferredDoctorId,
-        preferredDateFrom: w.preferredDateFrom, preferredDateTo: w.preferredDateTo, requestedAt: w.requestedAt,
-      })),
-      treatmentPlans: unscheduled,
-      recall: recall.map(r => ({ patientId: r.id, patientName: `${r.firstName} ${r.lastName}`.trim(), recallStatus: r.recallStatus })),
-    })
-    const taskByKey = new Map<string, typeof tasks[number]>()
-    for (const t of tasks) if (!taskByKey.has(t.entityId)) taskByKey.set(t.entityId, t)
-    res.json({
-      generatedAt: now.toISOString(),
-      actions: actions.map(a => ({ ...a, task: taskByKey.get(a.evidenceKey) ?? null })),
-      summary: {
-        openSlots: context.gaps.filter(g => g.startAt < now.getTime() + 7 * DAY).length,
-        openMinutes: context.gaps.filter(g => g.startAt < now.getTime() + 7 * DAY).reduce((s, g) => s + g.minutes, 0),
-        unscheduledTreatmentUGX: unscheduled.reduce((s, p) => s + p.value, 0),
-        unscheduledTreatments: unscheduled.length,
-        activeWaitlist: waitlist.length,
-        recallWithoutBooking: recall.length,
+async function buildActionsPayload(doctorId: string | null, now: Date) {
+  const context = await upcomingContext(doctorId, now)
+  const [waitlist, plans, recall, tasks] = await Promise.all([
+    prisma.waitlistEntry.findMany({
+      where: { isActive: true, fulfilledAt: null, cancelledAt: null },
+      select: {
+        id: true, patientId: true, preferredDoctorId: true, preferredDateFrom: true, preferredDateTo: true, requestedAt: true,
+        patient: { select: { firstName: true, lastName: true } }, service: { select: { name: true, durationMins: true } },
       },
-      autonomousActionsEnabled: false,
-    })
+      orderBy: [{ priority: 'desc' }, { requestedAt: 'asc' }], take: 100,
+    }),
+    prisma.treatmentPlan.findMany({
+      where: { status: { in: ['Planned', 'In Progress'] }, ...(doctorId ? { doctorId } : {}) },
+      select: {
+        id: true, patientId: true, doctorId: true, serviceId: true, status: true, quantity: true, costPerUnit: true, discount: true, createdAt: true, toothNumber: true,
+        patient: { select: { firstName: true, lastName: true } },
+        appointments: { where: { startAt: { gte: now } }, select: { status: true } },
+      },
+      orderBy: { createdAt: 'desc' }, take: 300,
+    }),
+    prisma.patient.findMany({
+      where: {
+        recallStatus: { in: ['DUE', 'OVERDUE_30', 'OVERDUE_90'] },
+        appointments: { none: { startAt: { gte: now }, status: { notIn: ['CANCELLED', 'CANCELLED_RESCHEDULED', 'NO_SHOW'] } } },
+      },
+      select: { id: true, firstName: true, lastName: true, recallStatus: true },
+      take: 40,
+    }),
+    prisma.task.findMany({
+      where: { entityType: 'PRACTICE_INTELLIGENCE', approvalStatus: { not: null } },
+      select: { id: true, entityId: true, approvalStatus: true, status: true, assignedToId: true },
+      orderBy: { createdAt: 'desc' }, take: 500,
+    }),
+  ])
+  const serviceIds = [...new Set(plans.map(p => p.serviceId).filter((x): x is string => Boolean(x)))]
+  const services = serviceIds.length ? await prisma.service.findMany({ where: { id: { in: serviceIds } }, select: { id: true, name: true } }) : []
+  const serviceNames = new Map(services.map(s => [s.id, s.name]))
+  const unscheduled = plans
+    .filter(p => !p.appointments.some(a => occupiesTime(a.status)))
+    .map(p => ({
+      id: p.id, patientId: p.patientId, doctorId: p.doctorId, status: p.status, createdAt: p.createdAt,
+      patientName: `${p.patient.firstName} ${p.patient.lastName}`.trim(),
+      value: Math.max(0, p.quantity * p.costPerUnit - p.discount),
+      label: `${(p.serviceId && serviceNames.get(p.serviceId)) || 'treatment'}${p.toothNumber ? ` (tooth ${p.toothNumber})` : ''}`,
+    }))
+    .filter(p => p.value > 0)
+  const actions = buildActions({
+    now, gaps: context.gaps, upcoming: context.upcoming, doctorDays: context.doctorDays,
+    waitlist: waitlist.map(w => ({
+      id: w.id, patientId: w.patientId, patientName: `${w.patient.firstName} ${w.patient.lastName}`.trim(),
+      serviceName: w.service.name, durationMins: w.service.durationMins, preferredDoctorId: w.preferredDoctorId,
+      preferredDateFrom: w.preferredDateFrom, preferredDateTo: w.preferredDateTo, requestedAt: w.requestedAt,
+    })),
+    treatmentPlans: unscheduled,
+    recall: recall.map(r => ({ patientId: r.id, patientName: `${r.firstName} ${r.lastName}`.trim(), recallStatus: r.recallStatus })),
+  })
+  const taskByKey = new Map<string, typeof tasks[number]>()
+  for (const t of tasks) if (!taskByKey.has(t.entityId)) taskByKey.set(t.entityId, t)
+  return {
+    generatedAt: now.toISOString(),
+    actions: actions.map(a => ({ ...a, task: taskByKey.get(a.evidenceKey) ?? null })),
+    summary: {
+      openSlots: context.gaps.filter(g => g.startAt < now.getTime() + 7 * DAY).length,
+      openMinutes: context.gaps.filter(g => g.startAt < now.getTime() + 7 * DAY).reduce((s, g) => s + g.minutes, 0),
+      unscheduledTreatmentUGX: unscheduled.reduce((s, p) => s + p.value, 0),
+      unscheduledTreatments: unscheduled.length,
+      activeWaitlist: waitlist.length,
+      recallWithoutBooking: recall.length,
+    },
+    autonomousActionsEnabled: false as const,
+  }
+}
+
+router.get('/actions', async (req, res) => {
+  try {
+    res.json(await buildActionsPayload(doctorParam(req.query.doctorId), new Date()))
   } catch (error) {
     console.error('[PracticeIntelligence] actions failed:', error)
     res.status(500).json({ error: 'Unable to build the Action Centre' })
+  }
+})
+
+/**
+ * Compact dashboard preview: this Kampala week's key figures, the three most
+ * important findings, pending recommended actions and forecast risks when the
+ * evidence is sufficient. Deterministic only; no AI call.
+ */
+router.get('/summary', async (_req, res) => {
+  const now = new Date()
+  const day = today(now)
+  const weekday = new Date(day + 'T12:00:00Z').getUTCDay()
+  const startDate = shiftDay(day, -((weekday + 6) % 7))
+  const endDate = shiftDay(startDate, 6)
+  try {
+    const [overview, actions, forecast, reviewCounts] = await Promise.all([
+      loadOverviewInput(prisma, { startDate, endDate, doctorId: null, now }).then(computePracticeOverview),
+      buildActionsPayload(null, now),
+      buildForecastPayload(null, now),
+      prisma.task.groupBy({
+        by: ['approvalStatus', 'status'],
+        where: { entityType: 'PRACTICE_INTELLIGENCE', approvalStatus: { in: ['PENDING_REVIEW', 'APPROVED'] } },
+        _count: { _all: true },
+      }),
+    ])
+    const count = (approval: string, status?: string) => reviewCounts
+      .filter(r => r.approvalStatus === approval && (!status || r.status === status))
+      .reduce((s, r) => s + r._count._all, 0)
+    const byType: Record<string, number> = {}
+    for (const a of actions.actions) if (!a.task) byType[a.type] = (byType[a.type] ?? 0) + 1
+    res.json({
+      generatedAt: now.toISOString(),
+      week: { startDate, endDate },
+      attendance: {
+        ratePercent: overview.appointments.attendanceRatePercent,
+        attended: overview.appointments.attended, booked: overview.appointments.booked,
+        walkIns: overview.appointments.walkIns, noShows: overview.appointments.noShows,
+      },
+      capacity: {
+        utilizationPercent: overview.capacity.utilizationPercent,
+        availableMinutes: overview.capacity.availableMinutes,
+        bookedMinutes: overview.capacity.occupiedMinutes,
+        treatedMinutes: overview.flow.treatedMinutes,
+        treatedVisits: overview.flow.procedureSamples,
+        attendedVisits: overview.appointments.attended,
+      },
+      treatment: {
+        acceptanceRatePercent: overview.treatment.acceptanceRatePercent,
+        accepted: overview.treatment.accepted, presented: overview.treatment.presented,
+      },
+      production: {
+        approvedUGX: overview.production.netApprovedUGX,
+        goalUGX: overview.production.periodGoalUGX,
+        achievedPercent: overview.production.goalAchievedPercent,
+        goalsConfigured: overview.production.goalsConfigured,
+        pendingApproval: overview.production.pendingApprovalCount,
+        visitsWithoutEntry: overview.production.completedVisitsWithoutProduction,
+      },
+      insights: overview.findings.slice(0, 3).map(f => ({
+        key: f.key, title: f.title, metric: f.metric, severity: f.severity, category: f.category, records: f.evidenceCount,
+      })),
+      actions: {
+        awaitingApproval: count('PENDING_REVIEW'),
+        approvedOpen: count('APPROVED', 'OPEN'),
+        suggestions: actions.actions.filter(a => !a.task).length,
+        suggestionsByType: byType,
+        highPriority: actions.actions.filter(a => !a.task && a.priority === 'high').length,
+      },
+      forecast: {
+        attendance: forecast.attendance.forecast
+          ? { expected: forecast.attendance.forecast.expected, low: forecast.attendance.forecast.low, high: forecast.attendance.forecast.high }
+          : null,
+        attendanceRequirements: forecast.attendance.readiness.requirements.filter(r => !r.met),
+        noShowRiskReady: forecast.noShowRisk.readiness.ready,
+        highNoShowRisks: forecast.noShowRisk.items.length,
+        overrunRiskReady: forecast.overrunRisk.readiness.ready,
+        overrunRisks: forecast.overrunRisk.items.length,
+        openMinutesNext14Days: forecast.gaps.totalMinutes,
+      },
+    })
+  } catch (error) {
+    console.error('[PracticeIntelligence] summary failed:', error)
+    res.status(500).json({ error: 'Unable to load the intelligence summary' })
   }
 })
 

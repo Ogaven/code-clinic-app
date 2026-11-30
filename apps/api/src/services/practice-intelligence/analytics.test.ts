@@ -90,6 +90,20 @@ describe('descriptive and diagnostic analytics', () => {
     expect(cancelled.evidence[0].href).toMatch(/^\/scheduling\?date=2026-11-30&appointment=/)
   })
 
+  it('never reports attendance above 100% when future appointments are already marked completed', () => {
+    const appointments = [
+      appt({ startAt: k(MONDAY, '09:00'), endAt: k(MONDAY, '09:30'), status: 'DEPARTED', arrivedAt: k(MONDAY, '09:00') }),
+      appt({ startAt: k(MONDAY, '10:00'), endAt: k(MONDAY, '10:30'), status: 'NO_SHOW' }),
+      // Data anomaly: future visits recorded as completed.
+      appt({ startAt: k('2026-12-02', '09:00'), endAt: k('2026-12-02', '09:30'), status: 'COMPLETED' }),
+      appt({ startAt: k('2026-12-03', '09:00'), endAt: k('2026-12-03', '09:30'), status: 'COMPLETED' }),
+    ]
+    const o = computePracticeOverview(input({ appointments, endDate: '2026-12-06', now: k(MONDAY, '20:00') }))
+    expect(o.appointments.attendanceRatePercent).toBe(50)
+    expect(o.appointments.scheduledAttendanceRatePercent).toBe(50)
+    expect(o.findings.find(f => f.key === 'future-outcomes')?.evidenceCount).toBe(2)
+  })
+
   it('measures overlapping minutes per dentist and flags same-patient duplicates', () => {
     const a = appt({ startAt: k(MONDAY, '09:00'), endAt: k(MONDAY, '10:00'), status: 'CONFIRMED' })
     const b = appt({ startAt: k(MONDAY, '09:30'), endAt: k(MONDAY, '10:30'), status: 'CONFIRMED', patientId: a.patientId })
