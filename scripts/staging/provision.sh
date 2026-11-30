@@ -82,33 +82,34 @@ status 'STAGING_DB_ISOLATION=PASS (staging role cannot read production tables)'
 unset PGPASSWORD
 
 # 5. Application environment (no messaging, AI, payment, storage or push keys).
+# Values are double-quoted: read identically by systemd EnvironmentFile and bash.
 db_url="postgresql://$STAGING_DB_ROLE:$STAGING_DB_PASSWORD@$db_host:$db_port/$STAGING_DB?sslmode=$db_ssl&connection_limit=5"
 cat > "$STAGING_ENV_DIR/api.env" <<ENV
-NODE_ENV=production
-CODECLINIC_ENV=staging
-TZ=Africa/Kampala
-PORT=$STAGING_API_PORT
-APP_URL=https://$STAGING_DOMAIN
-DATABASE_URL=$db_url
-JWT_SECRET=$JWT_SECRET
-JWT_REFRESH_SECRET=$JWT_REFRESH_SECRET
-JWT_EXPIRES_IN=12h
-OPENAI_API_KEY=staging-disabled
-OPENAI_BASE_URL=http://127.0.0.1:9/v1
-ANTHROPIC_BASE_URL=http://127.0.0.1:9
-HTTPS_PROXY=http://127.0.0.1:9
-HTTP_PROXY=http://127.0.0.1:9
-NO_PROXY=127.0.0.1,localhost
-NODE_OPTIONS=--require $STAGING_ROOT/shared/runtime-shim.cjs --max-old-space-size=512
+NODE_ENV="production"
+CODECLINIC_ENV="staging"
+TZ="Africa/Kampala"
+PORT="$STAGING_API_PORT"
+APP_URL="https://$STAGING_DOMAIN"
+DATABASE_URL="$db_url"
+JWT_SECRET="$JWT_SECRET"
+JWT_REFRESH_SECRET="$JWT_REFRESH_SECRET"
+JWT_EXPIRES_IN="12h"
+OPENAI_API_KEY="staging-disabled"
+OPENAI_BASE_URL="http://127.0.0.1:9/v1"
+ANTHROPIC_BASE_URL="http://127.0.0.1:9"
+HTTPS_PROXY="http://127.0.0.1:9"
+HTTP_PROXY="http://127.0.0.1:9"
+NO_PROXY="127.0.0.1,localhost"
+NODE_OPTIONS="--require $STAGING_ROOT/shared/runtime-shim.cjs --max-old-space-size=512"
 ENV
 cat > "$STAGING_ENV_DIR/web.env" <<ENV
-NODE_ENV=production
-PORT=$STAGING_WEB_PORT
-HOSTNAME=127.0.0.1
-API_URL=http://127.0.0.1:$STAGING_API_PORT
-NEXT_PUBLIC_APP_ENV=staging
-NEXT_TELEMETRY_DISABLED=1
-NODE_OPTIONS=--max-old-space-size=512
+NODE_ENV="production"
+PORT="$STAGING_WEB_PORT"
+HOSTNAME="127.0.0.1"
+API_URL="http://127.0.0.1:$STAGING_API_PORT"
+NEXT_PUBLIC_APP_ENV="staging"
+NEXT_TELEMETRY_DISABLED="1"
+NODE_OPTIONS="--max-old-space-size=512"
 ENV
 chown root:"$STAGING_USER" "$STAGING_ENV_DIR"/*.env; chmod 640 "$STAGING_ENV_DIR"/*.env
 install -o root -g "$STAGING_USER" -m 644 "$(dirname "$0")/runtime-shim.cjs" "$STAGING_ROOT/shared/runtime-shim.cjs"
