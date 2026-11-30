@@ -3,7 +3,9 @@ import { prisma } from '../../lib/prisma'
 import { requireAuth } from '../../middleware/auth'
 import { adminAndReceptionist, adminOnly } from '../../middleware/rbac'
 
-import { readSarahRouting, SARAH_ROUTING_KEY } from '../agent/live-provider-routing'
+import { parseRoutingSettings, readSarahRouting, SARAH_ROUTING_KEY } from '../agent/live-provider-routing'
+import { AI_WORKLOADS, patientDeepSeekApproved, resolveWorkloadRoute, type AiWorkloadId } from '../agent/ai-workload-routing'
+import { gatherDeepSeekReadiness } from '../agent/hosted-text'
 import { inspectAiLedgerReadiness } from '../agent/ai-budget-readiness'
 import { getAiProviderConfiguration } from '../agent/provider-config'
 import { runMeteredPublicFallback } from '../agent/metered-public-fallback'
@@ -26,30 +28,45 @@ router.get('/agents/provider-routing', adminOnly, async (_req, res) => {
   const routing = await readSarahRouting()
   const ledger = await inspectAiLedgerReadiness(prisma).catch(() => null)
   const provider = getAiProviderConfiguration()
+  const readiness = await gatherDeepSeekReadiness().catch(() => null)
+  const effective = readiness ?? { connectionReady: false, ledgerReconciled: false, remainingUsd: null }
   res.json({
-    ...routing, patientDeepSeek: false, ledger,
+    ...routing, patientDeepSeek: patientDeepSeekApproved(), ledger,
     publicDeepSeekReady: provider.enabled && provider.deepseekConfigured &&
       provider.deepseekModel === 'deepseek-flash' && ledger?.historicallyReconciled === true,
+    deepseek: effective,
+    // Live per-workload decision so administrators can see the effect of a
+    // setting immediately. Never includes keys, prompts or patient data.
+    routes: (Object.keys(AI_WORKLOADS) as AiWorkloadId[]).map(workload => {
+      const decision = resolveWorkloadRoute(workload, routing, effective)
+      return {
+        workload, label: AI_WORKLOADS[workload].label, dataClass: AI_WORKLOADS[workload].dataClass,
+        provider: decision.provider, model: decision.model, fallbackModel: decision.fallback?.model ?? null, reason: decision.reason,
+      }
+    }),
   })
 })
 
 router.patch('/agents/provider-routing', adminOnly, async (req, res) => {
-  const { routineLuna, publicDeepSeek } = req.body ?? {}
-  if (typeof routineLuna !== 'boolean' || typeof publicDeepSeek !== 'boolean') {
-    return res.status(400).json({ error: 'Both routing settings must be booleans' })
+  const current = await readSarahRouting()
+  const next = parseRoutingSettings(req.body ?? {}, current)
+  if (!next) {
+    return res.status(400).json({ error: 'Routing settings must be booleans, and the conversation model must be luna or sol' })
   }
   const provider = getAiProviderConfiguration()
-  if (publicDeepSeek && (!provider.enabled || !provider.deepseekConfigured || provider.deepseekModel !== 'deepseek-flash')) {
+  const enablingDeepSeek = (next.publicDeepSeek && !current.publicDeepSeek) || (next.internalDeepSeek && !current.internalDeepSeek)
+  if (enablingDeepSeek && (!provider.enabled || !provider.deepseekConfigured || provider.deepseekModel !== 'deepseek-flash')) {
     return res.status(409).json({ error: 'DeepSeek Flash must be available in the service configuration' })
   }
-  if (publicDeepSeek && !(await inspectAiLedgerReadiness(prisma).catch(() => null))?.historicallyReconciled) {
+  if (enablingDeepSeek && !(await inspectAiLedgerReadiness(prisma).catch(() => null))?.historicallyReconciled) {
     return res.status(409).json({ error: 'Verified provider spending reconciliation is required' })
   }
-  const value = JSON.stringify({ routineLuna, publicDeepSeek })
+  const value = JSON.stringify(next)
   await prisma.appSetting.upsert({
     where: { key: SARAH_ROUTING_KEY }, create: { key: SARAH_ROUTING_KEY, value }, update: { value },
   })
-  res.json({ routineLuna, publicDeepSeek, patientDeepSeek: false })
+  console.log('[ProviderRouting] updated', JSON.stringify(next))
+  res.json({ ...next, patientDeepSeek: patientDeepSeekApproved() })
 })
 
 router.post('/agents/public-service-guidance', adminOnly, async (req, res) => {

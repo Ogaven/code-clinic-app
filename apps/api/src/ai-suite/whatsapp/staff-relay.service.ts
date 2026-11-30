@@ -1,5 +1,4 @@
-import { trackProviderUsage } from '../../lib/track-provider-usage'
-import OpenAI from 'openai'
+import { completeHostedText, EmptyProviderReply } from '../agent/hosted-text'
 import { findSoonestAvailableSlot, createAppointment } from '../booking/booking.service'
 import { clearBookingState } from '../booking/booking.state'
 import { sendWhatsAppMessage } from './whatsapp.service'
@@ -143,18 +142,22 @@ export async function handleStaffReply(
       return 'RELAYED'
     }
 
-    const openai = new OpenAI({ apiKey })
-    const res = await trackProviderUsage({ workload: 'STAFF_RELAY', channel: 'WHATSAPP', model: 'gpt-5.6-luna' }, () => openai.responses.create({
-      model: 'gpt-5.6-luna',
-      input: [
-        { role: 'system', content: 'You are Sarah, a warm dental assistant at Code Clinic in Kampala. Write in plain conversational text only. No em dashes, no asterisks, no markdown.' },
-        { role: 'user', content: `Your colleague at the front desk just told you: "${staffMessage}" regarding a patient who said: "${concernSummary}". Relay this to the patient in your own warm words, as if you just checked with your colleague and came back with an answer. Keep it under 3 sentences.` },
-      ],
-      max_output_tokens: 200,
-    }))
-
-    const relayText = (res.output_text ?? '').trim()
-      || `Hi ${firstName}, I just checked with my colleague — ${staffMessage}`
+    // Patient-linked: routed centrally (OpenAI until controller approval).
+    // Generation completes before the single send below, so a fallback
+    // attempt can never produce a duplicate patient message.
+    let relayText: string
+    try {
+      relayText = (await completeHostedText({
+        workload: 'STAFF_RELAY',
+        channel: 'WHATSAPP',
+        instructions: 'You are Sarah, a warm dental assistant at Code Clinic in Kampala. Write in plain conversational text only. No em dashes, no asterisks, no markdown.',
+        messages: [{ role: 'user', content: `Your colleague at the front desk just told you: "${staffMessage}" regarding a patient who said: "${concernSummary}". Relay this to the patient in your own warm words, as if you just checked with your colleague and came back with an answer. Keep it under 3 sentences.` }],
+        maxOutputTokens: 200,
+      })).text
+    } catch (error) {
+      if (!(error instanceof EmptyProviderReply)) throw error
+      relayText = `Hi ${firstName}, I just checked with my colleague — ${staffMessage}`
+    }
 
     await sendWhatsAppMessage(patientPhone, relayText)
     await prisma.aiMessage.create({

@@ -1,11 +1,10 @@
-import { trackProviderUsage } from '../../lib/track-provider-usage'
+import { completeHostedText } from '../agent/hosted-text'
 import { sendPostVisitMessage } from '../whatsapp/post-visit-message'
 import { WhatsAppWindowClosedError } from '../whatsapp/customer-service-window'
 import { appointmentTemplateParams } from '../whatsapp/verified-templates'
 import { DuplicateWhatsAppSendError } from '../whatsapp/outbound-claim'
 import { hasOpenWhatsAppWindow } from '../whatsapp/customer-service-window'
 import { acceptedWhatsAppMessage } from '../whatsapp/delivery-status'
-import OpenAI from 'openai'
 import { sendWhatsAppMessage, sendWhatsAppTemplate, notifyReceptionistUnreachable } from '../whatsapp/whatsapp.service'
 import { prisma } from '../../lib/prisma'
 import { getGreetingName, guardianTitle, isMinor, normalizeRelation } from '../../utils/nameHelper'
@@ -98,14 +97,16 @@ Rules:
 - Output ONLY the message text, nothing else`
 
   try {
-    const client = new OpenAI({ apiKey, maxRetries: 0, timeout: 15_000 })
-    const response = await trackProviderUsage({ workload: 'FOLLOW_UP', channel: 'WHATSAPP', model: 'gpt-5.6-luna' }, () => client.responses.create({
-      model: 'gpt-5.6-luna',
-      input: [{ role: 'user', content: prompt }],
-      max_output_tokens: 300,
-    }))
-    const text = (response.output_text ?? '').trim()
-    return text || null
+    // Patient-linked: the central router keeps this on OpenAI until written
+    // controller approval exists. Generation only; the caller sends once.
+    const result = await completeHostedText({
+      workload: 'FOLLOW_UP',
+      channel: 'WHATSAPP',
+      instructions: 'You write short, warm WhatsApp follow-up messages for Code Clinic, a dental clinic in Kampala. Output only the message text.',
+      messages: [{ role: 'user', content: prompt }],
+      maxOutputTokens: 300,
+    })
+    return result.text || null
   } catch (err: any) {
     console.error('[PersonalizedFollowup] Failed:', err?.message || err)
     return null

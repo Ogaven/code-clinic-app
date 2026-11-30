@@ -311,3 +311,101 @@ describe('getAgentReplyV2OpenAI — shared runtime used by every patient channel
     expect(sendWhatsAppMessage).not.toHaveBeenCalled()
   })
 })
+
+describe('getAgentReplyV2OpenAI — central model routing (synthetic conversations)', () => {
+  const reply = (text: string) => ({ output: [], output_text: `<reply>${text}</reply>`, usage: { input_tokens: 50, output_tokens: 10 } })
+  const workloads = () => prismaMock.aiUsageLog.upsert.mock.calls.map(call => call[0].create.workload)
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    responsesCreate.mockReset()
+    chatCreate.mockReset()
+    process.env.OPENAI_API_KEY = 'test-key-not-real'
+    prismaMock.appSetting.findUnique.mockResolvedValue(null)
+    prismaMock.aiMessage.findFirst.mockResolvedValue(null)
+    prismaMock.aiMessage.findMany.mockResolvedValue([])
+    prismaMock.patient.findMany.mockResolvedValue([])
+  })
+
+  it('uses Luna by default for full conversations with static instructions first for prompt caching', async () => {
+    responsesCreate.mockResolvedValueOnce(reply('Happy to help you book!'))
+    const { getAgentReplyV2OpenAI } = await import('../ai-suite/agent/agent.service')
+    await getAgentReplyV2OpenAI('synthetic-default', 'synthetic-default-sender', 'I would like to book a cleaning next week', 'WHATSAPP')
+    const call = responsesCreate.mock.calls[0][0]
+    expect(call.model).toBe('gpt-5.6-luna')
+    expect(call.prompt_cache_key).toBe('codeclinic-sarah-v2')
+    expect(call.input[1].content).toContain('OUTPUT FORMAT')
+    expect(call.input[2].content).not.toContain('OUTPUT FORMAT')
+    expect(chatCreate).not.toHaveBeenCalled()
+  })
+
+  it('follows an administrator switching the conversation model to Sol without a restart', async () => {
+    prismaMock.appSetting.findUnique.mockResolvedValue({ value: JSON.stringify({ routineLuna: true, publicDeepSeek: false, conversationModel: 'sol' }) })
+    responsesCreate.mockResolvedValueOnce(reply('Happy to help!'))
+    const { getAgentReplyV2OpenAI } = await import('../ai-suite/agent/agent.service')
+    await getAgentReplyV2OpenAI('synthetic-sol', 'synthetic-sol-sender', 'I would like to book a cleaning next week', 'WHATSAPP')
+    expect(responsesCreate.mock.calls[0][0].model).toBe('gpt-5.6-sol')
+  })
+
+  it('falls back to the flagship model when the stored setting is unreadable', async () => {
+    prismaMock.appSetting.findUnique.mockRejectedValue(new Error('synthetic database outage'))
+    responsesCreate.mockResolvedValueOnce(reply('Happy to help!'))
+    const { getAgentReplyV2OpenAI } = await import('../ai-suite/agent/agent.service')
+    await getAgentReplyV2OpenAI('synthetic-outage', 'synthetic-outage-sender', 'I would like to book a cleaning next week', 'WHATSAPP')
+    expect(responsesCreate.mock.calls[0][0].model).toBe('gpt-5.6-sol')
+  })
+
+  it('escalates a clinical-concern turn to Sol and attributes it as an escalation', async () => {
+    responsesCreate.mockResolvedValueOnce(reply('I am sorry you are in pain. Let me get the team to help.'))
+    const { getAgentReplyV2OpenAI } = await import('../ai-suite/agent/agent.service')
+    await getAgentReplyV2OpenAI('synthetic-clinical', 'synthetic-clinical-sender', 'My tooth has severe pain and swelling right now', 'WHATSAPP')
+    expect(responsesCreate.mock.calls[0][0].model).toBe('gpt-5.6-sol')
+    expect(workloads()).toEqual(['SARAH_CONVERSATION_ESCALATION'])
+    expect(chatCreate).not.toHaveBeenCalled()
+  })
+
+  it('retries one model round on Sol after a transient Luna failure without duplicating the reply', async () => {
+    const { sendWhatsAppMessage } = await import('../ai-suite/whatsapp/whatsapp.service')
+    responsesCreate
+      .mockRejectedValueOnce(Object.assign(new Error('synthetic overload'), { status: 503 }))
+      .mockResolvedValueOnce(reply('Happy to help you book!'))
+    const { getAgentReplyV2OpenAI } = await import('../ai-suite/agent/agent.service')
+    const result = await getAgentReplyV2OpenAI('synthetic-fallback', 'synthetic-fallback-sender', 'I would like to book a cleaning next week', 'WHATSAPP')
+    expect(result).toBe('Happy to help you book!')
+    expect(responsesCreate.mock.calls.map(call => call[0].model)).toEqual(['gpt-5.6-luna', 'gpt-5.6-sol'])
+    expect(workloads()).toEqual(['SARAH_CONVERSATION', 'SARAH_CONVERSATION_FALLBACK'])
+    expect(sendWhatsAppMessage).not.toHaveBeenCalled()
+    expect(prismaMock.aiConversation.updateMany).not.toHaveBeenCalled()
+  })
+
+  it('hands off after at most two calls when both models fail', async () => {
+    responsesCreate.mockRejectedValue(Object.assign(new Error('synthetic overload'), { status: 503 }))
+    const { getAgentReplyV2OpenAI } = await import('../ai-suite/agent/agent.service')
+    const result = await getAgentReplyV2OpenAI('synthetic-double-failure', 'synthetic-double-failure-sender', 'I would like to book a cleaning next week', 'WHATSAPP')
+    expect(responsesCreate).toHaveBeenCalledTimes(2)
+    expect(result).toBe('Thank you for your message. Our reception team will assist you shortly.')
+    expect(prismaMock.aiConversation.updateMany).toHaveBeenCalledWith(expect.objectContaining({
+      data: { agentEnabled: false, status: 'HUMAN_TAKEOVER' },
+    }))
+  })
+
+  it('does not fall back after a non-transient error', async () => {
+    responsesCreate.mockRejectedValueOnce(Object.assign(new Error('synthetic bad request'), { status: 400 }))
+    const { getAgentReplyV2OpenAI } = await import('../ai-suite/agent/agent.service')
+    await getAgentReplyV2OpenAI('synthetic-400', 'synthetic-400-sender', 'I would like to book a cleaning next week', 'WHATSAPP')
+    expect(responsesCreate).toHaveBeenCalledTimes(1)
+  })
+
+  it('regenerates a reply that failed verification once on Sol before any hand-off', async () => {
+    // The real anti-hallucination guard blocks a price no tool verified.
+    responsesCreate
+      .mockResolvedValueOnce(reply('A cleaning is 10,000 UGX.'))
+      .mockResolvedValueOnce(reply('Let me check the exact price for you.'))
+    const { getAgentReplyV2OpenAI } = await import('../ai-suite/agent/agent.service')
+    const result = await getAgentReplyV2OpenAI('synthetic-guard', 'synthetic-guard-sender', 'I would like to book a cleaning next week', 'WHATSAPP')
+    expect(result).toBe('Let me check the exact price for you.')
+    expect(responsesCreate.mock.calls.map(call => call[0].model)).toEqual(['gpt-5.6-luna', 'gpt-5.6-sol'])
+    expect(workloads()).toEqual(['SARAH_CONVERSATION', 'SARAH_CONVERSATION_ESCALATION'])
+  })
+})
+

@@ -165,8 +165,8 @@ export async function ingestImage(
   const openai = getOpenAI()
   const base64 = buffer.toString('base64')
 
-  const response = await trackProviderUsage({ workload: 'KNOWLEDGE_PROCESSING', channel: 'INTERNAL', model: 'gpt-5.6-sol' }, () => openai.responses.create({
-    model: 'gpt-5.6-sol',
+  const response = await trackProviderUsage({ workload: 'KNOWLEDGE_PROCESSING', channel: 'INTERNAL', model: 'gpt-5.6-luna' }, () => openai.responses.create({
+    model: 'gpt-5.6-luna', // vision-capable cost tier; extraction is reviewed before publishing
     input: [{
       role: 'user',
       content: [

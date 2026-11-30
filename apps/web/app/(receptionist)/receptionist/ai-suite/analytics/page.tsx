@@ -95,6 +95,8 @@ interface AiUsage {
     failedRequests: number
     localReplies?: number
     publicProviderFallbackAttempts?: number
+    providerFallbackAttempts?: number
+    solEscalations?: number
     inputTokens: number
     cachedInputTokens: number
     outputTokens: number
@@ -108,6 +110,8 @@ interface AiUsage {
   models: string[]
   unpricedModels?: string[]
   modelRequests?: { model: string; requests: number }[]
+  hostedModelDistribution?: { model: string; requests: number; sharePercent: number; targetPercent: number; estimatedCostUsd: number }[]
+  byProvider?: { provider: string; requests: number; estimatedCostUsd: number; unpricedRequests: number }[]
   budget?: { targetsUsd: { openai: number; deepseek: number; total: number }; combinedRemainingUsd: number | null }
   byWorkloadModel?: {
     provider: string | null
@@ -400,7 +404,14 @@ function TokenBarChart({ points }: { points: AiUsageDayPoint[] }) {
 // ── OpenAI usage card (Admin-only — cost figures never shown to Receptionist) ──
 
 function ProviderRoutingCard() {
-  type Routing = { routineLuna: boolean; publicDeepSeek: boolean; publicDeepSeekReady: boolean }
+  type RouteRow = { workload: string; label: string; dataClass: string; provider: string; model: string; fallbackModel: string | null; reason: string }
+  type Routing = {
+    routineLuna: boolean; publicDeepSeek: boolean; publicDeepSeekReady: boolean
+    internalDeepSeek: boolean; conversationModel: 'luna' | 'sol'; solEscalation: boolean; hostedFallback: boolean
+    patientDeepSeek?: boolean
+    deepseek?: { connectionReady: boolean; ledgerReconciled: boolean; remainingUsd: number | null }
+    routes?: RouteRow[]
+  }
   const [routing, setRouting] = useState<Routing | null>(null)
   const [status, setStatus] = useState('')
   const [saving, setSaving] = useState(false)
@@ -410,20 +421,22 @@ function ProviderRoutingCard() {
   const [drafting, setDrafting] = useState(false)
   const endpoint = '/api-proxy/ai-suite/agents/provider-routing'
 
+  async function load(active: () => boolean = () => true) {
+    const token = localStorage.getItem('cc_token')
+    const response = await fetch(endpoint, { headers: { Authorization: `Bearer ${token}` } })
+    if (!response.ok) throw new Error()
+    const result = await response.json() as Routing
+    if (active()) {
+      setRouting(result)
+      setPublicEnabled(result.publicDeepSeek && result.publicDeepSeekReady)
+    }
+  }
+
   useEffect(() => {
     let active = true
-    const token = localStorage.getItem('cc_token')
-    fetch(endpoint, { headers: { Authorization: `Bearer ${token}` } })
-      .then(async response => {
-        if (!response.ok) throw new Error()
-        const result = await response.json() as Routing
-        if (active) {
-          setRouting(result)
-          setPublicEnabled(result.publicDeepSeek && result.publicDeepSeekReady)
-        }
-      })
-      .catch(() => { if (active) setStatus('Could not load AI provider routing.') })
+    load(() => active).catch(() => { if (active) setStatus('Could not load AI provider routing.') })
     return () => { active = false }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [endpoint])
 
   async function save() {
@@ -435,14 +448,18 @@ function ProviderRoutingCard() {
       const response = await fetch(endpoint, {
         method: 'PATCH',
         headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ publicDeepSeek: routing.publicDeepSeek, routineLuna: routing.routineLuna }),
+        body: JSON.stringify({
+          publicDeepSeek: routing.publicDeepSeek, routineLuna: routing.routineLuna,
+          internalDeepSeek: routing.internalDeepSeek, conversationModel: routing.conversationModel,
+          solEscalation: routing.solEscalation, hostedFallback: routing.hostedFallback,
+        }),
       })
       if (!response.ok) {
-        setStatus(response.status === 409 ? 'Public DeepSeek prerequisites have not passed.' : 'Could not save provider routing.')
+        setStatus(response.status === 409 ? 'DeepSeek prerequisites have not passed.' : 'Could not save provider routing.')
         return
       }
-      setPublicEnabled(routing.publicDeepSeek && routing.publicDeepSeekReady)
-      setStatus('Provider routing saved.')
+      await load().catch(() => {})
+      setStatus('Provider routing saved. Changes apply to the next request.')
     } catch {
       setStatus('Could not save provider routing.')
     } finally {
@@ -489,10 +506,37 @@ function ProviderRoutingCard() {
               onChange={event => setRouting({ ...routing, publicDeepSeek: event.target.checked })} />
             Use DeepSeek Flash first for approved public tasks
           </label>
+          <label className="flex items-center gap-2">
+            <input type="checkbox" checked={routing.internalDeepSeek}
+              disabled={saving || (!routing.publicDeepSeekReady && !routing.internalDeepSeek)}
+              onChange={event => setRouting({ ...routing, internalDeepSeek: event.target.checked })} />
+            Use DeepSeek Flash first for staff Knowledge Trainer and de-identified campaign drafts
+          </label>
           {!routing.publicDeepSeekReady && (
-            <p className="text-xs text-gray-500">Public activation requires a ready Flash connection and reconciled provider spending.</p>
+            <p className="text-xs text-gray-500">DeepSeek activation requires a ready Flash connection and reconciled provider spending.</p>
           )}
-          <p className="text-xs text-gray-500">Patient-linked DeepSeek requires written privacy approval.</p>
+          <label className="flex items-center gap-2">
+            Sarah and staff assistant model
+            <select className="rounded border bg-transparent p-1" value={routing.conversationModel} disabled={saving}
+              onChange={event => setRouting({ ...routing, conversationModel: event.target.value === 'sol' ? 'sol' : 'luna' })}>
+              <option value="luna">GPT-5.6 Luna (recommended)</option>
+              <option value="sol">GPT-5.6 Sol</option>
+            </select>
+          </label>
+          <label className="flex items-center gap-2">
+            <input type="checkbox" checked={routing.solEscalation} disabled={saving}
+              onChange={event => setRouting({ ...routing, solEscalation: event.target.checked })} />
+            Escalate clinical concerns and failed booking or price checks to Sol
+          </label>
+          <label className="flex items-center gap-2">
+            <input type="checkbox" checked={routing.hostedFallback} disabled={saving}
+              onChange={event => setRouting({ ...routing, hostedFallback: event.target.checked })} />
+            Retry once on another model after a temporary provider failure
+          </label>
+          <p className="text-xs text-gray-500">
+            Patient-linked DeepSeek: {routing.patientDeepSeek ? 'approved' : 'disabled until written clinic-controller privacy approval'}.
+            {routing.deepseek?.remainingUsd != null && ` DeepSeek allocation remaining this month: $${routing.deepseek.remainingUsd.toFixed(2)}.`}
+          </p>
           <button type="button" onClick={() => void save()} disabled={saving}
             className="rounded bg-violet-600 px-3 py-1 text-white disabled:opacity-50">
             {saving ? 'Saving…' : 'Save routing'}
@@ -514,6 +558,24 @@ function ProviderRoutingCard() {
             {drafting ? 'Generating…' : 'Generate draft'}
           </button>
           {draft && <p className="whitespace-pre-wrap rounded bg-gray-50 p-3 dark:bg-white/5">{draft}</p>}
+        </div>
+      )}
+      {!!routing?.routes?.length && (
+        <div className="overflow-x-auto border-t pt-3">
+          <h4 className="mb-2 text-xs font-semibold">Current routing by feature</h4>
+          <table className="w-full text-left text-xs">
+            <thead><tr><th scope="col">Feature</th><th scope="col">Model</th><th scope="col">Fallback</th><th scope="col">Reason</th></tr></thead>
+            <tbody>
+              {routing.routes.map(row => (
+                <tr key={row.workload}>
+                  <td className="py-1">{row.label}</td>
+                  <td>{row.model}</td>
+                  <td>{row.fallbackModel ?? '—'}</td>
+                  <td className="text-gray-500">{row.reason.replace(/_/g, ' ')}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
         </div>
       )}
       {status && <p role="status" className="text-xs">{status}</p>}
@@ -639,6 +701,39 @@ function OpenAiUsageCard({
                   ))}
                 </ul>
               </div>
+            )}
+
+            {!!data.hostedModelDistribution?.length && (
+              <div className="overflow-x-auto text-xs text-gray-500">
+                <p className="mb-1 font-semibold">Hosted model distribution against targets</p>
+                <table className="w-full text-left">
+                  <thead><tr><th scope="col">Model</th><th scope="col">Requests</th><th scope="col">Share</th><th scope="col">Target</th><th scope="col">Estimated cost</th></tr></thead>
+                  <tbody>
+                    {data.hostedModelDistribution.map(row => (
+                      <tr key={row.model}>
+                        <td className="py-1">{row.model}</td>
+                        <td>{row.requests.toLocaleString()}</td>
+                        <td>{row.sharePercent.toFixed(1)}%</td>
+                        <td>~{row.targetPercent}%</td>
+                        <td>${row.estimatedCostUsd.toFixed(4)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+
+            {!!data.byProvider?.length && (
+              <p className="text-xs text-gray-500">
+                Estimated spend by provider: {data.byProvider.map(row =>
+                  `${row.provider} $${row.estimatedCostUsd.toFixed(4)} (${row.requests.toLocaleString()} requests${row.unpricedRequests ? `, ${row.unpricedRequests} unpriced` : ''})`).join(' · ')}
+              </p>
+            )}
+
+            {(data.totals.providerFallbackAttempts != null || data.totals.solEscalations != null) && (
+              <p className="text-xs text-gray-500">
+                Provider fallback attempts: {(data.totals.providerFallbackAttempts ?? 0).toLocaleString()} · Sol escalations: {(data.totals.solEscalations ?? 0).toLocaleString()}
+              </p>
             )}
 
             {data.totals.publicProviderFallbackAttempts != null && (

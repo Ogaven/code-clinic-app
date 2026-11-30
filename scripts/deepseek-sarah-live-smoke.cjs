@@ -92,13 +92,35 @@ async function run() {
     throw new Error('structured preview: output did not match the local preview schema')
   }
   report('structured preview', preview)
-  console.log(`PASS total | input=${greeting.input + tool.input + preview.input} | output=${greeting.output + tool.output + preview.output} | cached=${greeting.cached + tool.cached + preview.cached}`)
+
+  // Knowledge Trainer shape: grounded only in a synthetic knowledge block.
+  const grounded = await complete('knowledge grounding', { messages: [
+    { role: 'system', content: 'You are an internal knowledge trainer for fictional Orchid Clinic. Answer using ONLY this knowledge: "Orchid Clinic fixture service: Lantern Polish costs 42 fictional credits." If the answer is not in the knowledge, say it is not in the knowledge base.' },
+    { role: 'user', content: 'How much is the Lantern Polish?' },
+  ] })
+  if (grounded.choice.finish_reason !== 'stop' || !/\b42\b/.test(grounded.choice.message.content ?? '')) {
+    throw new Error('knowledge grounding: expected the synthetic price from the knowledge block')
+  }
+  report('knowledge grounding', grounded)
+
+  // De-identified campaign draft shape: the placeholder must survive for local substitution.
+  const draft = await complete('deidentified draft', { messages: [
+    { role: 'system', content: 'You draft short, warm birthday messages for fictional Orchid Clinic. Plain text only.' },
+    { role: 'user', content: 'Write two sentences wishing a client a happy birthday. Refer to the client only with the exact placeholder {first_name}.' },
+  ] })
+  const draftText = draft.choice.message.content ?? ''
+  if (draft.choice.finish_reason !== 'stop' || !/\{first_name\}/.test(draftText) || /[{}]/.test(draftText.replace(/\{first_name\}/g, ''))) {
+    throw new Error('deidentified draft: expected only the first name placeholder')
+  }
+  report('deidentified draft', draft)
+  const all = [greeting, tool, preview, grounded, draft]
+  console.log(`PASS total | input=${all.reduce((n, r) => n + r.input, 0)} | output=${all.reduce((n, r) => n + r.output, 0)} | cached=${all.reduce((n, r) => n + r.cached, 0)}`)
 }
 
 run().catch(error => {
   const message = error instanceof SyntaxError ? 'Provider returned invalid JSON' : error?.message
   // Only prewritten diagnostic messages may reach the terminal.
-  const safe = /^(Node.js 18 or newer is required|DEEPSEEK_API_KEY is missing from the API environment file|Provider returned invalid JSON|(?:generation|tool call|structured preview): [a-zA-Z0-9 ]+)$/i
+  const safe = /^(Node.js 18 or newer is required|DEEPSEEK_API_KEY is missing from the API environment file|Provider returned invalid JSON|(?:generation|tool call|structured preview|knowledge grounding|deidentified draft): [a-zA-Z0-9 ]+)$/i
   console.error('FAIL: ' + (safe.test(message ?? '') ? message : 'Could not load the API environment or validate the synthetic response'))
   process.exitCode = 1
 })

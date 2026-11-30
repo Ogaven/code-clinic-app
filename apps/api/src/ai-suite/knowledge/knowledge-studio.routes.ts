@@ -1,6 +1,5 @@
-import { trackProviderUsage } from '../../lib/track-provider-usage'
+import { completeHostedText } from '../agent/hosted-text'
 import { Router, Request, Response } from 'express'
-import OpenAI from 'openai'
 import { requireAuth } from '../../middleware/auth'
 import { clinicalStaff } from '../../middleware/rbac'
 import { prisma } from '../../lib/prisma'
@@ -10,19 +9,11 @@ import { commitAssistantReply } from './knowledge-studio.service'
 
 const router = Router()
 
-// PROVIDER ARCHITECTURE — there is no shared LLM-client wrapper anywhere in
-// this codebase; every AI feature independently instantiates its own client
-// (originally Anthropic, cut over to OpenAI in the 2026-09-07 provider
-// migration — see agent.service.ts, unified-agent.ts, staff-relay.service.ts,
-// followup.service.ts, whatsapp.routes.ts, routes/agent.ts, routes/assistant.ts,
-// routes/campaigns.ts, routes/clinical.ts, services/knowledge/rag.ts). That IS
-// the actual "provider architecture." The alternative — reusing one of
-// getAgentReplyV2OpenAI/getCommentReplyOpenAI/runAgent directly — was rejected:
-// those are tightly coupled to patient/conversation records, channel-specific
-// persona rules and booking tools, and forcing an internal staff tool through
-// that pipeline (or modifying it to add a "training mode") would risk the
-// production patient agent, which this task explicitly must not touch.
-const openai = new OpenAI({ apiKey: process.env.OPENAI_API_KEY })
+// PROVIDER ARCHITECTURE — hosted text generation goes through the central
+// router (ai-suite/agent/ai-workload-routing.ts + hosted-text.ts), which picks
+// DeepSeek Flash or OpenAI per workload, data class and administrator setting.
+// This internal staff tool deliberately does NOT reuse the patient agent
+// pipeline (patient records, persona rules and booking tools).
 
 // ─────────────────────────────────────────────────────────────────────────────
 // AI KNOWLEDGE TRAINING STUDIO
@@ -296,15 +287,17 @@ router.post('/chat', requireAuth, clinicalStaff, async (req: Request, res: Respo
 
     let reply: string
     try {
-      const response = await trackProviderUsage({ workload: 'KNOWLEDGE_STUDIO', channel: 'STAFF', model: 'gpt-5.6-luna' }, () => openai.responses.create({
-        model: 'gpt-5.6-luna',
-        input: [
-          { role: 'system', content: systemPrompt },
-          ...providerMessages,
-        ],
-        max_output_tokens: 512,
-      }))
-      reply = response.output_text || "Sorry, I couldn't generate a response."
+      // DeepSeek Flash first when the administrator enables internal routing,
+      // the ledger and budget allow it, and the staff conversation passes the
+      // personal-data screen; otherwise Luna. One bounded fallback attempt.
+      const result = await completeHostedText({
+        workload: 'KNOWLEDGE_STUDIO',
+        channel: 'STAFF',
+        instructions: systemPrompt,
+        messages: providerMessages,
+        maxOutputTokens: 512,
+      })
+      reply = result.text
     } catch (err: any) {
       console.error('[Knowledge Studio] chat error:', err.message)
       // Safe, differentiated wording without leaking provider internals
