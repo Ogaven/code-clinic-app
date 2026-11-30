@@ -20,15 +20,15 @@ mem_avail=$(awk '/MemAvailable/{print int($2/1024)}' /proc/meminfo)
 disk_free=$(df -Pm / | awk 'NR==2{print $4}')
 cpus=$(nproc); load1=$(cut -d' ' -f1 /proc/loadavg)
 status "CAPACITY mem_available_mb=$mem_avail disk_free_mb=$disk_free cpus=$cpus load1=$load1"
-(( mem_avail >= ${STAGING_MIN_MEM_MB:-2500} )) || blocked "only ${mem_avail} MB RAM available (needs ${STAGING_MIN_MEM_MB:-2500} MB headroom)"
-(( disk_free >= ${STAGING_MIN_DISK_MB:-15000} )) || blocked "only ${disk_free} MB disk free (needs ${STAGING_MIN_DISK_MB:-15000} MB)"
+# Staging's hard caps plus a reserve for production must actually be free now.
+need_mb=$(( ${API_MEM_MAX_MB:-450} + ${WEB_MEM_MAX_MB:-400} + ${PROD_RESERVE_MB:-400} ))
+(( mem_avail >= need_mb )) || blocked "only ${mem_avail} MB RAM available; staging caps + production reserve need ${need_mb} MB"
+(( disk_free >= ${STAGING_MIN_DISK_MB:-8000} )) || blocked "only ${disk_free} MB disk free (needs ${STAGING_MIN_DISK_MB:-8000} MB)"
 awk -v l="$load1" -v c="$cpus" 'BEGIN{exit !(l < c*0.7)}' || blocked "host load $load1 is too high for $cpus CPUs"
 [[ $(stat -fc %T /sys/fs/cgroup) == cgroup2fs ]] || blocked 'cgroup v2 is required for enforced resource caps and egress blocking'
 (( $(systemctl --version | awk 'NR==1{print $2}') >= 240 )) || blocked 'systemd 240+ is required'
 node_bin=$(command -v node) || blocked 'node is not installed'
 [[ $node_bin != /root/* ]] || blocked "node is installed under /root ($node_bin); the sandbox hides /root, install a system-wide Node first"
-command -v pnpm >/dev/null || blocked 'pnpm is not installed system-wide'
-[[ $(readlink -f "$(command -v pnpm)") != /root/* ]] || blocked 'pnpm is installed under /root'
 command -v psql >/dev/null && command -v nginx >/dev/null || blocked 'psql and nginx are required'
 for p in "$STAGING_API_PORT" "$STAGING_WEB_PORT"; do
   if ss -Hltn "sport = :$p" | grep -q . && ! systemctl is-active --quiet "codeclinic-staging-$([[ $p == "$STAGING_API_PORT" ]] && echo api || echo web)"; then
@@ -100,7 +100,7 @@ ANTHROPIC_BASE_URL="http://127.0.0.1:9"
 HTTPS_PROXY="http://127.0.0.1:9"
 HTTP_PROXY="http://127.0.0.1:9"
 NO_PROXY="127.0.0.1,localhost"
-NODE_OPTIONS="--require $STAGING_ROOT/shared/runtime-shim.cjs --max-old-space-size=512"
+NODE_OPTIONS="--require $STAGING_ROOT/shared/runtime-shim.cjs --max-old-space-size=${API_HEAP_MB:-320}"
 ENV
 cat > "$STAGING_ENV_DIR/web.env" <<ENV
 NODE_ENV="production"
@@ -109,7 +109,7 @@ HOSTNAME="127.0.0.1"
 API_URL="http://127.0.0.1:$STAGING_API_PORT"
 NEXT_PUBLIC_APP_ENV="staging"
 NEXT_TELEMETRY_DISABLED="1"
-NODE_OPTIONS="--max-old-space-size=512"
+NODE_OPTIONS="--max-old-space-size=${WEB_HEAP_MB:-256}"
 ENV
 chown root:"$STAGING_USER" "$STAGING_ENV_DIR"/*.env; chmod 640 "$STAGING_ENV_DIR"/*.env
 install -o root -g "$STAGING_USER" -m 644 "$(dirname "$0")/runtime-shim.cjs" "$STAGING_ROOT/shared/runtime-shim.cjs"
@@ -120,7 +120,7 @@ mapfile -t db_ips < <(getent ahostsv4 "$db_host" | awk '{print $1}' | sort -u)
 (( ${#db_ips[@]} )) || fail 'cannot resolve database host'
 allow="localhost ${db_ips[*]}"
 for svc in api web; do
-  if [[ $svc == api ]]; then dir=apps/api; cmd="$node_bin dist/main.js"; mem=900M; else dir=apps/web; cmd="$node_bin node_modules/next/dist/bin/next start -p $STAGING_WEB_PORT -H 127.0.0.1"; mem=800M; fi
+  if [[ $svc == api ]]; then dir=apps/api; cmd="$node_bin dist/main.js"; max=${API_MEM_MAX_MB:-450}; high=${API_MEM_HIGH_MB:-380}; else dir=apps/web; cmd="$node_bin node_modules/next/dist/bin/next start -p $STAGING_WEB_PORT -H 127.0.0.1"; max=${WEB_MEM_MAX_MB:-400}; high=${WEB_MEM_HIGH_MB:-320}; fi
   cat > "/etc/systemd/system/codeclinic-staging-$svc.service" <<UNIT
 [Unit]
 Description=Code Clinic STAGING $svc (synthetic data; isolated from production)
@@ -134,8 +134,11 @@ EnvironmentFile=$STAGING_ENV_DIR/$svc.env
 ExecStart=$cmd
 Restart=on-failure
 RestartSec=5
-MemoryMax=$mem
-CPUQuota=50%
+MemoryMax=${max}M
+MemoryHigh=${high}M
+MemorySwapMax=0
+CPUQuota=${STAGING_CPU_QUOTA:-30%}
+OOMScoreAdjust=900
 Nice=10
 IOSchedulingClass=idle
 TasksMax=256
@@ -157,7 +160,7 @@ UNIT
 done
 systemctl daemon-reload
 systemctl enable codeclinic-staging-api codeclinic-staging-web >/dev/null 2>&1
-status 'STAGING_SERVICES=OK (MemoryMax 900M/800M, CPUQuota 50% each, outbound limited to localhost + staging DB)'
+status "STAGING_SERVICES=OK (MemoryMax ${API_MEM_MAX_MB:-450}M/${WEB_MEM_MAX_MB:-400}M, CPUQuota ${STAGING_CPU_QUOTA:-30%} each, OOMScoreAdjust 900, outbound limited to localhost + staging DB)"
 
 # 7. HTTPS site behind basic authentication.
 cert=; key=

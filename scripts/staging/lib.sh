@@ -11,14 +11,12 @@ STAGING_ROOT=/srv/codeclinic-staging
 STAGING_ENV_DIR=$STAGING_ROOT/shared/env
 STAGING_UPLOADS=$STAGING_ROOT/shared/uploads
 STAGING_HOME=$STAGING_ROOT/home
-STAGING_REPO=$STAGING_ROOT/repo.git
 STAGING_RELEASES=$STAGING_ROOT/releases
 STAGING_API_PORT=4200
 STAGING_WEB_PORT=3200
 STAGING_DB=codeclinic_staging
 STAGING_DB_ROLE=codeclinic_staging
 PROD_ROOT=/var/www/codeclinic
-GITHUB_REPO=https://github.com/Ogaven/code-clinic-app.git
 LOCK=/run/lock/codeclinic-staging.lock
 
 status() { echo "$*"; }

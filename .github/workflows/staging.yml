@@ -2,13 +2,15 @@ name: Staging
 run-name: "Staging ${{ inputs.task }} ${{ inputs.ref }}"
 
 # Isolated online staging at https://staging.codeclinicemr.com (synthetic data).
-# Dispatch-only and gated by the "staging" environment (required reviewer,
-# main-only). The deploy scripts always come from main (trusted); the chosen
-# branch is only built and run as the unprivileged staging user in capped,
-# sandboxed units with outbound network blocked. Production processes, files,
-# environment and database are never modified; every run proves it.
-# Output is sealed on the server (credentials, host facts); the public log
-# shows status lines only. Decrypt with scripts/deploy/operator/open-evidence.sh.
+# - build:  GitHub runner, no secrets; compiles the chosen branch with the
+#           trusted build script from main. No compilation on the server.
+# - deploy/provision/status: gated by the "staging" environment (required
+#           reviewer, main-only, no admin bypass). Root scripts come from main.
+# On the host, branch code is only unpacked and run as an unprivileged user in
+# capped, sandboxed units with outbound network blocked. Production processes,
+# files, environment and database are never modified; every run proves it.
+# Host output is sealed (credentials, host facts); the public log shows status
+# lines only. Decrypt with scripts/deploy/operator/open-evidence.sh.
 on:
   workflow_dispatch:
     inputs:
@@ -21,6 +23,9 @@ on:
         description: Branch to deploy (feature/*, fix/*, ops/*, chore/* or main)
         required: true
         default: main
+      node_major:
+        description: Node major version of the staging host (must match the host)
+        default: '20'
 
 permissions:
   contents: read
@@ -30,29 +35,72 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  staging:
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
-    environment: staging
-    env:
-      STAGING_HOST: 46.101.255.243
-      TASK: ${{ inputs.task }}
-      REF: ${{ inputs.ref }}
+  build:
+    if: inputs.task == 'deploy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    outputs:
+      sha: ${{ steps.target.outputs.sha }}
     steps:
       - name: Check out trusted scripts from main
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: main
+          path: trusted
           fetch-depth: 0
           persist-credentials: false
-      - name: Resolve and validate the branch to deploy
+      - name: Resolve and validate the branch
         id: target
+        env:
+          REF: ${{ inputs.ref }}
+        working-directory: trusted
         run: |
           set -euo pipefail
           [[ $REF =~ ^(main|(feature|fix|ops|chore)/[A-Za-z0-9._/-]+)$ ]] || { echo '::error::branch not allowed for staging'; exit 1; }
           sha=$(git rev-parse --verify "origin/$REF^{commit}") || { echo '::error::branch not found'; exit 1; }
-          echo "sha=$sha" >> "$GITHUB_OUTPUT"
-          echo "STAGING_TARGET=$REF@$sha"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"; echo "STAGING_TARGET=$REF@$sha"
+      - name: Check out the branch to build
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ steps.target.outputs.sha }}
+          path: src
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: ${{ inputs.node_major }}
+      - name: Build release (no secrets)
+        run: |
+          set -euo pipefail
+          npm install -g pnpm@9 >/dev/null
+          bash trusted/scripts/staging/build-release.sh "$PWD/src" "${{ steps.target.outputs.sha }}" "$PWD/trusted" "$PWD/staging-release.tar.gz"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: staging-release-${{ github.run_id }}
+          path: staging-release.tar.gz
+          retention-days: 3
+          compression-level: 0
+
+  host:
+    needs: [build]
+    if: always() && (inputs.task != 'deploy' || needs.build.result == 'success')
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: staging
+    env:
+      STAGING_HOST: 46.101.255.243
+      TASK: ${{ inputs.task }}
+      SHA: ${{ needs.build.outputs.sha }}
+    steps:
+      - name: Check out trusted scripts from main
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: main
+          persist-credentials: false
+      - name: Download prebuilt release
+        if: inputs.task == 'deploy'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: staging-release-${{ github.run_id }}
       - name: Set up SSH with pinned host keys
         env:
           DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
@@ -66,22 +114,24 @@ jobs:
           46.101.255.243 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBw02hWdxJ00hyMDiEoJ0TE8ZITiw5FUHNiVDYm1DoZt
           46.101.255.243 ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABgQDZdQew1YpMnOAya9Mjw3qYjBehCe0IVW7AHbfx4Ks7pjn8YKF4Q8k+rM/9tFPzSg/nwrhHXe1u0Dg7ESMRYcgOgk8jSlzO2Zk/T7ThxgOPCBjsO2NdFTq2aE4ph/zSYI9UDGFJwxrnOHjmTa8OikEnb+rTAltx4OzW2LCqnrxW77d4oQ9WWWKspsIzyy7huT5ebQLUYlK1fO7JtrMJ21561zcZy3idUv/09N/2SvoyNFOpCki8Rhp59xMQuYrTGXsvOhvRQme/YG8UAMSn935mhk/e0VeIxwQN8g+jZ/5Lixh4PXdmbrYGjD38y+xF63pFa3wg7uc3jrFZMtUoBAd8VSxUadhp9cIpxA2W42tOdvlY7pwqw6IJhTDz3iudWUe9uRbXlTDTJCQwUaCdT3/vJdf37oNLQB8ZFvgCKFxU55fqRa0nM3hlbDo8Rfmbe6otKwPprXyI/HgjJj2h8GgwdiNRQ1sqWniW5SjoiB5KIoz+DDvPxi8EtEHEWXlkr/E=
           KNOWN
-      - name: Run staging task (output sealed on the server)
-        env:
-          SHA: ${{ steps.target.outputs.sha }}
+      - name: Run staging task on the host (output sealed on the server)
         run: |
           set -euo pipefail
           run_id="$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           dir=/root/codeclinic-staging-run/$run_id
-          ssh -o BatchMode=yes -o StrictHostKeyChecking=yes "root@$STAGING_HOST" "install -d -m 700 $dir"
-          scp -q -o BatchMode=yes -o StrictHostKeyChecking=yes scripts/staging/*.sh scripts/staging/*.cjs "root@$STAGING_HOST:$dir/"
+          o=(-o BatchMode=yes -o StrictHostKeyChecking=yes)
+          ssh "${o[@]}" "root@$STAGING_HOST" "install -d -m 700 $dir"
+          scp -q "${o[@]}" scripts/staging/*.sh scripts/staging/*.cjs "root@$STAGING_HOST:$dir/"
           case $TASK in
-            deploy) cmd="bash $dir/deploy.sh $SHA main" ;;
+            deploy)
+              [[ $SHA =~ ^[0-9a-f]{40}$ ]]
+              scp -q "${o[@]}" staging-release.tar.gz "root@$STAGING_HOST:$dir/release.tar.gz"
+              cmd="bash $dir/deploy.sh $SHA $dir/release.tar.gz" ;;
             provision) cmd="bash $dir/provision.sh" ;;
-            status) cmd="systemctl --no-pager --lines=0 status codeclinic-staging-api codeclinic-staging-web; readlink -f /srv/codeclinic-staging/current; curl -s -m 5 http://127.0.0.1:4200/health; echo; echo STAGING_STATUS=COMPLETE" ;;
+            status) cmd="systemctl --no-pager --lines=0 status codeclinic-staging-api codeclinic-staging-web; readlink -f /srv/codeclinic-staging/current; free -m; echo STAGING_STATUS=COMPLETE" ;;
           esac
           set +e
-          ssh -o BatchMode=yes -o StrictHostKeyChecking=yes "root@$STAGING_HOST" bash -s -- "$dir" "$cmd" <<'REMOTE'
+          ssh "${o[@]}" "root@$STAGING_HOST" bash -s -- "$dir" "$cmd" <<'REMOTE'
           set -uo pipefail
           umask 077
           dir=$1; cmd=$2
@@ -103,23 +153,23 @@ jobs:
           PUB
           bash -c "$cmd" > "$dir/output.txt" 2>&1
           rc=$?
-          grep -aE '^(STAGING|PROD)_[A-Z0-9_]+=(PASS|FAIL|FAILED|BLOCKED|COMPLETE|OK)( |$)|^STAGING_(FAILED|BLOCKED):|^PROD_(BEFORE|AFTER) health=[0-9]+$|^CAPACITY |^RELEASE ' "$dir/output.txt" | cut -c1-160 || true
+          grep -aE '^(STAGING|PROD)_[A-Z0-9_]+=(PASS|FAIL|FAILED|BLOCKED|COMPLETE|OK)( |$)|^STAGING_(FAILED|BLOCKED):|^PROD_(BEFORE|AFTER) health=[0-9]+|^CAPACITY |^RELEASE ' "$dir/output.txt" | cut -c1-200 || true
           openssl rand -hex 32 > "$dir/k"
           openssl enc -aes-256-cbc -pbkdf2 -salt -pass "file:$dir/k" -in "$dir/output.txt" -out "$dir/output.enc"
           openssl pkeyutl -encrypt -pubin -inkey "$dir/recipient.pem" -pkeyopt rsa_padding_mode:oaep -pkeyopt rsa_oaep_md:sha256 -in "$dir/k" -out "$dir/key.enc"
-          rm -f -- "$dir/k" "$dir/output.txt"
+          rm -f -- "$dir/k" "$dir/output.txt" "$dir/release.tar.gz"
           tar -C "$dir" -cf "$dir/sealed.tar" output.enc key.enc
           echo "TASK_EXIT=$rc"
           exit $rc
           REMOTE
           rc=$?
           set -e
-          scp -q -o BatchMode=yes -o StrictHostKeyChecking=yes "root@$STAGING_HOST:$dir/sealed.tar" "staging-$TASK-$run_id.tar" || true
-          ssh -o BatchMode=yes -o StrictHostKeyChecking=yes "root@$STAGING_HOST" "rm -rf -- /root/codeclinic-staging-run/$run_id" || true
+          scp -q "${o[@]}" "root@$STAGING_HOST:$dir/sealed.tar" "staging-$TASK-$run_id.tar" || true
+          ssh "${o[@]}" "root@$STAGING_HOST" "rm -rf -- /root/codeclinic-staging-run/$run_id" || true
           exit $rc
       - name: Attach sealed output (readable only with the operator private key)
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: sealed-staging-${{ inputs.task }}-${{ github.run_id }}
           path: staging-*.tar

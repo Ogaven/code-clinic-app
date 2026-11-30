@@ -36,16 +36,26 @@ jobs:
       BRANCH: ${{ inputs.branch || 'feature/treatment-stage1-decision-foundation-oct26' }}
       ADMIN_URL: postgresql://postgres:selftest-admin@localhost:5432
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v4
+      - name: Check out main (baseline schema) and the branch to deploy
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: main
+          path: mainsrc
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ env.BRANCH }}
+          path: src
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '20'
-      - name: Imitate the host (system-wide pnpm, nginx, fake production)
+      - name: Imitate the host (nginx, fake production; no build tools on the host)
         run: |
           set -euo pipefail
-          sudo npm install -g pnpm@9 >/dev/null
           sudo ln -sf "$(command -v node)" /usr/local/bin/node
           sudo apt-get update -qq && sudo apt-get install -y -qq nginx postgresql-client >/dev/null
           psql "$ADMIN_URL/postgres" -c 'CREATE DATABASE fakeprod'
@@ -70,16 +80,23 @@ jobs:
           for want in CAPACITY_CHECK=PASS STAGING_DB_ISOLATION=PASS STAGING_SERVICES=OK STAGING_NGINX=OK PROD_PROCESSES_UNCHANGED=PASS STAGING_PROVISION=COMPLETE; do
             grep -q "^$want" provision-2.log || { echo "missing $want"; exit 1; }
           done
-      - name: Deploy the branch
+      - name: Build the release on the runner (as the Staging workflow does)
         run: |
           set -euo pipefail
-          sha=$(git ls-remote https://github.com/Ogaven/code-clinic-app.git "refs/heads/$BRANCH" | cut -f1)
-          [[ $sha =~ ^[0-9a-f]{40}$ ]]
-          sudo bash scripts/staging/deploy.sh "$sha" main | tee deploy.log
-          for want in STAGING_BUILD=OK STAGING_MIGRATIONS=OK STAGING_DEMO_SEED=OK STAGING_HEALTH=PASS STAGING_ACCESS_CONTROL=PASS \
-                      STAGING_OUTBOUND_BLOCKED=PASS STAGING_CANNOT_READ_PRODUCTION_FILES=PASS STAGING_API_NOT_PUBLIC=PASS PROD_PROCESSES_UNCHANGED=PASS STAGING_DEPLOY=COMPLETE; do
+          npm install -g pnpm@9 >/dev/null
+          bash scripts/staging/build-release.sh "$PWD/src" "$(git -C src rev-parse HEAD)" "$PWD/mainsrc" "$PWD/release.tar.gz"
+          ls -lh release.tar.gz
+      - name: Deploy the prebuilt release
+        run: |
+          set -euo pipefail
+          sudo bash scripts/staging/deploy.sh "$(git -C src rev-parse HEAD)" "$PWD/release.tar.gz" | tee deploy.log
+          for want in STAGING_PREBUILT_RELEASE=OK STAGING_MIGRATIONS=OK STAGING_DEMO_SEED=OK STAGING_HEALTH=PASS STAGING_ACCESS_CONTROL=PASS \
+                      STAGING_OUTBOUND_BLOCKED=PASS STAGING_CANNOT_READ_PRODUCTION_FILES=PASS STAGING_API_NOT_PUBLIC=PASS \
+                      STAGING_LIMITS_api=OK STAGING_LIMITS_web=OK PROD_PROCESSES_UNCHANGED=PASS STAGING_DEPLOY=COMPLETE; do
             grep -q "^$want" deploy.log || { echo "missing $want"; exit 1; }
           done
+          # A second deploy of the same build must also succeed (release switch + rollback path intact).
+          sudo bash scripts/staging/deploy.sh "$(git -C src rev-parse HEAD)" "$PWD/release.tar.gz" | grep -E '^STAGING_DEPLOY=COMPLETE'
       - name: End-to-end checks through nginx and the staging API
         run: |
           set -euo pipefail
