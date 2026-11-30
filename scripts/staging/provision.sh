@@ -160,12 +160,17 @@ status 'STAGING_SERVICES=OK (MemoryMax 900M/800M, CPUQuota 50% each, outbound li
 
 # 7. HTTPS site behind basic authentication.
 cert=; key=
-for f in $(grep -rhoE '^\s*ssl_certificate\s+[^;]+' /etc/nginx/sites-enabled /etc/nginx/conf.d 2>/dev/null | awk '{print $2}' | sort -u); do
+directive() { grep -rhoE "(^|[;{[:space:]])$1[[:space:]]+[^;[:space:]]+" /etc/nginx/sites-enabled/ /etc/nginx/conf.d/ 2>/dev/null | awk '{print $NF}' | sort -u; }
+mapfile -t certs < <(directive ssl_certificate)
+mapfile -t keys < <(directive ssl_certificate_key)
+for f in "${certs[@]}"; do
+  [[ -f $f ]] || continue
   sans=$(openssl x509 -in "$f" -noout -ext subjectAltName 2>/dev/null || true)
-  if grep -qE "DNS:($STAGING_DOMAIN|\*\.${STAGING_DOMAIN#*.})([,[:space:]]|$)" <<<"$sans"; then
-    cert=$f; key=$(grep -rhE "ssl_certificate_key" /etc/nginx/sites-enabled /etc/nginx/conf.d | grep -m1 -F "$(dirname "$f")" | awk '{print $2}' | tr -d ';')
-    break
-  fi
+  grep -qE "DNS:(${STAGING_DOMAIN//./\\.}|\\*\\.${STAGING_DOMAIN#*.})([,[:space:]]|$)" <<<"$sans" || continue
+  pub=$(openssl x509 -in "$f" -noout -pubkey 2>/dev/null)
+  for k in "${keys[@]}"; do   # pair by public key, not by directory naming
+    [[ -f $k && $(openssl pkey -in "$k" -pubout 2>/dev/null) == "$pub" ]] && { cert=$f; key=$k; break 2; }
+  done
 done
 [[ -n $cert && -n $key && -f $key ]] || blocked "no existing certificate covers $STAGING_DOMAIN (a Cloudflare Origin certificate for *.${STAGING_DOMAIN#*.} or a Let's Encrypt certificate is needed)"
 htfile=/etc/nginx/codeclinic-staging.htpasswd
