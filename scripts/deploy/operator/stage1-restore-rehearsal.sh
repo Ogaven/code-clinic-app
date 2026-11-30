@@ -44,6 +44,12 @@ checks_failed=0
 result() { if [[ $2 == PASS ]]; then echo "$1=PASS${3:+ $3}"; else echo "$1=FAIL${3:+ $3}"; checks_failed=1; fi; }
 echo "REVIEW_SHA=$sha DEPLOYED_API_SHA=$deployed TARGET=$target"
 health BEFORE
+# Errors retained from earlier rehearsals on this host (sealed; DDL messages only).
+for old in "$BACKUP_ROOT"/codeclinic-stage1-rehearsal.*/restore.log; do
+  [[ -f $old && $old != "$work/restore.log" ]] || continue
+  echo "PREVIOUS_RESTORE_LOG $(basename "$(dirname "$old")") mtime_utc=$(date -u -r "$old" +%FT%TZ) errors=$(grep -c 'pg_restore: error:' "$old" || true)"
+  { grep -A2 -E 'pg_restore: error:' "$old" | grep -vE '^--$' | head -30 | cut -c1-300 || true; }
+done
 
 # 1. Backup archive and compatibility.
 if [[ -n $pick ]]; then dump=$BACKUP_ROOT/$pick/production.dump; else

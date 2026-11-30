@@ -125,7 +125,7 @@ jobs:
             bash scripts/deploy/operator/stage1-restore-rehearsal.sh "$(git rev-parse HEAD)" host codeclinic-migration.OK > case3.txt 2>&1 || rc=$?
           cat case3.txt
           psql "$PROD" -q -c "DELETE FROM _prisma_migrations WHERE migration_name='20991231000000_unknown'"
-          [[ $rc != 0 ]] && grep -q '^LEDGER_MATCHES_PRODUCTION=FAIL' case3.txt && grep -q '^CLEANUP_VERIFIED=PASS' case3.txt || { echo "CASE CHECK FAILED"; exit 1; }
+          [[ $rc != 0 ]] && grep -q '^LEDGER_MATCHES_PRODUCTION=FAIL' case3.txt && grep -qE "^PREVIOUS_RESTORE_LOG .* errors=1\$" case3.txt && grep -q "role \"clinic_reporting\" does not exist" case3.txt && grep -q '^CLEANUP_VERIFIED=PASS' case3.txt || { echo "CASE CHECK FAILED"; exit 1; }
           if ls -d /var/tmp/codeclinic-rehearsal.* 2>/dev/null; then echo "LEFTOVER CLUSTER"; exit 1; fi
       - name: "Case 4: managed target is refused"
         if: ${{ !cancelled() }}
