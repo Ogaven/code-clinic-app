@@ -103,7 +103,7 @@ jobs:
                    PLAN_WITH_HISTORY_DELETE_BLOCKED DEFERRED_CONTACT_CONSTRAINT DEFERRED_CONTACT_ALLOWED_WHEN_DEFERRED ROLLBACK_COMPATIBILITY; do
             grep -q "^$k=PASS" case1.txt || { echo "missing $k=PASS"; exit 1; }
           done
-          ! ls -d /var/tmp/codeclinic-rehearsal.* 2>/dev/null
+          if ls -d /var/tmp/codeclinic-rehearsal.* 2>/dev/null; then echo "LEFTOVER CLUSTER"; exit 1; fi
       - name: "Case 2: unknown restore error must FAIL (and clean up)"
         if: ${{ !cancelled() }}
         run: |
@@ -113,8 +113,8 @@ jobs:
             bash scripts/deploy/operator/stage1-restore-rehearsal.sh "$(git rev-parse HEAD)" host codeclinic-migration.BADROLE > case2.txt 2>&1 || rc=$?
           cat case2.txt
           [[ $rc != 0 ]] && grep -q '^RESTORE_ERRORS_CLASSIFIED=FAIL' case2.txt && grep -q '^REHEARSAL_FAILED' case2.txt && grep -q '^CLEANUP_VERIFIED=PASS' case2.txt || { echo "CASE CHECK FAILED"; exit 1; }
-          ! grep -q '^STAGE1_RESTORE_REHEARSAL=PASS' case2.txt
-          ! ls -d /var/tmp/codeclinic-rehearsal.* 2>/dev/null
+          if grep -q '^STAGE1_RESTORE_REHEARSAL=PASS' case2.txt; then echo "UNEXPECTED PASS"; exit 1; fi
+          if ls -d /var/tmp/codeclinic-rehearsal.* 2>/dev/null; then echo "LEFTOVER CLUSTER"; exit 1; fi
       - name: "Case 3: production ledger mismatch must FAIL (and clean up)"
         if: ${{ !cancelled() }}
         run: |
@@ -126,7 +126,7 @@ jobs:
           cat case3.txt
           psql "$PROD" -q -c "DELETE FROM _prisma_migrations WHERE migration_name='20991231000000_unknown'"
           [[ $rc != 0 ]] && grep -q '^LEDGER_MATCHES_PRODUCTION=FAIL' case3.txt && grep -q '^CLEANUP_VERIFIED=PASS' case3.txt || { echo "CASE CHECK FAILED"; exit 1; }
-          ! ls -d /var/tmp/codeclinic-rehearsal.* 2>/dev/null
+          if ls -d /var/tmp/codeclinic-rehearsal.* 2>/dev/null; then echo "LEFTOVER CLUSTER"; exit 1; fi
       - name: "Case 4: managed target is refused"
         if: ${{ !cancelled() }}
         run: |
