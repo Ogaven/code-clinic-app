@@ -11,10 +11,14 @@ const { PrismaClient } = require(require.resolve('@prisma/client', { paths: [pat
 const bcrypt = require(require.resolve('bcryptjs', { paths: [path.join(root, 'apps/api')] }))
 
 const url = process.env.DATABASE_URL || ''
-if (!/^postgres(ql)?:\/\/[^@/]*@?(localhost|127\.0\.0\.1)(:\d+)?\/[a-z0-9_]*_demo_disposable(\?.*)?$/.test(url)) {
-  console.error('Refusing: DATABASE_URL must be a local *_demo_disposable database'); process.exit(1)
+const localDemo = /^postgres(ql)?:\/\/[^@/]*@?(localhost|127\.0\.0\.1)(:\d+)?\/[a-z0-9_]*_demo_disposable(\?.*)?$/.test(url)
+// The online staging environment uses its own dedicated database and role.
+const stagingDb = process.env.CODECLINIC_ENV === 'staging' && /\/codeclinic_staging(\?|$)/.test(url) && /^postgres(ql)?:\/\/codeclinic_staging[:@]/.test(url)
+if (!localDemo && !stagingDb) {
+  console.error('Refusing: DATABASE_URL must be a local *_demo_disposable database or the dedicated staging database'); process.exit(1)
 }
-const PASSWORD = process.env.DEMO_PASSWORD || 'Demo-Clinic-2026!'
+const PASSWORD = process.env.DEMO_PASSWORD || (stagingDb ? '' : 'Demo-Clinic-2026!')
+if (!PASSWORD || PASSWORD.length < 12) { console.error('Refusing: staging requires DEMO_PASSWORD (12+ characters)'); process.exit(1) }
 const prisma = new PrismaClient()
 const H = 3600e3, D = 24 * H
 // Kampala wall-clock time `dayOffset` days from today, as a UTC instant.
@@ -94,7 +98,7 @@ async function main() {
     } })
   }
   console.log('DEMO_SEED=COMPLETE')
-  console.log('Sign in at the web URL with any of these synthetic accounts (password from DEMO_PASSWORD or the default in this file):')
+  console.log('Synthetic accounts (password: DEMO_PASSWORD, never printed):')
   for (const s of staff) console.log(`  ${s.lastName.replace(' (Demo)', '').padEnd(22)} demo.${s.key}@codeclinic-demo.invalid`)
 }
 main().catch(e => { console.error(e); process.exit(1) }).finally(() => prisma.$disconnect())
