@@ -49,3 +49,24 @@ export function parseFollowUpFields(body: any): { data: Record<string, any>; err
 // Shared by the alert scheduler and the pipeline "Follow Up" queue so both
 // agree on exactly which plans are still actionable.
 export const NON_ACTIONABLE_STATUSES = ['Completed', 'Cancelled', 'Declined']
+
+export const TREATMENT_REVIEW_ACTIVATION_EVENTS = [
+  'CLINICAL_REVIEW_CLEARED', 'FOLLOW_UP_COMPLETED', 'FOLLOW_UP_RESCHEDULED', 'FOLLOW_UP_DISMISSED',
+]
+
+export function treatmentCurrentCaseStart(now = new Date()): Date {
+  const kampalaNow = new Date(now.getTime() + 3 * 60 * 60 * 1000)
+  return new Date(Date.UTC(kampalaNow.getUTCFullYear(), kampalaNow.getUTCMonth(), kampalaNow.getUTCDate() - 29, -3))
+}
+
+export async function requiresHistoricalTreatmentReview(
+  prisma: Pick<import('@prisma/client').PrismaClient, 'treatmentFollowUpEvent'>,
+  plan: { id: string; createdAt: Date; followUpAt: Date | null },
+): Promise<boolean> {
+  if (plan.followUpAt || !(plan.createdAt < treatmentCurrentCaseStart())) return false
+  const reviewed = await prisma.treatmentFollowUpEvent.findFirst({
+    where: { treatmentPlanId: plan.id, eventType: { in: TREATMENT_REVIEW_ACTIVATION_EVENTS } },
+    select: { id: true },
+  })
+  return !reviewed
+}

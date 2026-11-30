@@ -9,6 +9,7 @@ export interface AuthUser {
   firstName: string
   lastName: string
   doctorId?: string
+  permissions?: string
 }
 
 declare global {

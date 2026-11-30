@@ -33,7 +33,7 @@ WITH unresolved AS (
            AND u."isActive" AND u.role IN ('ADMIN', 'RECEPTIONIST')) AS has_owner,
          ("followUpAt" IS NOT NULL
            OR "createdAt" >= date_trunc('day', CURRENT_TIMESTAMP AT TIME ZONE 'Africa/Kampala') - interval '29 days 3 hours'
-           OR EXISTS (SELECT 1 FROM treatment_follow_up_events e WHERE e."treatmentPlanId" = p.id)) AS is_current,
+           OR EXISTS (SELECT 1 FROM treatment_follow_up_events e WHERE e."treatmentPlanId" = p.id AND e."eventType" IN ('CLINICAL_REVIEW_CLEARED', 'FOLLOW_UP_COMPLETED', 'FOLLOW_UP_RESCHEDULED', 'FOLLOW_UP_DISMISSED'))) AS is_current,
          (NOT "clinicalReviewRequired" AND coalesce("patientDecision", '') NOT IN ('Declined', 'Deferred')) AS is_routine
   FROM treatment_plans p WHERE status NOT IN ('Completed', 'Cancelled', 'Declined')
 )

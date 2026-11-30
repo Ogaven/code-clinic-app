@@ -11,7 +11,7 @@ import { authenticatedDoctorId, requireDoctorPatientAccess } from '../lib/doctor
 import { kampalaMonthToDateRange, kampalaPreviousMonthToDateRange, safePercentChange } from '../utils/kampala-time'
 import { getTotalPatients, getPatientsSeen, splitNewAndReturning } from '../services/patient-analytics.service'
 import { notifyUsers } from '../services/notification.service'
-import { NON_ACTIONABLE_STATUSES, parseFollowUpFields } from '../utils/treatment-followup'
+import { NON_ACTIONABLE_STATUSES, parseFollowUpFields, requiresHistoricalTreatmentReview } from '../utils/treatment-followup'
 
 // Staff operational notification — someone other than the doctor themselves
 // explicitly assigned this new treatment plan to a clinician. Mirrors
@@ -236,6 +236,9 @@ router.put('/patients/:id/treatment-plans/:planId', requireAuth, doctorOrAdmin, 
     const { serviceId, toothNumber, quantity, costPerUnit, discount, notes, status } = req.body
     const { data: followUpData, error: followUpError } = parseFollowUpFields(req.body)
     if (followUpError) { res.status(400).json({ error: followUpError }); return }
+    if (followUpData.followUpAt && await requiresHistoricalTreatmentReview(prisma, existing)) {
+      res.status(409).json({ error: 'An assigned dentist must review this historical treatment before reactivation' }); return
+    }
     if (followUpData.followUpAt && (NON_ACTIONABLE_STATUSES.includes(status || existing.status) ||
       existing.clinicalReviewRequired || existing.patientDecision === 'Declined' || existing.patientDecision === 'Deferred')) {
       res.status(409).json({ error: 'This treatment is not eligible for routine follow-up scheduling' }); return

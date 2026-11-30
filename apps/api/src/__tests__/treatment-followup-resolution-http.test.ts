@@ -55,6 +55,19 @@ describe('treatment coordination HTTP access and clinical holds', () => {
     expect((await coordinate({ nextAction: 'Call patient' })).status).toBe(403)
     expect(prismaMock.treatmentPlan.findFirst).not.toHaveBeenCalled()
   })
+  it('rejects receptionist tokens with the treatment pipeline permission disabled', async () => {
+    currentUser.permissions = JSON.stringify({ treatmentPipeline: false })
+    expect((await coordinate({ nextAction: 'Call patient' })).status).toBe(403)
+    expect(prismaMock.treatmentPlan.findFirst).not.toHaveBeenCalled()
+  })
+  it('blocks a signed-in dentist whose staff account is no longer active', async () => {
+    currentUser.role = 'DOCTOR'
+    authenticatedDoctorId.mockResolvedValue('doctor-a')
+    prismaMock.treatmentPlan.findFirst.mockResolvedValue({ id: 'plan-1', doctorId: 'doctor-a', clinicalReviewRequired: true })
+    prismaMock.user.findFirst.mockResolvedValue(null)
+    expect((await coordinate({ clinicalReviewRequired: false })).status).toBe(403)
+    expect(prismaMock.$transaction).not.toHaveBeenCalled()
+  })
   it('does not let reception clear a doctor clinical hold', async () => {
     expect((await coordinate({ clinicalReviewRequired: false })).status).toBe(403)
     expect(prismaMock.treatmentPlan.findFirst).not.toHaveBeenCalled()
@@ -123,6 +136,7 @@ describe('treatment coordination HTTP access and clinical holds', () => {
   it('allows a doctor to clear a clinical hold and records the change', async () => {
     currentUser.role = 'DOCTOR'
     authenticatedDoctorId.mockResolvedValue('doctor-a')
+    prismaMock.user.findFirst.mockResolvedValue({ id: 'staff-1' })
     prismaMock.treatmentPlan.findFirst.mockResolvedValue({
       id: 'plan-1', doctorId: 'doctor-a', status: 'Planned',
       patientDecision: 'Accepted', decisionReason: null, coordinatorId: null,
@@ -142,7 +156,7 @@ describe('treatment coordination HTTP access and clinical holds', () => {
     }))
     expect(prismaMock.treatmentFollowUpEvent.create).toHaveBeenCalledWith(expect.objectContaining({
       data: expect.objectContaining({
-        eventType: 'COORDINATION_UPDATED', actorId: 'staff-1',
+        eventType: 'CLINICAL_REVIEW_CLEARED', actorId: 'staff-1',
         newValues: expect.objectContaining({ clinicalReviewRequired: false }),
       }),
     }))
@@ -233,7 +247,7 @@ describe('treatment coordination HTTP access and clinical holds', () => {
     expect(response.status).toBe(200)
     expect(prismaMock.treatmentFollowUpEvent.create).toHaveBeenCalledWith(expect.objectContaining({
       data: expect.objectContaining({
-        eventType: 'COORDINATION_UPDATED',
+        eventType: 'CLINICAL_REVIEW_CLEARED',
         newValues: expect.objectContaining({ clinicalReviewRequired: false }),
       }),
     }))

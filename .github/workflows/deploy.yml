@@ -57,7 +57,8 @@ jobs:
           # Check against the deployed API SHA, not just the previous Git commit.
           STAGE1_MIGRATION="packages/database/prisma/migrations/20261026102000_treatment_stage1_coordination/migration.sql"
           STAGE1_RETENTION_MIGRATION="packages/database/prisma/migrations/20261130130000_treatment_followup_audit_retention/migration.sql"
-          if ! git diff --quiet "$API_SHA_PREV" "$TARGET_SHA" -- "$STAGE1_MIGRATION" "$STAGE1_RETENTION_MIGRATION"; then
+          STAGE1_DEFERRED_MIGRATION="packages/database/prisma/migrations/20261130140000_treatment_deferred_contact/migration.sql"
+          if ! git diff --quiet "$API_SHA_PREV" "$TARGET_SHA" -- "$STAGE1_MIGRATION" "$STAGE1_RETENTION_MIGRATION" "$STAGE1_DEFERRED_MIGRATION"; then
             if [ -z "$STAGE1_RELEASE_APPROVED_SHA" ] || [ "$STAGE1_RELEASE_APPROVED_SHA" != "$TARGET_SHA" ]; then
               echo "::error::Stage 1 migration changed. Blocked: set repository variable STAGE1_RELEASE_APPROVED_SHA to the exact reviewed target commit ONLY after verified backup, migration rehearsal/application and clinical release approval (PR #435, issue #462)."
               exit 1

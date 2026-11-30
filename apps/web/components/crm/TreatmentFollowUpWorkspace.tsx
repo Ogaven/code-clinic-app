@@ -24,6 +24,8 @@ interface FollowUpPlan {
   nextAction?: string | null
   clinicalReviewRequired?: boolean
   historicalReviewRequired?: boolean
+  deferredContactAt?: string | null
+  updatedAt?: string
 }
 
 // Date-only keys must be stable across browsers and locales.
@@ -43,7 +45,7 @@ function kampalaDateTimeInput(value: string): string {
   return `${kampalaDateKey(date)}T${time}`
 }
 
-export default function TreatmentFollowUpWorkspace({ patientHref }: { patientHref: (id: string) => string }) {
+export default function TreatmentFollowUpWorkspace({ patientHref, dentistReview = false }: { patientHref: (id: string) => string; dentistReview?: boolean }) {
   const [items, setItems] = useState<FollowUpPlan[]>([])
   const [triageItems, setTriageItems] = useState<FollowUpPlan[]>([])
   const [metrics, setMetrics] = useState<{ active: number; assignedWithNextAction: number; assignmentCoveragePct: number | null; overdue: number; unassigned: number; clinicalReviewHeld: number; onTimeCompletionPct: number | null; assessedFollowUps: number; completedOnTime: number } | null>(null)
@@ -69,6 +71,9 @@ export default function TreatmentFollowUpWorkspace({ patientHref }: { patientHre
   const [reason, setReason] = useState('')
   const [nextAction, setNextAction] = useState('')
   const [dueDate, setDueDate] = useState('')
+  const [deferredDate, setDeferredDate] = useState('')
+  const [patientAgreed, setPatientAgreed] = useState(false)
+  const [reviewCleared, setReviewCleared] = useState(false)
   const load = useCallback(async () => {
     setLoading(true)
     setError('')
@@ -150,7 +155,7 @@ export default function TreatmentFollowUpWorkspace({ patientHref }: { patientHre
       const response = await fetch(`/api-proxy/pipeline/treatment/${item.id}/follow-up/resolve`, {
         method: 'POST',
         headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ resolution, note: outcome.trim(), nextAction: outcomeNextAction.trim(), ...(resolution === 'RESCHEDULED' ? { rescheduleTo: `${rescheduleDate}:00+03:00` } : {}) }),
+        body: JSON.stringify({ resolution, note: outcome.trim(), nextAction: outcomeNextAction.trim(), expectedUpdatedAt: item.updatedAt, ...(resolution === 'RESCHEDULED' ? { rescheduleTo: `${rescheduleDate}:00+03:00` } : {}) }),
       })
       if (!response.ok) { const data = await response.json().catch(() => ({})); throw new Error(data.error || 'Could not record outcome') }
       setEditing(null)
@@ -167,11 +172,14 @@ export default function TreatmentFollowUpWorkspace({ patientHref }: { patientHre
     setReason(item.decisionReason || '')
     setNextAction(item.nextAction || '')
     setDueDate(item.followUpAt ? kampalaDateTimeInput(item.followUpAt) : '')
+    setDeferredDate(item.deferredContactAt ? kampalaDateTimeInput(item.deferredContactAt) : '')
+    setPatientAgreed(false)
+    setReviewCleared(false)
   }
   const saveCoordination = async () => {
     if (!coordination) return
-    if (dueDate && (['Declined', 'Deferred'].includes(decision) || coordination.clinicalReviewRequired)) {
-      setError('Clear the routine follow-up date for declined, deferred or clinically held treatments before saving.')
+    if (dueDate && !['Declined', 'Deferred'].includes(decision) && coordination.clinicalReviewRequired && !reviewCleared) {
+      setError('A dentist must clear the clinical hold before routine follow-up can be scheduled.')
       return
     }
     setSavingId(coordination.id)
@@ -180,7 +188,12 @@ export default function TreatmentFollowUpWorkspace({ patientHref }: { patientHre
       const response = await fetch(`/api-proxy/pipeline/treatment/${coordination.id}/coordination`, {
         method: 'PATCH',
         headers: { Authorization: `Bearer ${localStorage.getItem('cc_token')}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ patientDecision: decision || null, decisionReason: reason, nextAction, coordinatorId: ownerId || null, followUpAt: dueDate ? `${dueDate}:00+03:00` : null }),
+        body: JSON.stringify({ patientDecision: decision || null, decisionReason: reason, nextAction, coordinatorId: ownerId || null, expectedUpdatedAt: coordination.updatedAt, followUpAt: dueDate && !['Declined', 'Deferred'].includes(decision) ? `${dueDate}:00+03:00` : null,
+          ...(reviewCleared ? { clinicalReviewRequired: false } : {}),
+          ...(decision === 'Deferred' && deferredDate !== (coordination.deferredContactAt ? kampalaDateTimeInput(coordination.deferredContactAt) : '')
+            ? { deferredContactAt: deferredDate ? `${deferredDate}:00+03:00` : null, patientAgreedDeferredContact: patientAgreed }
+            : {}),
+        }),
       })
       if (!response.ok) { const data = await response.json().catch(() => ({})); throw new Error(data.error || 'Could not save coordination') }
       setCoordination(null)
@@ -201,7 +214,7 @@ export default function TreatmentFollowUpWorkspace({ patientHref }: { patientHre
   }
 
   const pipelineHref = typeof window !== 'undefined' && window.location.pathname.startsWith('/receptionist')
-    ? '/receptionist/treatment-pipeline' : '/treatment-pipeline'
+    ? '/receptionist/treatment-pipeline' : dentistReview ? '/doctor/reports/treatment-pipeline' : '/treatment-pipeline'
 
   return (
     <div className="space-y-4">
@@ -253,8 +266,23 @@ export default function TreatmentFollowUpWorkspace({ patientHref }: { patientHre
           <label className="block text-sm font-semibold dark:text-white">Decision reason</label><textarea value={reason} maxLength={2000} onChange={e => setReason(e.target.value)} className="w-full rounded-lg border p-2 text-gray-900" rows={2} />
           <label className="block text-sm font-semibold dark:text-white">Next action</label><textarea value={nextAction} maxLength={2000} onChange={e => setNextAction(e.target.value)} className="w-full rounded-lg border p-2 text-gray-900" rows={2} />
           {coordination.clinicalReviewRequired && <p role="alert" className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">Clinical review required. A doctor must clear this hold before routine follow-up can be scheduled.</p>}
-          {['Declined', 'Deferred'].includes(decision) && <p className="text-sm text-amber-800">Declined or deferred decisions cannot retain a routine follow-up date. Clear the date before saving.</p>}
-          <label className="block text-sm font-semibold dark:text-white">Follow-up deadline (Kampala)</label><input type="datetime-local" value={dueDate} onChange={e => setDueDate(e.target.value)} className="w-full rounded-lg border p-2 text-gray-900" />
+          {dentistReview && (coordination.clinicalReviewRequired || coordination.historicalReviewRequired) && <label className="flex items-center gap-2 text-sm dark:text-white">
+            <input type="checkbox" checked={reviewCleared} onChange={event => setReviewCleared(event.target.checked)} />
+            I completed the clinical review and am clearing this hold
+          </label>}
+          {decision === 'Deferred' && <>
+            <label htmlFor="deferred-contact" className="block text-sm font-semibold dark:text-white">Patient-agreed contact time (Kampala)</label>
+            <input id="deferred-contact" type="datetime-local" value={deferredDate} onChange={event => { setDeferredDate(event.target.value); setPatientAgreed(false) }} className="w-full rounded-lg border p-2 text-gray-900" />
+            {deferredDate && deferredDate !== (coordination.deferredContactAt ? kampalaDateTimeInput(coordination.deferredContactAt) : '') &&
+              <label className="flex items-center gap-2 text-sm dark:text-white">
+                <input type="checkbox" checked={patientAgreed} onChange={event => setPatientAgreed(event.target.checked)} />
+                The patient agreed to this contact time. I recorded the agreement in the decision reason.
+              </label>}
+          </>}
+          {!['Declined', 'Deferred'].includes(decision) && <>
+            <label htmlFor="coordination-due-date" className="block text-sm font-semibold dark:text-white">Follow-up deadline (Kampala)</label>
+            <input id="coordination-due-date" type="datetime-local" value={dueDate} onChange={event => setDueDate(event.target.value)} className="w-full rounded-lg border p-2 text-gray-900" />
+          </>}
           <div className="flex justify-end gap-2"><button type="button" disabled={!!savingId} onClick={() => setCoordination(null)} className="rounded-lg border px-4 py-2 dark:text-white">Cancel</button><button type="button" disabled={!!savingId} onClick={() => void saveCoordination()} className="rounded-lg bg-blue-700 px-4 py-2 font-semibold text-white disabled:opacity-50">Save changes</button></div>
         </section>
       </div>}
@@ -316,11 +344,11 @@ export default function TreatmentFollowUpWorkspace({ patientHref }: { patientHre
                   {p.followUpNote && <div className="text-xs">Follow-up: {p.followUpNote}</div>}
                   {p.notes && <div className="text-xs">Treatment: {p.notes}</div>}
                 </td>
-                <td className="px-4 py-3 text-gray-600 dark:text-white/70">{p.followUpAt ? new Date(p.followUpAt).toLocaleString('en-GB', { timeZone: 'Africa/Kampala', day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : '—'}</td>
+                <td className="px-4 py-3 text-gray-600 dark:text-white/70">{p.deferredContactAt ? `Patient-agreed contact: ${new Date(p.deferredContactAt).toLocaleString('en-GB', { timeZone: 'Africa/Kampala' })}` : p.followUpAt ? new Date(p.followUpAt).toLocaleString('en-GB', { timeZone: 'Africa/Kampala', day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : '—'}</td>
                 <td className="px-4 py-3 text-gray-600 dark:text-white/70">{p.status}<div className="text-xs text-gray-400">{p.stage}</div></td>
                 <td className="px-4 py-3 text-gray-600 dark:text-white/70">{p.doctorName || 'Unassigned'}</td>
                 <td className="px-4 py-3 text-xs"><div>{p.patientDecision || 'Decision not recorded'}</div>{p.decisionReason && <div>{p.decisionReason}</div>}{(p.clinicalReviewRequired || p.historicalReviewRequired) && <div>Clinical review required</div>}<div>{p.nextAction || 'Next action not recorded'}</div><div>{p.coordinatorId ? (coordinators.find(u => u.id === p.coordinatorId)?.firstName || 'Assigned') + ' ' + (coordinators.find(u => u.id === p.coordinatorId)?.lastName || '') : 'Coordinator unassigned'}</div></td>
-                <td className="px-4 py-3"><div className="flex flex-col gap-2">{!p.historicalReviewRequired && <button type="button" onClick={() => editCoordination(p)} className="rounded-lg border px-3 py-2 text-xs font-semibold dark:text-white">Edit coordination</button>}<button type="button" onClick={() => void showHistory(p)} className="rounded-lg border px-3 py-2 text-xs dark:text-white">History</button>{p.followUpAt && !p.clinicalReviewRequired && <button type="button" disabled={savingId === p.id} onClick={() => { setEditing(p); setOutcome(''); setOutcomeNextAction(''); setResolution('COMPLETED'); setRescheduleDate('') }} className="rounded-lg bg-blue-700 px-3 py-2 text-xs font-semibold text-white disabled:opacity-50">Record outcome</button>}</div></td>
+                <td className="px-4 py-3"><div className="flex flex-col gap-2">{(!p.historicalReviewRequired || dentistReview) && <button type="button" onClick={() => editCoordination(p)} className="rounded-lg border px-3 py-2 text-xs font-semibold dark:text-white">Edit coordination</button>}<button type="button" onClick={() => void showHistory(p)} className="rounded-lg border px-3 py-2 text-xs dark:text-white">History</button>{p.followUpAt && !p.clinicalReviewRequired && <button type="button" disabled={savingId === p.id} onClick={() => { setEditing(p); setOutcome(''); setOutcomeNextAction(''); setResolution('COMPLETED'); setRescheduleDate('') }} className="rounded-lg bg-blue-700 px-3 py-2 text-xs font-semibold text-white disabled:opacity-50">Record outcome</button>}</div></td>
               </tr>)}
             </tbody>
           </table>

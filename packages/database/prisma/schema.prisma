@@ -1092,6 +1092,7 @@ model TreatmentPlan {
   // Stage 1 coordination metadata, separate from clinical status and dentist.
   patientDecision String?
   decisionReason String?
+  deferredContactAt DateTime?
   coordinatorId String?
   nextAction String?
   // Existing followUpAt remains the due date/time.

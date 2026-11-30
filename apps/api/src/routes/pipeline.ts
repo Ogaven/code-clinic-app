@@ -1,6 +1,6 @@
 import { isPatientDecision } from '../utils/treatment-decision'
 import { Router } from 'express'
-import { requireAuth } from '../middleware/auth'
+import { requireAuth, type AuthUser } from '../middleware/auth'
 import { prisma } from '../lib/prisma'
 import { authenticatedDoctorId } from '../lib/doctor-access'
 import { checkAndConvertLeadOnTreatmentStart, checkAndConvertLeadsForPatients } from '../crm-automation/lead-patient-link.service'
@@ -8,7 +8,7 @@ import { syncTreatmentPlanStatusFromPipeline } from '../crm-automation/patient-t
 import { checkTreatmentFollowUpTransition } from '../crm-automation/treatment-followup-transition-guard.service'
 import { logAudit } from '../services/audit.service'
 import { notifyUsers } from '../services/notification.service'
-import { parseFollowUpFields, NON_ACTIONABLE_STATUSES } from '../utils/treatment-followup'
+import { parseFollowUpFields, NON_ACTIONABLE_STATUSES, requiresHistoricalTreatmentReview, treatmentCurrentCaseStart, TREATMENT_REVIEW_ACTIVATION_EVENTS } from '../utils/treatment-followup'
 import { isAccepted, isDeclined, computeMoneyAtRisk, computeAvgDaysToSchedule } from '../services/treatment-classification.service'
 
 // ── Staff operational notifications (event hooks around the existing,
@@ -68,6 +68,17 @@ async function logPatientActivity(patientId: string, userId: string, userName: s
     await prisma.patientActivity.create({ data: { patientId, userId, userName, action } })
   } catch (e) {
     console.error('[Pipeline] activity log failed:', e)
+  }
+}
+
+function canAccessTreatmentCoordination(user: AuthUser): boolean {
+  if (user.role === 'ADMIN' || user.role === 'DOCTOR') return true
+  if (user.role !== 'RECEPTIONIST') return false
+  try {
+    const permissions = JSON.parse(user.permissions || '{}')
+    return permissions?.treatmentPipeline !== false
+  } catch {
+    return false
   }
 }
 
@@ -150,7 +161,7 @@ function resolvePeriod(key: string, customStart?: string, customEnd?: string): {
 // of `period` — see the comment above `moneyAtRisk`.
 router.get('/treatment', requireAuth, async (req, res) => {
   try {
-    if (!['ADMIN', 'RECEPTIONIST', 'DOCTOR'].includes(req.user!.role)) { res.status(403).json({ error: 'Access denied' }); return }
+    if (!canAccessTreatmentCoordination(req.user!)) { res.status(403).json({ error: 'Access denied' }); return }
     const doctorId = await authenticatedDoctorId(prisma, req.user!)
     if (req.user!.role === 'DOCTOR' && !doctorId) { res.status(404).json({ error: 'Doctor record not found' }); return }
     const periodKey = ((req.query.period as string) || 'month') as PeriodKey
@@ -296,7 +307,7 @@ router.get('/treatment', requireAuth, async (req, res) => {
     const today = kampalaYMD(now)
     const todayStart = kampalaMidnightUTC(today.y, today.m, today.day)
     const tomorrowStart = kampalaMidnightUTC(today.y, today.m, today.day + 1)
-    const assessmentStart = kampalaMidnightUTC(today.y, today.m, today.day - 29)
+    const assessmentStart = treatmentCurrentCaseStart(now)
     const [eligibleOwners, coordinationEvents] = await Promise.all([
       prisma.user.findMany({
         where: { isActive: true, role: { in: ['ADMIN', 'RECEPTIONIST'] } },
@@ -308,7 +319,7 @@ router.get('/treatment', requireAuth, async (req, res) => {
       }),
     ])
     const ownerIds = new Set(eligibleOwners.map(owner => owner.id))
-    const followedUpIds = new Set(coordinationEvents.map(event => event.treatmentPlanId))
+    const followedUpIds = new Set(coordinationEvents.filter(event => TREATMENT_REVIEW_ACTIVATION_EVENTS.includes(event.eventType)).map(event => event.treatmentPlanId))
     const isUnresolved = (p: typeof enriched[number]) => !NON_ACTIONABLE_STATUSES.includes(p.status)
     const isRoutine = (p: typeof enriched[number]) =>
       isUnresolved(p) && !p.clinicalReviewRequired && p.patientDecision !== 'Declined' && p.patientDecision !== 'Deferred'
@@ -441,9 +452,12 @@ router.patch('/treatment/:id/status', requireAuth, async (req, res) => {
     // be detected as an actual A->B change below (updateMany doesn't return rows).
     const before = await prisma.treatmentPlan.findFirst({
       where: { id: req.params.id, ...(doctorId ? { doctorId } : {}) },
-      select: { id: true, doctorId: true, patientId: true, status: true, followUpAt: true, patientDecision: true, clinicalReviewRequired: true, updatedAt: true },
+      select: { id: true, createdAt: true, doctorId: true, patientId: true, status: true, followUpAt: true, patientDecision: true, clinicalReviewRequired: true, updatedAt: true },
     })
     if (!before) { res.status(404).json({ error: 'Treatment plan not found' }); return }
+    if (followUpData.followUpAt && await requiresHistoricalTreatmentReview(prisma, before)) {
+      res.status(409).json({ error: 'An assigned dentist must review this historical treatment before reactivation' }); return
+    }
 
     if (followUpData.followUpAt && (NON_ACTIONABLE_STATUSES.includes(status) || before.clinicalReviewRequired ||
       before.patientDecision === 'Declined' || before.patientDecision === 'Deferred')) {
@@ -498,7 +512,7 @@ router.patch('/treatment/:id/status', requireAuth, async (req, res) => {
 // GET /pipeline/treatment/coordinators — active staff eligible to own a case.
 router.get('/treatment/coordinators', requireAuth, async (req, res) => {
   try {
-    if (!['ADMIN', 'RECEPTIONIST', 'DOCTOR'].includes(req.user!.role)) { res.status(403).json({ error: 'Access denied' }); return }
+    if (!canAccessTreatmentCoordination(req.user!)) { res.status(403).json({ error: 'Access denied' }); return }
     const staff = await prisma.user.findMany({
       where: { role: { in: ['ADMIN', 'RECEPTIONIST'] }, isActive: true },
       select: { id: true, firstName: true, lastName: true },
@@ -514,7 +528,7 @@ router.get('/treatment/coordinators', requireAuth, async (req, res) => {
 // GET /pipeline/treatment/:id/coordination-history — immutable Stage 1 event log.
 router.get('/treatment/:id/coordination-history', requireAuth, async (req, res) => {
   try {
-    if (!['ADMIN', 'RECEPTIONIST', 'DOCTOR'].includes(req.user!.role)) { res.status(403).json({ error: 'Access denied' }); return }
+    if (!canAccessTreatmentCoordination(req.user!)) { res.status(403).json({ error: 'Access denied' }); return }
     const doctorId = await authenticatedDoctorId(prisma, req.user!)
     if (req.user!.role === 'DOCTOR' && !doctorId) { res.status(404).json({ error: 'Doctor record not found' }); return }
     const plan = await prisma.treatmentPlan.findFirst({ where: { id: req.params.id, ...(doctorId ? { doctorId } : {}) }, select: { id: true } })
@@ -531,7 +545,7 @@ router.get('/treatment/:id/coordination-history', requireAuth, async (req, res) 
 // Deliberately separate from clinical status/stage and patient messaging.
 router.patch('/treatment/:id/coordination', requireAuth, async (req, res) => {
   try {
-    if (!['ADMIN', 'RECEPTIONIST', 'DOCTOR'].includes(req.user!.role)) { res.status(403).json({ error: 'Access denied' }); return }
+    if (!canAccessTreatmentCoordination(req.user!)) { res.status(403).json({ error: 'Access denied' }); return }
     const doctorId = req.user!.role === 'DOCTOR' ? await authenticatedDoctorId(prisma, req.user!) : null
     if (req.user!.role === 'DOCTOR' && !doctorId) { res.status(404).json({ error: 'Doctor record not found' }); return }
     if (!req.body || typeof req.body !== 'object' || Array.isArray(req.body)) { res.status(400).json({ error: 'Invalid request body' }); return }
@@ -566,10 +580,29 @@ router.patch('/treatment/:id/coordination', requireAuth, async (req, res) => {
       if (parsed.error) { res.status(400).json({ error: parsed.error }); return }
       changes.followUpAt = parsed.data.followUpAt
     }
+    if ('deferredContactAt' in req.body) {
+      const parsed = parseFollowUpFields({ followUpAt: req.body.deferredContactAt })
+      if (parsed.error) { res.status(400).json({ error: 'Invalid deferred contact time' }); return }
+      changes.deferredContactAt = parsed.data.followUpAt
+    }
     if (!Object.keys(changes).length) { res.status(400).json({ error: 'No coordination fields provided' }); return }
     const where = { id: req.params.id, ...(doctorId ? { doctorId } : {}) }
-    const before = await prisma.treatmentPlan.findFirst({ where, select: { id: true, doctorId: true, status: true, patientDecision: true, decisionReason: true, coordinatorId: true, nextAction: true, clinicalReviewRequired: true, followUpAt: true, updatedAt: true } })
+    const before = await prisma.treatmentPlan.findFirst({ where, select: { id: true, createdAt: true, doctorId: true, status: true, patientDecision: true, decisionReason: true, deferredContactAt: true, coordinatorId: true, nextAction: true, clinicalReviewRequired: true, followUpAt: true, updatedAt: true } })
     if (!before) { res.status(404).json({ error: 'Treatment plan not found' }); return }
+    if ('expectedUpdatedAt' in req.body && req.body.expectedUpdatedAt !== before.updatedAt.toISOString()) {
+      res.status(409).json({ error: 'Coordination changed since you opened this case. Reload and try again.' }); return
+    }
+    if (changes.clinicalReviewRequired === false) {
+      const activeDentist = await prisma.user.findFirst({
+        where: { id: req.user!.id, role: 'DOCTOR', isActive: true, doctor: { is: { id: doctorId!, isActive: true } } },
+        select: { id: true },
+      })
+      if (!activeDentist) { res.status(403).json({ error: 'An active assigned dentist must clear clinical review' }); return }
+    }
+    if (changes.clinicalReviewRequired !== false && (changes.followUpAt || changes.deferredContactAt) &&
+      await requiresHistoricalTreatmentReview(prisma, before)) {
+      res.status(409).json({ error: 'An assigned dentist must review this historical treatment before reactivation' }); return
+    }
     const effectiveDecision = changes.patientDecision !== undefined ? changes.patientDecision : before.patientDecision
     const effectiveReason = changes.decisionReason !== undefined ? changes.decisionReason : before.decisionReason
     if (['Undecided', 'Deferred', 'Declined'].includes(effectiveDecision ?? '') && !effectiveReason) {
@@ -577,6 +610,17 @@ router.patch('/treatment/:id/coordination', requireAuth, async (req, res) => {
     }
     const effectiveDate = changes.followUpAt !== undefined ? changes.followUpAt : before.followUpAt
     const effectiveHold = changes.clinicalReviewRequired !== undefined ? changes.clinicalReviewRequired : before.clinicalReviewRequired
+    if (changes.deferredContactAt instanceof Date) {
+      if (effectiveDecision !== 'Deferred' || effectiveHold || NON_ACTIONABLE_STATUSES.includes(before.status)) {
+        res.status(409).json({ error: 'Patient-agreed contact requires an active deferred case without a clinical hold' }); return
+      }
+      if (changes.deferredContactAt.getTime() !== before.deferredContactAt?.getTime() &&
+        (req.body.patientAgreedDeferredContact !== true || changes.deferredContactAt.getTime() <= Date.now())) {
+        res.status(400).json({ error: 'Confirm the patient agreed to the future contact time and document it in the decision reason' }); return
+      }
+    } else if (before.deferredContactAt && (effectiveDecision !== 'Deferred' || effectiveHold)) {
+      changes.deferredContactAt = null
+    }
     if (effectiveDate && NON_ACTIONABLE_STATUSES.includes(before.status)) {
       res.status(409).json({ error: 'Completed, cancelled or declined treatment cannot have an active routine follow-up' }); return
     }
@@ -597,6 +641,7 @@ router.patch('/treatment/:id/coordination', requireAuth, async (req, res) => {
           patientDecision: before.patientDecision,
           coordinatorId: before.coordinatorId,
           decisionReason: before.decisionReason,
+          deferredContactAt: before.deferredContactAt,
           nextAction: before.nextAction,
           clinicalReviewRequired: before.clinicalReviewRequired,
           followUpAt: before.followUpAt,
@@ -604,10 +649,10 @@ router.patch('/treatment/:id/coordination', requireAuth, async (req, res) => {
         data: changes,
       })
       if (count.count !== 1) throw new Error('COORDINATION_CHANGED')
-      await tx.treatmentFollowUpEvent.create({ data: { treatmentPlanId: before.id, actorId: req.user!.id, eventType: 'COORDINATION_UPDATED', previousValues: { ...before, updatedAt: before.updatedAt?.toISOString() ?? null, followUpAt: before.followUpAt?.toISOString() ?? null }, newValues: { ...changes, ...(changes.followUpAt instanceof Date ? { followUpAt: changes.followUpAt.toISOString() } : {}) } } })
+      await tx.treatmentFollowUpEvent.create({ data: { treatmentPlanId: before.id, actorId: req.user!.id, eventType: changes.clinicalReviewRequired === false ? 'CLINICAL_REVIEW_CLEARED' : 'COORDINATION_UPDATED', previousValues: { ...before, createdAt: before.createdAt?.toISOString() ?? null, deferredContactAt: before.deferredContactAt?.toISOString() ?? null, updatedAt: before.updatedAt?.toISOString() ?? null, followUpAt: before.followUpAt?.toISOString() ?? null }, newValues: { ...changes, ...(changes.followUpAt instanceof Date ? { followUpAt: changes.followUpAt.toISOString() } : {}), ...(changes.deferredContactAt instanceof Date ? { deferredContactAt: changes.deferredContactAt.toISOString(), patientAgreedDeferredContact: true } : {}) } } })
       return tx.treatmentPlan.findUniqueOrThrow({ where: { id: before.id } })
     })
-    res.json({ id: updated.id, patientDecision: updated.patientDecision, decisionReason: updated.decisionReason, coordinatorId: updated.coordinatorId, nextAction: updated.nextAction, clinicalReviewRequired: updated.clinicalReviewRequired, followUpAt: updated.followUpAt })
+    res.json({ id: updated.id, patientDecision: updated.patientDecision, decisionReason: updated.decisionReason, deferredContactAt: updated.deferredContactAt, coordinatorId: updated.coordinatorId, nextAction: updated.nextAction, clinicalReviewRequired: updated.clinicalReviewRequired, followUpAt: updated.followUpAt })
   } catch (error) {
     if (error instanceof Error && error.message === 'COORDINATION_CHANGED') { res.status(409).json({ error: 'Coordination changed by another staff member; reload and try again' }); return }
     console.error('[Pipeline] coordination update failed:', error)
@@ -622,7 +667,7 @@ router.patch('/treatment/:id/coordination', requireAuth, async (req, res) => {
 // never triggers any patient-facing message.
 router.patch('/treatment/:id/follow-up', requireAuth, async (req, res) => {
   try {
-    if (!['ADMIN', 'RECEPTIONIST', 'DOCTOR'].includes(req.user!.role)) { res.status(403).json({ error: 'Access denied' }); return }
+    if (!canAccessTreatmentCoordination(req.user!)) { res.status(403).json({ error: 'Access denied' }); return }
     const doctorId = await authenticatedDoctorId(prisma, req.user!)
     if (req.user!.role === 'DOCTOR' && !doctorId) { res.status(404).json({ error: 'Doctor record not found' }); return }
     const { data: followUpData, error: followUpError } = parseFollowUpFields(req.body)
@@ -639,9 +684,12 @@ router.patch('/treatment/:id/follow-up', requireAuth, async (req, res) => {
     }
     const before = await prisma.treatmentPlan.findFirst({
       where: { id: req.params.id, ...(doctorId ? { doctorId } : {}) },
-      select: { doctorId: true, patientId: true, status: true, patientDecision: true, clinicalReviewRequired: true, followUpAt: true },
+      select: { id: true, createdAt: true, doctorId: true, patientId: true, status: true, patientDecision: true, clinicalReviewRequired: true, followUpAt: true },
     })
     if (!before) { res.status(404).json({ error: 'Treatment plan not found' }); return }
+    if (followUpData.followUpAt && await requiresHistoricalTreatmentReview(prisma, before)) {
+      res.status(409).json({ error: 'An assigned dentist must review this historical treatment before reactivation' }); return
+    }
     if ('doctorId' in followUpData && req.user!.role !== 'DOCTOR' && followUpData.doctorId !== before.doctorId) {
       const targetDoctor = await prisma.doctor.findUnique({ where: { id: followUpData.doctorId }, select: { id: true, userId: true } })
       if (!targetDoctor) { res.status(400).json({ error: 'The selected treating doctor does not exist' }); return }
@@ -701,7 +749,7 @@ router.patch('/treatment/:id/follow-up', requireAuth, async (req, res) => {
 // from a plain date edit. Internal-only — never messages the patient.
 router.post('/treatment/:id/follow-up/resolve', requireAuth, async (req, res) => {
   try {
-    if (!['ADMIN', 'RECEPTIONIST', 'DOCTOR'].includes(req.user!.role)) { res.status(403).json({ error: 'Access denied' }); return }
+    if (!canAccessTreatmentCoordination(req.user!)) { res.status(403).json({ error: 'Access denied' }); return }
     if (!req.body || typeof req.body !== 'object' || Array.isArray(req.body)) { res.status(400).json({ error: 'Invalid request body' }); return }
     const { resolution, note, rescheduleTo } = req.body as { resolution: 'COMPLETED' | 'DISMISSED' | 'RESCHEDULED'; note?: string; rescheduleTo?: string }
     if (!['COMPLETED', 'DISMISSED', 'RESCHEDULED'].includes(resolution)) {
@@ -721,6 +769,9 @@ router.post('/treatment/:id/follow-up/resolve', requireAuth, async (req, res) =>
     })
     if (!plan) { res.status(404).json({ error: 'Treatment plan not found' }); return }
 
+    if ('expectedUpdatedAt' in req.body && req.body.expectedUpdatedAt !== plan.updatedAt.toISOString()) {
+      res.status(409).json({ error: 'This follow-up changed since you opened the case. Reload and try again.' }); return
+    }
     const updatedNextAction = nextAction === undefined ? plan.nextAction : nextAction.trim() || null
     if (plan.patientDecision === 'Undecided' && resolution !== 'DISMISSED' && !updatedNextAction) {
       res.status(400).json({ error: 'Record the next action or dismiss the follow-up with a reason.' }); return
