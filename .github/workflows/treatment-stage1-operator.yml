@@ -54,9 +54,13 @@ jobs:
       RESTORE_TARGET: ${{ inputs.restore_target }}
       CONFIRM: ${{ inputs.confirm }}
       ALLOWED_BRANCHES: feature/treatment-stage1-decision-foundation-oct26 main
+      # Approval is bound to reviewed CONTENT: the git tree of scripts/deploy at
+      # the reviewed commit (df5f242b). Any change to operator scripts needs a
+      # reviewed update of this value on main. Checked on the runner and server.
+      APPROVED_SCRIPTS_TREE: b78f56ab22dfabf9f888513ad668dc5dd7897625
     steps:
       - name: Check out history for commit verification
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
           persist-credentials: false
@@ -71,6 +75,8 @@ jobs:
             git merge-base --is-ancestor "$REVIEW_SHA" "origin/$b" 2>/dev/null && ok=yes
           done
           [[ $ok == yes ]] || { echo '::error::commit is not on an allowed branch'; exit 1; }
+          tree=$(git rev-parse "$REVIEW_SHA:scripts/deploy")
+          [[ $tree == "$APPROVED_SCRIPTS_TREE" ]] || { echo "::error::scripts/deploy at this commit ($tree) is not the reviewed version"; exit 1; }
           if [[ $TASK == restore-rehearsal ]]; then
             [[ $CONFIRM == REHEARSE-ISOLATED-COPY ]] || { echo '::error::restore-rehearsal requires confirm=REHEARSE-ISOLATED-COPY'; exit 1; }
             hour=$(TZ=Africa/Kampala date +%H)
@@ -103,10 +109,10 @@ jobs:
           esac
           run_id="$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           set +e
-          ssh -o BatchMode=yes -o StrictHostKeyChecking=yes "root@$DEPLOY_HOST" bash -s -- "$REVIEW_SHA" "$script" "$args" "$run_id" <<'REMOTE'
+          ssh -o BatchMode=yes -o StrictHostKeyChecking=yes "root@$DEPLOY_HOST" bash -s -- "$REVIEW_SHA" "$script" "$args" "$run_id" "$APPROVED_SCRIPTS_TREE" <<'REMOTE'
           set -uo pipefail
           umask 077
-          sha=$1; script=$2; args=$3; run_id=$4
+          sha=$1; script=$2; args=$3; run_id=$4; tree=$5
           out=/root/codeclinic-operator-out/$run_id
           install -d -m 700 "$out"
           cat > "$out/recipient.pem" <<'PUB'
@@ -126,6 +132,8 @@ jobs:
           -----END PUBLIC KEY-----
           PUB
           cd /var/www/codeclinic && git fetch origin --quiet && git cat-file -e "$sha^{commit}" || exit 3
+          [[ $(git rev-parse "$sha:scripts/deploy") == "$tree" ]] || { echo 'OPERATOR_SCRIPTS_TREE=FAIL'; exit 4; }
+          echo 'OPERATOR_SCRIPTS_TREE=OK'
           git show "$sha:$script" | bash -s -- $args > "$out/output.txt" 2>&1
           rc=$?
           # Public log: strict status lines only (no values beyond hashes/flags).
@@ -145,7 +153,7 @@ jobs:
           exit $rc
       - name: Attach sealed evidence (readable only with the operator private key)
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: sealed-operator-${{ inputs.task }}-${{ github.run_id }}
           path: operator-*.tar
