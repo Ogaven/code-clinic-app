@@ -25,7 +25,12 @@ router.use(requireAuth, adminAndReceptionist)
 router.get('/agents/provider-routing', adminOnly, async (_req, res) => {
   const routing = await readSarahRouting()
   const ledger = await inspectAiLedgerReadiness(prisma).catch(() => null)
-  res.json({ ...routing, patientDeepSeek: false, ledger })
+  const provider = getAiProviderConfiguration()
+  res.json({
+    ...routing, patientDeepSeek: false, ledger,
+    publicDeepSeekReady: provider.enabled && provider.deepseekConfigured &&
+      provider.deepseekModel === 'deepseek-flash' && ledger?.historicallyReconciled === true,
+  })
 })
 
 router.patch('/agents/provider-routing', adminOnly, async (req, res) => {
@@ -48,12 +53,22 @@ router.patch('/agents/provider-routing', adminOnly, async (req, res) => {
 })
 
 router.post('/agents/public-service-guidance', adminOnly, async (req, res) => {
-  if (Object.keys(req.body ?? {}).length) return res.status(400).json({ error: 'This fixed public request accepts no input' })
-  if (!(await readSarahRouting()).publicDeepSeek || getAiProviderConfiguration().deepseekModel !== 'deepseek-flash') {
+  const body: unknown = req.body ?? {}
+  if (typeof body !== 'object' || body === null || Array.isArray(body)) {
+    return res.status(400).json({ error: 'Invalid public guidance request' })
+  }
+  const { task = 'general_services' } = body as { task?: unknown }
+  if (Object.keys(body).some(key => key !== 'task') ||
+      (task !== 'general_services' && task !== 'reception_welcome' && task !== 'visit_preparation')) {
+    return res.status(400).json({ error: 'Only an approved public task identifier is accepted' })
+  }
+  const provider = getAiProviderConfiguration()
+  if (!provider.enabled || !provider.deepseekConfigured || provider.deepseekModel !== 'deepseek-flash' ||
+      !(await readSarahRouting()).publicDeepSeek) {
     return res.status(503).json({ error: 'Public hosted routing is disabled' })
   }
   try {
-    const result = await runMeteredPublicFallback(prisma, 'general_services', {
+    const result = await runMeteredPublicFallback(prisma, task, {
       deepseek: { reserveUsd: 0.001, actualCostUsd: usage => (usage.inputTokens * 0.30 + usage.outputTokens * 1.20) / 1_000_000 },
       openai: { reserveUsd: 0.001, actualCostUsd: usage => (usage.inputTokens * 0.20 + usage.outputTokens * 1.20) / 1_000_000 },
     })

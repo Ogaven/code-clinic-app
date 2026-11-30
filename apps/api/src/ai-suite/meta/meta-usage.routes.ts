@@ -477,6 +477,9 @@ router.get('/ai-usage', requireAuth, adminOnly, async (req, res) => {
         requests,
         failedRequests,
         localReplies,
+        publicProviderFallbackAttempts: byWorkloadModelRaw
+          .filter(row => row.workload === 'PUBLIC_GUIDANCE_FALLBACK')
+          .reduce((sum, row) => sum + row._count._all, 0),
         inputTokens:          sum.inputTokens ?? 0,
         cachedInputTokens:    sum.cachedInputTokens ?? 0,
         outputTokens:         sum.outputTokens ?? 0,
@@ -541,6 +544,7 @@ router.get('/ai-usage', requireAuth, adminOnly, async (req, res) => {
           : null,
       })),
       models: byModelRaw.map(r => r.model),
+      modelRequests: byModelRaw.map(r => ({ model: r.model, requests: r._count._all })),
       unpricedModels: byModelRaw.filter(r => !Object.prototype.hasOwnProperty.call(MODEL_PRICING, r.model)).map(r => r.model),
       cost: {
         value:    costValue,

@@ -16,6 +16,16 @@ describe('public provider fallback', () => {
     expect(d.deepseek).toHaveBeenCalledWith('What general dental services does Code Clinic offer?')
     expect(d.openai).not.toHaveBeenCalled()
   })
+  it.each(['reception_welcome', 'visit_preparation'] as const)(
+    'uses DeepSeek first for the fixed %s public task',
+    async task => {
+      const d = setup()
+      expect((await completePublicWithFallback(task, d)).provider).toBe('deepseek')
+      expect(d.deepseek).toHaveBeenCalledTimes(1)
+      expect(d.deepseek.mock.calls[0][0]).toMatch(/^Draft a /)
+      expect(d.openai).not.toHaveBeenCalled()
+    },
+  )
   it('attempts each provider once on failure', async () => {
     const d = setup()
     d.deepseek.mockRejectedValue(new PublicProviderUnavailable('outage'))
