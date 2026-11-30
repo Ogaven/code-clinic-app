@@ -544,6 +544,7 @@ router.get('/ai-usage', requireAuth, adminOnly, async (req, res) => {
           : null,
       })),
       models: byModelRaw.map(r => r.model),
+      modelRequests: byModelRaw.map(r => ({ model: r.model, requests: r._count._all })),
       unpricedModels: byModelRaw.filter(r => !Object.prototype.hasOwnProperty.call(MODEL_PRICING, r.model)).map(r => r.model),
       cost: {
         value:    costValue,
