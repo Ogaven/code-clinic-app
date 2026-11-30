@@ -134,8 +134,8 @@ export default function PracticeIntelligencePage() {
       <header className="overflow-hidden rounded-2xl p-4 text-white shadow-sm sm:p-5" style={{ background: 'linear-gradient(135deg,#0c1e50,#1A237E 45%,#29ABE2)' }}>
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
-            <h1 className="flex items-center gap-2 text-lg font-bold sm:text-xl"><BrainCircuit size={20} aria-hidden />AI Practice Intelligence</h1>
-            <p className="mt-0.5 text-xs text-white/80">What happened, why, what is likely next, and what to do about it.</p>
+            <h1 className="flex items-center gap-2 text-lg font-bold text-white sm:text-xl dark:text-white"><BrainCircuit size={20} className="text-white" aria-hidden />AI Practice Intelligence</h1>
+            <p className="mt-0.5 text-xs text-white/85">What happened, why, what is likely next, and what to do about it.</p>
           </div>
           <div className="flex flex-wrap gap-2">
             <Link href="/practice-intelligence/reviews" className="inline-flex items-center gap-1.5 rounded-lg bg-white/15 px-3 py-1.5 text-xs font-semibold hover:bg-white/25"><ClipboardCheck size={13} aria-hidden />Reviews</Link>
@@ -146,10 +146,10 @@ export default function PracticeIntelligencePage() {
           </div>
         </div>
         <div className="mt-4 flex flex-wrap items-end gap-2">
-          <label className="text-[11px] text-white/80">Period
+          <label className="text-[11px] text-white/85">Period
             <select value={preset} disabled={!usesRange}
               onChange={e => { const p = e.target.value as Preset; setPreset(p); if (p !== 'custom') setRange(presetRange(p)) }}
-              className="mt-0.5 block rounded-lg border-0 bg-white/15 px-2 py-1.5 text-xs font-semibold text-white disabled:opacity-60 [&>option]:text-gray-900">
+              className="select-on-dark mt-0.5 block rounded-lg border-0 bg-white/15 px-2 py-1.5 text-xs font-semibold text-white disabled:opacity-60 [&>option]:text-gray-900">
               <option value="this-week">This week</option>
               <option value="last-week">Last week</option>
               <option value="this-month">This month</option>
@@ -159,13 +159,13 @@ export default function PracticeIntelligencePage() {
           </label>
           {preset === 'custom' && usesRange && (
             <>
-              <label className="text-[11px] text-white/80">From<input type="date" value={range.startDate} max={range.endDate} onChange={e => e.target.value && setRange(r => ({ ...r, startDate: e.target.value }))} className="mt-0.5 block rounded-lg border-0 bg-white/15 px-2 py-1 text-xs text-white" /></label>
-              <label className="text-[11px] text-white/80">To<input type="date" value={range.endDate} min={range.startDate} onChange={e => e.target.value && setRange(r => ({ ...r, endDate: e.target.value }))} className="mt-0.5 block rounded-lg border-0 bg-white/15 px-2 py-1 text-xs text-white" /></label>
+              <label className="text-[11px] text-white/85">From<input type="date" value={range.startDate} max={range.endDate} onChange={e => e.target.value && setRange(r => ({ ...r, startDate: e.target.value }))} className="mt-0.5 block rounded-lg border-0 bg-white/15 px-2 py-1 text-xs text-white" /></label>
+              <label className="text-[11px] text-white/85">To<input type="date" value={range.endDate} min={range.startDate} onChange={e => e.target.value && setRange(r => ({ ...r, endDate: e.target.value }))} className="mt-0.5 block rounded-lg border-0 bg-white/15 px-2 py-1 text-xs text-white" /></label>
             </>
           )}
-          <label className="text-[11px] text-white/80">Dentist
+          <label className="text-[11px] text-white/85">Dentist
             <select value={doctorId} onChange={e => setDoctorId(e.target.value)} disabled={tab === 'data-quality'}
-              className="mt-0.5 block rounded-lg border-0 bg-white/15 px-2 py-1.5 text-xs font-semibold text-white disabled:opacity-60 [&>option]:text-gray-900">
+              className="select-on-dark mt-0.5 block rounded-lg border-0 bg-white/15 px-2 py-1.5 text-xs font-semibold text-white disabled:opacity-60 [&>option]:text-gray-900">
               <option value="">All dentists</option>
               {doctors.map(d => <option key={d.id} value={d.id}>{d.name}</option>)}
             </select>

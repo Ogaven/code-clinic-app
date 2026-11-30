@@ -32,7 +32,7 @@ export function FindingsList({ findings, onOpen, limit }: { findings: Finding[];
               </span>
               <span className="mt-0.5 line-clamp-2 block text-xs text-gray-500 dark:text-white/60">{f.detail}</span>
             </span>
-            <span className="shrink-0 text-[11px] font-semibold text-cyan-700 dark:text-cyan-300">{f.evidenceCount} records</span>
+            <span className="shrink-0 text-[11px] font-semibold text-cyan-700 dark:text-cyan-300">{f.evidenceCount} {f.evidenceCount === 1 ? 'record' : 'records'}</span>
           </button>
         </li>
       ))}

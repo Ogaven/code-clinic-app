@@ -36,6 +36,17 @@ vi.mock('../lib/prisma', () => {
       clinicalProductionEntry: { findMany: vi.fn(async () => []), count: vi.fn(async () => 0) },
       appSetting: { findMany: vi.fn(async () => []) },
       treatmentPlan: { findMany: vi.fn(async () => []) },
+      waitlistEntry: { findMany: vi.fn(async () => []) },
+      patient: { findMany: vi.fn(async () => []) },
+      service: { findMany: vi.fn(async () => []) },
+      task: {
+        findMany: vi.fn(async () => []),
+        groupBy: vi.fn(async () => [
+          { approvalStatus: 'PENDING_REVIEW', status: 'OPEN', _count: { _all: 2 } },
+          { approvalStatus: 'APPROVED', status: 'OPEN', _count: { _all: 1 } },
+          { approvalStatus: 'APPROVED', status: 'DONE', _count: { _all: 4 } },
+        ]),
+      },
       $transaction: vi.fn(async (fn: any) => fn(tx)),
     },
   }
@@ -107,5 +118,19 @@ describe('Practice Intelligence API', () => {
     const sent = JSON.stringify(state.hosted[0])
     expect(state.hosted[0].workload).toBe('PRACTICE_INSIGHTS')
     expect(sent).not.toMatch(/Zephyrine|Secretname|\+256700000000|appt-1|pat-1/)
+  })
+
+  it('serves a compact dashboard summary from deterministic figures without any AI call', async () => {
+    const summary = await route('get', '/summary')
+    const r = await call(summary, {})
+    expect(r.status).toBe(200)
+    expect(state.hosted).toHaveLength(0)
+    expect(r.body.week.startDate <= r.body.week.endDate).toBe(true)
+    expect(r.body.actions).toMatchObject({ awaitingApproval: 2, approvedOpen: 1 })
+    expect(r.body.insights.length).toBeLessThanOrEqual(3)
+    expect(r.body.capacity).toHaveProperty('treatedMinutes')
+    expect(r.body.forecast.attendance).toBeNull()
+    expect(r.body.forecast.attendanceRequirements.length).toBeGreaterThan(0)
+    expect(JSON.stringify(r.body)).not.toMatch(/Zephyrine|Secretname|\+256700000000/)
   })
 })
