@@ -441,9 +441,14 @@ router.patch('/treatment/:id/status', requireAuth, async (req, res) => {
     // be detected as an actual A->B change below (updateMany doesn't return rows).
     const before = await prisma.treatmentPlan.findFirst({
       where: { id: req.params.id, ...(doctorId ? { doctorId } : {}) },
-      select: { id: true, doctorId: true, patientId: true, status: true, followUpAt: true },
+      select: { id: true, doctorId: true, patientId: true, status: true, followUpAt: true, patientDecision: true, clinicalReviewRequired: true, updatedAt: true },
     })
     if (!before) { res.status(404).json({ error: 'Treatment plan not found' }); return }
+
+    if (followUpData.followUpAt && (NON_ACTIONABLE_STATUSES.includes(status) || before.clinicalReviewRequired ||
+      before.patientDecision === 'Declined' || before.patientDecision === 'Deferred')) {
+      res.status(409).json({ error: 'This treatment is not eligible for routine follow-up scheduling' }); return
+    }
 
     // A plan can be put On Hold and assigned its first follow-up in the same
     // request. That initial setup must remain possible. The three-attempt gate
@@ -455,10 +460,10 @@ router.patch('/treatment/:id/status', requireAuth, async (req, res) => {
     }
 
     const result = await prisma.treatmentPlan.updateMany({
-      where: { id: req.params.id, ...(doctorId ? { doctorId } : {}) },
+      where: { id: req.params.id, updatedAt: before.updatedAt, ...(doctorId ? { doctorId } : {}) },
       data:  { status, ...followUpData },
     })
-    if (result.count !== 1) { res.status(404).json({ error: 'Treatment plan not found' }); return }
+    if (result.count !== 1) { res.status(409).json({ error: 'Treatment plan changed. Reload before saving.' }); return }
     logAudit({ userId: req.user!.id, actionType: 'STATUS_CHANGE', entityType: 'TREATMENT_PLAN', entityId: req.params.id, entityName: `Status -> ${status}`, notes: followUpData.followUpAt ? `follow-up set: ${followUpData.followUpAt}` : undefined, req })
 
     // Staff operational notification — a clinician was newly assigned/
@@ -703,6 +708,10 @@ router.post('/treatment/:id/follow-up/resolve', requireAuth, async (req, res) =>
       res.status(400).json({ error: 'resolution must be COMPLETED, DISMISSED, or RESCHEDULED' }); return
     }
     if (typeof note !== 'string' || !note.trim() || note.length > 2000) { res.status(400).json({ error: 'An outcome note is required (maximum 2000 characters)' }); return }
+    const nextAction = req.body.nextAction
+    if (nextAction !== undefined && (typeof nextAction !== 'string' || nextAction.length > 2000)) {
+      res.status(400).json({ error: 'Invalid next action (maximum 2000 characters)' }); return
+    }
     const doctorId = req.user!.role === 'DOCTOR' ? await authenticatedDoctorId(prisma, req.user!) : null
     if (req.user!.role === 'DOCTOR' && !doctorId) { res.status(404).json({ error: 'Doctor record not found' }); return }
 
@@ -711,6 +720,11 @@ router.post('/treatment/:id/follow-up/resolve', requireAuth, async (req, res) =>
       select: { id: true, doctorId: true, patientId: true, toothNumber: true, followUpNote: true, followUpAt: true, status: true, patientDecision: true, clinicalReviewRequired: true, nextAction: true, coordinatorId: true, updatedAt: true },
     })
     if (!plan) { res.status(404).json({ error: 'Treatment plan not found' }); return }
+
+    const updatedNextAction = nextAction === undefined ? plan.nextAction : nextAction.trim() || null
+    if (plan.patientDecision === 'Undecided' && resolution !== 'DISMISSED' && !updatedNextAction) {
+      res.status(400).json({ error: 'Record the next action or dismiss the follow-up with a reason.' }); return
+    }
 
     if (!plan.followUpAt) {
       res.status(409).json({ error: 'No active follow-up is scheduled for this treatment plan' }); return
@@ -757,7 +771,7 @@ router.post('/treatment/:id/follow-up/resolve', requireAuth, async (req, res) =>
           status: plan.status, patientDecision: plan.patientDecision,
           clinicalReviewRequired: plan.clinicalReviewRequired,
         },
-        data: { followUpAt: newFollowUpAt, followUpNote: updatedNote },
+        data: { followUpAt: newFollowUpAt, followUpNote: updatedNote, ...(nextAction !== undefined ? { nextAction: updatedNextAction } : {}) },
       })
       if (changed.count !== 1) throw new Error('FOLLOW_UP_CHANGED')
       await tx.treatmentFollowUpEvent.create({ data: {
@@ -770,7 +784,7 @@ router.post('/treatment/:id/follow-up/resolve', requireAuth, async (req, res) =>
           nextAction: plan.nextAction,
           updatedAt: plan.updatedAt?.toISOString() ?? null,
         },
-        newValues: { followUpAt: newFollowUpAt?.toISOString() ?? null, followUpNote: updatedNote }, outcome: note.trim(),
+        newValues: { followUpAt: newFollowUpAt?.toISOString() ?? null, followUpNote: updatedNote, nextAction: updatedNextAction }, outcome: note.trim(),
       } })
     })
 

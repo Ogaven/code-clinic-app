@@ -61,7 +61,8 @@ export default function TreatmentFollowUpWorkspace({ patientHref }: { patientHre
   const [savingId, setSavingId] = useState<string | null>(null)
   const [editing, setEditing] = useState<FollowUpPlan | null>(null)
   const [outcome, setOutcome] = useState('')
-  const [resolution, setResolution] = useState<'COMPLETED' | 'RESCHEDULED'>('COMPLETED')
+  const [outcomeNextAction, setOutcomeNextAction] = useState('')
+  const [resolution, setResolution] = useState<'COMPLETED' | 'DISMISSED' | 'RESCHEDULED'>('COMPLETED')
   const [rescheduleDate, setRescheduleDate] = useState('')
   const [coordination, setCoordination] = useState<FollowUpPlan | null>(null)
   const [decision, setDecision] = useState('')
@@ -149,7 +150,7 @@ export default function TreatmentFollowUpWorkspace({ patientHref }: { patientHre
       const response = await fetch(`/api-proxy/pipeline/treatment/${item.id}/follow-up/resolve`, {
         method: 'POST',
         headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ resolution, note: outcome.trim(), ...(resolution === 'RESCHEDULED' ? { rescheduleTo: `${rescheduleDate}:00+03:00` } : {}) }),
+        body: JSON.stringify({ resolution, note: outcome.trim(), nextAction: outcomeNextAction.trim(), ...(resolution === 'RESCHEDULED' ? { rescheduleTo: `${rescheduleDate}:00+03:00` } : {}) }),
       })
       if (!response.ok) { const data = await response.json().catch(() => ({})); throw new Error(data.error || 'Could not record outcome') }
       setEditing(null)
@@ -262,13 +263,17 @@ export default function TreatmentFollowUpWorkspace({ patientHref }: { patientHre
           <h2 id="followup-outcome-title" className="text-lg font-bold text-gray-900 dark:text-white">Record follow-up outcome</h2>
           <p className="mt-1 text-sm text-gray-500">{editing.patient.firstName} {editing.patient.lastName} — {editing.treatmentName}</p>
           <label className="mt-4 block text-sm font-semibold text-gray-800 dark:text-white">Action</label>
-          <select value={resolution} onChange={e => setResolution(e.target.value as 'COMPLETED' | 'RESCHEDULED')} className="mt-1 w-full rounded-lg border p-2 text-gray-900">
-            <option value="COMPLETED">Completed follow-up</option><option value="RESCHEDULED">Reschedule follow-up</option>
+          <select value={resolution} onChange={e => setResolution(e.target.value as typeof resolution)} className="mt-1 w-full rounded-lg border p-2 text-gray-900">
+            <option value="COMPLETED">Completed follow-up</option><option value="RESCHEDULED">Reschedule follow-up</option><option value="DISMISSED">Dismiss follow-up</option>
           </select>
           {resolution === 'RESCHEDULED' && <><label className="mt-4 block text-sm font-semibold dark:text-white">New deadline (Kampala)</label><input type="datetime-local" value={rescheduleDate} onChange={e => setRescheduleDate(e.target.value)} className="mt-1 w-full rounded-lg border p-2 text-gray-900" /></>}
+          <label htmlFor="outcome-next-action" className="mt-4 block text-sm font-semibold dark:text-white">Next action</label>
+          <textarea id="outcome-next-action" value={outcomeNextAction} onChange={event => setOutcomeNextAction(event.target.value)}
+            maxLength={2000} rows={2} className="mt-1 w-full rounded-lg border p-2 text-gray-900"
+            required={editing.patientDecision === 'Undecided' && resolution !== 'DISMISSED'} />
           <label className="mt-4 block text-sm font-semibold dark:text-white">Outcome notes (required)</label>
           <textarea value={outcome} onChange={e => setOutcome(e.target.value)} maxLength={2000} rows={4} className="mt-1 w-full rounded-lg border p-2 text-gray-900" placeholder="What happened and what was agreed?" />
-          <div className="mt-5 flex justify-end gap-2"><button type="button" disabled={!!savingId} onClick={() => setEditing(null)} className="rounded-lg border px-4 py-2 dark:text-white">Cancel</button><button type="button" disabled={!!savingId || !outcome.trim() || (resolution === 'RESCHEDULED' && !rescheduleDate)} onClick={() => void saveOutcome(editing)} className="rounded-lg bg-blue-700 px-4 py-2 font-semibold text-white disabled:opacity-50">{savingId ? 'Saving…' : 'Save outcome'}</button></div>
+          <div className="mt-5 flex justify-end gap-2"><button type="button" disabled={!!savingId} onClick={() => setEditing(null)} className="rounded-lg border px-4 py-2 dark:text-white">Cancel</button><button type="button" disabled={!!savingId || !outcome.trim() || (resolution === 'RESCHEDULED' && !rescheduleDate) || (editing.patientDecision === 'Undecided' && resolution !== 'DISMISSED' && !outcomeNextAction.trim())} onClick={() => void saveOutcome(editing)} className="rounded-lg bg-blue-700 px-4 py-2 font-semibold text-white disabled:opacity-50">{savingId ? 'Saving…' : 'Save outcome'}</button></div>
         </section>
       </div>}
       <div className="flex flex-wrap items-center gap-3"><label htmlFor="followup-owner" className="text-sm font-semibold dark:text-white">Coordinator</label><select id="followup-owner" value={ownerFilter} onChange={e => setOwnerFilter(e.target.value)} className="rounded-lg border bg-white px-3 py-2 text-sm text-gray-900"><option value="all">All coordinators</option><option value="unassigned">Unassigned</option>{coordinators.map(user => <option key={user.id} value={user.id}>{user.firstName} {user.lastName}</option>)}</select></div>
@@ -315,7 +320,7 @@ export default function TreatmentFollowUpWorkspace({ patientHref }: { patientHre
                 <td className="px-4 py-3 text-gray-600 dark:text-white/70">{p.status}<div className="text-xs text-gray-400">{p.stage}</div></td>
                 <td className="px-4 py-3 text-gray-600 dark:text-white/70">{p.doctorName || 'Unassigned'}</td>
                 <td className="px-4 py-3 text-xs"><div>{p.patientDecision || 'Decision not recorded'}</div>{p.decisionReason && <div>{p.decisionReason}</div>}{(p.clinicalReviewRequired || p.historicalReviewRequired) && <div>Clinical review required</div>}<div>{p.nextAction || 'Next action not recorded'}</div><div>{p.coordinatorId ? (coordinators.find(u => u.id === p.coordinatorId)?.firstName || 'Assigned') + ' ' + (coordinators.find(u => u.id === p.coordinatorId)?.lastName || '') : 'Coordinator unassigned'}</div></td>
-                <td className="px-4 py-3"><div className="flex flex-col gap-2">{!p.historicalReviewRequired && <button type="button" onClick={() => editCoordination(p)} className="rounded-lg border px-3 py-2 text-xs font-semibold dark:text-white">Edit coordination</button>}<button type="button" onClick={() => void showHistory(p)} className="rounded-lg border px-3 py-2 text-xs dark:text-white">History</button>{p.followUpAt && !p.clinicalReviewRequired && <button type="button" disabled={savingId === p.id} onClick={() => { setEditing(p); setOutcome(''); setResolution('COMPLETED'); setRescheduleDate('') }} className="rounded-lg bg-blue-700 px-3 py-2 text-xs font-semibold text-white disabled:opacity-50">Record outcome</button>}</div></td>
+                <td className="px-4 py-3"><div className="flex flex-col gap-2">{!p.historicalReviewRequired && <button type="button" onClick={() => editCoordination(p)} className="rounded-lg border px-3 py-2 text-xs font-semibold dark:text-white">Edit coordination</button>}<button type="button" onClick={() => void showHistory(p)} className="rounded-lg border px-3 py-2 text-xs dark:text-white">History</button>{p.followUpAt && !p.clinicalReviewRequired && <button type="button" disabled={savingId === p.id} onClick={() => { setEditing(p); setOutcome(''); setOutcomeNextAction(''); setResolution('COMPLETED'); setRescheduleDate('') }} className="rounded-lg bg-blue-700 px-3 py-2 text-xs font-semibold text-white disabled:opacity-50">Record outcome</button>}</div></td>
               </tr>)}
             </tbody>
           </table>
