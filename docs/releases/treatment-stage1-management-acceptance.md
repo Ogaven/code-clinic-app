@@ -76,11 +76,28 @@ After every follow-up with an undecided patient, staff must record **what happen
 - [ ] Approve keeping treatment follow-up history permanently
 - [ ] Confirm who may request a correction (corrections are added as new entries; originals stay)
 
-## 8. Historical figures (46 and 1,046)
+## 8. Plans without a presenting dentist
 
-These were counts from the old screens, which used different rules. "46" was the booked follow-ups on the Overview page. "1,046" was the Treatment Pipeline's "needs review" badge: consulted more than 60 days ago, or untouched for more than 90 days. Today's real numbers will be produced from the live system by a read-only check before release. They will not be estimated.
+Only the assigned dentist can clear a historical case for follow-up. **1,331 of the clinic's 2,520 treatment plans have no presenting dentist recorded.** Nothing is allocated automatically. Possible approaches:
+- the dentist who last treated each patient;
+- sharing the plans among the dentists;
+- reviewing each one when the patient next visits;
+- leaving them as historical records.
 
-- [ ] Noted
+- [ ] Decide how these plans are allocated for clinical review, and by whom: ______________________
+
+## 9. Today's figures (live system, read-only, 30 November 2026, 15:19 Kampala)
+
+| Figure | Count |
+|---|---|
+| Treatment plans | 2,520 |
+| Not completed, cancelled or declined | 1,094 |
+| Completed | 1,423 |
+| Outstanding follow-ups on the Overview page (46 when first reported) | 55 |
+| Flagged "needs review" on the Treatment Pipeline (1,046 when first reported) | 1,427 |
+| Plans with no presenting dentist | 1,331 |
+
+The old screens' "outstanding" and "needs review" counts use different rules from the new queues. The new figures start once Priority 1 is released.
 
 ## Sign-off
 
