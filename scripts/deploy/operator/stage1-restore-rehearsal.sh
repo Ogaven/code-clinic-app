@@ -175,7 +175,14 @@ else result DRIFT_CHECK FAIL "(statements, sealed:)"; { grep -E '^(CREATE|ALTER|
 
 # 7. Data unchanged, nothing fabricated.
 c1=$(counts)
-if [[ $c1 == "$c0" ]]; then result ROW_COUNTS_UNCHANGED PASS; else fail 'row counts changed during migration'; fi
+# Every pre-existing table keeps its exact row count; tables Stage 1 creates must be empty.
+count_diff=$(awk -v before="$c0" -v after="$c1" 'BEGIN {
+  n = split(before, b, " "); for (i = 1; i <= n; i++) { split(b[i], kv, "="); old[kv[1]] = kv[2] }
+  n = split(after, a, " ");  for (i = 1; i <= n; i++) { split(a[i], kv, "="); now[kv[1]] = kv[2] }
+  for (t in old) if (!(t in now) || now[t] != old[t]) print "COUNT_CHANGED " t " before=" old[t] " after=" ((t in now) ? now[t] : "missing")
+  for (t in now) if (!(t in old) && now[t] != 0) print "NEW_TABLE_NOT_EMPTY " t " rows=" now[t]
+}')
+if [[ -z $count_diff ]]; then result ROW_COUNTS_UNCHANGED PASS "(existing tables unchanged; new tables empty)"; else echo "$count_diff"; fail 'row counts changed during migration'; fi
 fabricated=$(psql -XAtc 'SELECT (SELECT count(*) FROM treatment_follow_up_events) + (SELECT count(*) FROM treatment_plans WHERE "patientDecision" IS NOT NULL OR "coordinatorId" IS NOT NULL OR "nextAction" IS NOT NULL OR "clinicalReviewRequired" OR "deferredContactAt" IS NOT NULL)')
 if [[ $fabricated == 0 ]]; then result NO_FABRICATED_HISTORY PASS; else fail 'migration created coordination data'; fi
 echo '-- reconciliation aggregates on the restored copy after Stage 1 (sealed) --'
