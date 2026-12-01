@@ -35,6 +35,13 @@ The authorized database operator can rehearse these specific migrations on the r
 4. With the isolated target's socket and authentication configured, run `bash scripts/deploy/rehearse-treatment-stage1.sh EXPECTED_PRODUCTION_SCHEMA_SHA256` from the exact review commit. This rehearses the Stage 1 SQL and leaves the original migration ledger intact. Preserve the reported hashes and aggregate results in the approved evidence store.
 5. Run functional tests with synthetic data in a separate test environment. Verify the private restore independently of the synthetic demonstration.
 
+**Restoring a DigitalOcean backup into standard PostgreSQL.** DigitalOcean's managed PostgreSQL adds a vendor-only column option, `pg_attver`. In the 30 November backup this affects the `ai_messages` and `whatsapp_delivery_receipts` tables. `pg_dump` writes it as `ALTER TABLE ONLY … ALTER COLUMN … SET (pg_attver=<number>);` inside the table's create step. Standard PostgreSQL rejects that, so a plain `pg_restore` does **not** create those tables or load their data, and only reports errors. To restore such a backup anywhere other than DigitalOcean:
+1. Restore the pre-data section through `psql`, with exactly those statements removed.
+2. Then restore `--section=data --section=post-data` with `pg_restore`.
+3. Treat every other error as a failure and confirm every table's row count against the archive.
+
+`scripts/deploy/operator/stage1-restore-rehearsal.sh` does this and verifies the result.
+
 The existing GitHub deployment operator verified a private 98,785,998-byte backup archive on 30 November 2026 at 08:19 Kampala time. That run verified archive contents. The Stage 1 production-schema restore, reconciliation counts and release rehearsal are pending operator evidence. [Deployment evidence](https://github.com/Ogaven/code-clinic-app/actions/runs/46358778909/job/141649006416)
 
 ## Stage 1 SQL review — static findings only
