@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { X, Search, Loader2, Plus, User, Phone } from 'lucide-react'
 import { cn, formatPhone } from '@/lib/utils'
 import Avatar from '@/components/ui/Avatar'
@@ -62,9 +62,15 @@ export default function BookingDrawer({ open, onClose, prefillDoctorId, prefillS
   const [newPatientForm, setNewPatientForm] = useState<PatientFormValues>(EMPTY_PATIENT_FORM)
   const [creatingPt, setCreatingPt] = useState(false)
 
+  // The close animation resets the form after 300 ms; reopening within that
+  // window (e.g. booking the next visit right away) must not lose the new
+  // selections to the stale reset.
+  const resetTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+
   // On open — load services & doctors
   useEffect(() => {
     if (!open) return
+    if (resetTimer.current) { clearTimeout(resetTimer.current); resetTimer.current = null }
     setSvcSearch('')
     setError(null)
     // Pre-fill date/time from slot click
@@ -182,7 +188,8 @@ export default function BookingDrawer({ open, onClose, prefillDoctorId, prefillS
 
   function handleClose() {
     onClose()
-    setTimeout(() => {
+    resetTimer.current = setTimeout(() => {
+      resetTimer.current = null
       setSelPatient(null); setSelService(null); setSelDoctor(null)
       setPatientQ(''); setPatients([]); setNotes(''); setError(null)
       setShowNewPt(false)
