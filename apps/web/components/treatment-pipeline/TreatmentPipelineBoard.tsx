@@ -201,6 +201,10 @@ export default function TreatmentPipelineBoard({
   const [followUpFilter, setFollowUpFilter] = useState<FollowUpFilterKey>('all')
   const [doctors,        setDoctors]        = useState<Doctor[]>([])
   const [detailPlan,     setDetailPlan]     = useState<Plan | null>(null)
+  const [followUpOutcome, setFollowUpOutcome] = useState<{ planId: string; resolution: 'COMPLETED' | 'DISMISSED' } | null>(null)
+  const [outcomeNote, setOutcomeNote] = useState('')
+  const [outcomeError, setOutcomeError] = useState('')
+  const [savingOutcome, setSavingOutcome] = useState(false)
   const userRole = typeof window !== 'undefined' ? (JSON.parse(localStorage.getItem('cc_user') || '{}').role || '') : ''
   // Internal follow-up / hold scheduling modal — either a pending drag/move
   // into "On Hold" (pendingStatus set, nothing written yet) or an in-place
@@ -422,24 +426,34 @@ export default function TreatmentPipelineBoard({
     load()
   }
 
-  // Marks an internal follow-up Completed/Dismissed (clears it from the
-  // due/upcoming/overdue queue) or wires up the reschedule modal for
-  // RESCHEDULED. Internal-only, audited server-side — never messages the patient.
-  // Idempotent server-side (resolve always writes followUpAt: null for
-  // COMPLETED/DISMISSED, so a double-click/retry can never create two
-  // "resolved" events) — reconciles both the board and the Follow Up queue
-  // afterward so neither view can show a stale outstanding follow-up.
-  async function resolveFollowUp(planId: string, resolution: 'COMPLETED' | 'DISMISSED') {
-    setPlans(prev => prev.map(p => p.id === planId ? { ...p, followUpAt: null } : p))
-    setFollowUps(prev => prev.filter(p => p.id !== planId))
+  function resolveFollowUp(planId: string, resolution: 'COMPLETED' | 'DISMISSED') {
+    setOutcomeNote('')
+    setOutcomeError('')
+    setFollowUpOutcome({ planId, resolution })
+  }
+
+  async function saveFollowUpOutcome() {
+    if (!followUpOutcome || !outcomeNote.trim() || savingOutcome) return
+    const { planId, resolution } = followUpOutcome
+    setSavingOutcome(true)
+    setOutcomeError('')
     try {
-      await fetch(`${API}/pipeline/treatment/${planId}/follow-up/resolve`, {
-        method:  'POST',
+      const response = await fetch(`${API}/pipeline/treatment/${planId}/follow-up/resolve`, {
+        method: 'POST',
         headers: authH as any,
-        body:    JSON.stringify({ resolution }),
+        body: JSON.stringify({ resolution, note: outcomeNote.trim() }),
       })
-    } catch { /* fall through to reconcile */ }
-    load()
+      if (!response.ok) {
+        const result = await response.json().catch(() => ({}))
+        throw new Error(result.error || 'Unable to record follow-up outcome')
+      }
+      setFollowUpOutcome(null)
+      await load()
+    } catch (error) {
+      setOutcomeError(error instanceof Error ? error.message : 'Unable to record follow-up outcome')
+    } finally {
+      setSavingOutcome(false)
+    }
   }
 
   // ── Render ─────────────────────────────────────────────────────────────────
@@ -851,6 +865,24 @@ export default function TreatmentPipelineBoard({
           onSubmit={(fields) => submitFollowUp(followUpModal.plan.id, followUpModal.pendingStatus, fields)}
           onClose={() => setFollowUpModal(null)}
         />
+      )}
+
+      {followUpOutcome && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+          <section role="dialog" aria-modal="true" aria-labelledby="pipeline-outcome-title" className="w-full max-w-lg space-y-4 rounded-2xl bg-white p-6 dark:bg-gray-900">
+            <h2 id="pipeline-outcome-title" className="text-lg font-bold dark:text-white">
+              {followUpOutcome.resolution === 'DISMISSED' ? 'Dismiss follow-up' : 'Complete follow-up'}
+            </h2>
+            <label htmlFor="pipeline-outcome-note" className="block text-sm font-semibold dark:text-white">Outcome notes</label>
+            <textarea id="pipeline-outcome-note" value={outcomeNote} onChange={event => setOutcomeNote(event.target.value)}
+              rows={4} maxLength={2000} className="w-full rounded-lg border p-2 text-gray-900" />
+            {outcomeError && <p role="alert" className="text-sm text-red-700">{outcomeError}</p>}
+            <div className="flex justify-end gap-2">
+              <button type="button" disabled={savingOutcome} onClick={() => setFollowUpOutcome(null)} className="rounded-lg border px-4 py-2 dark:text-white">Cancel</button>
+              <button type="button" disabled={savingOutcome || !outcomeNote.trim()} onClick={() => void saveFollowUpOutcome()} className="rounded-lg bg-blue-700 px-4 py-2 font-semibold text-white disabled:opacity-50">Save outcome</button>
+            </div>
+          </section>
+        </div>
       )}
 
       {/* ── Treatment detail drawer ─────────────────────────────────────

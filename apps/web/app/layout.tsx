@@ -15,8 +15,13 @@ export const viewport: Viewport = {
   viewportFit: 'cover',
 }
 
+// Set only by the staging deployment (inlined at build time). Production
+// builds never set it, so production rendering is unchanged.
+const isStaging = process.env.NEXT_PUBLIC_APP_ENV === 'staging'
+
 export const metadata: Metadata = {
-  title: 'Code Clinic',
+  title: isStaging ? 'STAGING · Code Clinic' : 'Code Clinic',
+  ...(isStaging ? { robots: { index: false, follow: false } } : {}),
   description: 'Painless Dentistry, Lifesaving Smiles. Code Clinic, Kampala Uganda.',
   applicationName: 'Code Clinic',
   manifest: '/manifest.json',
@@ -64,6 +69,12 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
       <body className="min-h-screen bg-clinic-bg font-sans antialiased transition-colors duration-300">
         <AuthSessionBootstrap />
         <OfflineBanner />
+        {isStaging && (
+          <div role="status" aria-label="Staging environment"
+            className="pointer-events-none fixed inset-x-0 bottom-0 z-[9999] bg-amber-400 px-3 py-1 text-center text-xs font-bold uppercase tracking-wide text-amber-950 shadow">
+            Staging · testing environment · synthetic data only · no messages are sent
+          </div>
+        )}
         {children}
       </body>
     </html>

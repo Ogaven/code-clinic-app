@@ -11,7 +11,7 @@ import { authenticatedDoctorId, requireDoctorPatientAccess } from '../lib/doctor
 import { kampalaMonthToDateRange, kampalaPreviousMonthToDateRange, safePercentChange } from '../utils/kampala-time'
 import { getTotalPatients, getPatientsSeen, splitNewAndReturning } from '../services/patient-analytics.service'
 import { notifyUsers } from '../services/notification.service'
-import { parseFollowUpFields } from '../utils/treatment-followup'
+import { NON_ACTIONABLE_STATUSES, parseFollowUpFields, requiresHistoricalTreatmentReview } from '../utils/treatment-followup'
 
 // Staff operational notification — someone other than the doctor themselves
 // explicitly assigned this new treatment plan to a clinician. Mirrors
@@ -236,8 +236,15 @@ router.put('/patients/:id/treatment-plans/:planId', requireAuth, doctorOrAdmin, 
     const { serviceId, toothNumber, quantity, costPerUnit, discount, notes, status } = req.body
     const { data: followUpData, error: followUpError } = parseFollowUpFields(req.body)
     if (followUpError) { res.status(400).json({ error: followUpError }); return }
+    if (followUpData.followUpAt && await requiresHistoricalTreatmentReview(prisma, existing)) {
+      res.status(409).json({ error: 'An assigned dentist must review this historical treatment before reactivation' }); return
+    }
+    if (followUpData.followUpAt && (NON_ACTIONABLE_STATUSES.includes(status || existing.status) ||
+      existing.clinicalReviewRequired || existing.patientDecision === 'Declined' || existing.patientDecision === 'Deferred')) {
+      res.status(409).json({ error: 'This treatment is not eligible for routine follow-up scheduling' }); return
+    }
     const plan = await prisma.treatmentPlan.update({
-      where: { id: req.params.planId },
+      where: { id: req.params.planId, updatedAt: existing.updatedAt },
       data: {
         serviceId: serviceId || null,
         toothNumber: toothNumber || null,
@@ -255,6 +262,9 @@ router.put('/patients/:id/treatment-plans/:planId', requireAuth, doctorOrAdmin, 
     logAudit({ userId: req.user!.id, actionType: 'UPDATE', entityType: 'TREATMENT_PLAN', entityId: plan.id, entityName: `${toothNumber || 'General'} — patient ${req.params.id}`, notes: status, req })
     res.json(plan)
   } catch (e) {
+    if ((e as { code?: string })?.code === 'P2025') {
+      res.status(409).json({ error: 'Treatment plan changed. Reload before saving.' }); return
+    }
     res.status(500).json({ error: 'Failed to update treatment plan' })
   }
 })

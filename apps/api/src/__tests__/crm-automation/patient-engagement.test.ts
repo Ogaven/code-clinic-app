@@ -143,6 +143,8 @@ describe('treatmentFollowUpList — same source as pipeline Follow Up queue', ()
       where: {
         followUpAt: { not: null },
         status: { notIn: ['Completed', 'Cancelled', 'Declined'] },
+        clinicalReviewRequired: false,
+        OR: [{ patientDecision: null }, { patientDecision: { notIn: ['Declined', 'Deferred'] } }],
         patient: { isActive: true },
       },
     }))
