@@ -174,7 +174,7 @@ const drawerClosed = async page => {
 }
 const scheduledVisitId = (page, lastName) => page.evaluate(async name => {
   const r = await fetch('/api-proxy/pipeline/treatment/scheduling?days=all', { headers: { Authorization: 'Bearer ' + localStorage.getItem('cc_token') } })
-  return (await r.json()).plans.find(p => p.patient.lastName === name)?.nextVisit?.id ?? null
+  return (await r.json()).plans.find(p => p.patient.lastName.includes(name))?.nextVisit?.id ?? null
 }, lastName)
 
 // 6. Treatment coordinator books accepted procedures onto the calendar.
