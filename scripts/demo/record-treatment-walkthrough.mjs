@@ -205,12 +205,14 @@ await as('coordinator', '/receptionist/crm/treatment-scheduling', 'Treatment sch
 
   // The calendar's own cancel action (same API) returns the procedure to the worklist.
   const visitId = await scheduledVisitId(page, 'Okello')
-  const cancelled = await page.evaluate(async id => (await fetch(`/api-proxy/scheduling/appointments/${id}/status`, {
+  const cancelled = visitId && await page.evaluate(async id => (await fetch(`/api-proxy/scheduling/appointments/${id}/status`, {
     method: 'PATCH', headers: { Authorization: 'Bearer ' + localStorage.getItem('cc_token'), 'Content-Type': 'application/json' },
     body: JSON.stringify({ status: 'CANCELLED', notify: false }),
   })).status, visitId)
+  console.log(`Calendar cancel: visit ${visitId ? 'found' : 'missing'}, HTTP ${cancelled}`)
   await page.reload(); await waitWorklist(page)
-  check('Cancelled visit returns the procedure to "To book"', cancelled === 200 && await row(page, 'Okello').getByRole('button', { name: 'Book visit' }).count() === 1)
+  const returned = await row(page, 'Okello').getByRole('button', { name: 'Book visit' }).waitFor({ timeout: 15000 }).then(() => true, () => false)
+  check('Cancelled visit returns the procedure to "To book"', cancelled === 200 && returned)
   await snap('cancelled-returns-to-worklist')
 
   await stab(page, 'Clarify scope')
