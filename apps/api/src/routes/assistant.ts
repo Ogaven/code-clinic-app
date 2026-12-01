@@ -47,9 +47,10 @@ const chatSchema = z.object({
   context: contextSchema.optional(),
 })
 
-async function loadViewer(userId: string): Promise<Viewer | null> {
+async function loadViewer(userId: string, tokenRole: string): Promise<Viewer | null> {
   const u = await prisma.user.findUnique({ where: { id: userId }, select: { id: true, role: true, firstName: true, permissions: true, isActive: true, doctor: { select: { id: true } } } })
-  if (!u || !u.isActive) return null
+  // The signed-in role must still be the account's role: a changed role needs a fresh sign-in.
+  if (!u || !u.isActive || u.role !== tokenRole) return null
   let permissions: Record<string, boolean> = {}
   try { permissions = JSON.parse(u.permissions || '{}') } catch { /* default: none restricted */ }
   return { id: u.id, role: u.role, firstName: u.firstName, permissions, doctorId: u.doctor?.id ?? null }
@@ -236,7 +237,7 @@ router.post('/chat', requireAuth, async (req, res) => {
   const parsed = chatSchema.safeParse(req.body)
   if (!parsed.success) return res.status(400).json({ error: 'Invalid request', content: 'Sorry, I could not read that request.' })
   try {
-    const viewer = await loadViewer(req.user!.id)
+    const viewer = await loadViewer(req.user!.id, req.user!.role)
     if (!viewer) return res.status(403).json({ error: 'Account inactive', content: 'Your account is not active.' })
     const raw = parsed.data.context ?? {}
     const ctx: AssistantContext = { ...raw, path: raw.path ?? (raw.page?.startsWith('/') ? raw.page : undefined) }
@@ -267,7 +268,7 @@ router.post('/chat', requireAuth, async (req, res) => {
 // ── GET /assistant/context: greeting and suggestions for the current page (free) ─
 
 router.get('/context', requireAuth, async (req, res) => {
-  const viewer = await loadViewer(req.user!.id)
+  const viewer = await loadViewer(req.user!.id, req.user!.role)
   if (!viewer) return res.status(403).json({ error: 'Account inactive' })
   const q = contextSchema.safeParse(req.query)
   const page = resolvePage(q.success ? q.data : {}, viewer.role)
@@ -278,7 +279,7 @@ router.get('/context', requireAuth, async (req, res) => {
 
 router.post('/actions/confirm', requireAuth, async (req, res) => {
   try {
-    const viewer = await loadViewer(req.user!.id)
+    const viewer = await loadViewer(req.user!.id, req.user!.role)
     if (!viewer) return res.status(403).json({ error: 'Account inactive' })
     const proposal = verifyProposal(req.body?.token, viewer.id)
     if ('error' in proposal) return res.status(400).json({ error: proposal.error })

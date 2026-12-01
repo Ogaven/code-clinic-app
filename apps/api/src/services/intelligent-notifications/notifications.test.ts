@@ -131,6 +131,29 @@ describe('Deduplication, cooldown and grouping', () => {
   })
 })
 
+describe('Flood prevention', () => {
+  it('caps individual event notifications per person per run and folds the rest into one digest', () => {
+    const items = Array.from({ length: 10 }, (_, i) => ({ userId: 'u1', candidate: candidate({ rule: `r${i}`, priority: 'NORMAL' }) }))
+    items.push({ userId: 'u1', candidate: candidate({ rule: 'urgent', priority: 'HIGH' }) })
+    items.push({ userId: 'u1', candidate: candidate({ rule: 'brief', briefing: 'morning' }) })
+    const plan = planGrouping(items)
+    expect(plan.single.filter(s => !s.candidate.briefing).length).toBe(6)
+    expect(plan.single.some(s => s.candidate.rule === 'urgent')).toBe(true)
+    expect(plan.single.some(s => s.candidate.rule === 'brief')).toBe(true)
+    expect(plan.digests[0].items).toHaveLength(5)
+  })
+  it('records existing conditions silently on the first run after deployment', async () => {
+    const { deliver } = await import('./deliver')
+    const created: any[] = []
+    const db = { appSetting: { findMany: async () => [] }, notification: { findMany: async () => [], create: async ({ data }: any) => { created.push(data); return data } } } as any
+    const r = await deliver(db, [candidate({ recipients: ['a', 'b'], priority: 'HIGH' })], { now: new Date(), cooldownHours: 3, baseline: true })
+    expect(r.created).toBe(0)
+    expect(created.every(c => c.priority === 'GROUPED' && c.isRead === true)).toBe(true)
+    // The baseline rows then dedupe the same condition on the next run.
+    expect(shouldSend(created.filter(c => c.userId === 'a').map(c => ({ dedupeKey: c.dedupeKey, createdAt: new Date() })), candidate(), 3, new Date()).send).toBe(false)
+  })
+})
+
 describe('Role-based delivery', () => {
   const staff: Staff[] = [
     { id: 'admin', role: 'ADMIN', firstName: 'A', doctorId: null },

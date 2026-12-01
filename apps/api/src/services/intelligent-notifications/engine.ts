@@ -87,12 +87,22 @@ async function loadSnapshot(db: Db, now: Date, staff: Staff[]): Promise<Snapshot
 }
 
 /** Evaluates every event rule against current records and delivers what is new. */
+export const BASELINE_KEY = 'intelligent_notifications_baseline_v1'
+
 export async function runEventChecks(db: Db, now = new Date(), options: { dryRun?: boolean; schedule?: Schedule } = {}) {
   const schedule = options.schedule ?? await loadSchedule(db)
   const staff = await loadStaff(db)
   const snapshot = await loadSnapshot(db, now, staff)
   const candidates = address(evaluateRules(snapshot, schedule), staff)
-  return deliver(db, candidates, { now, cooldownHours: schedule.cooldownHours, dryRun: options.dryRun })
+  // The very first run records today's existing conditions silently, so the
+  // release does not announce the clinic's whole backlog at once.
+  const baselined = options.dryRun ? true : Boolean(await db.appSetting.findUnique({ where: { key: BASELINE_KEY } }))
+  const r = await deliver(db, candidates, { now, cooldownHours: schedule.cooldownHours, dryRun: options.dryRun, baseline: !baselined })
+  if (!baselined) {
+    await db.appSetting.upsert({ where: { key: BASELINE_KEY }, create: { key: BASELINE_KEY, value: now.toISOString() }, update: {} })
+    console.info(`[Notifications] baseline recorded: ${r.suppressed} existing conditions noted silently`)
+  }
+  return { ...r, baseline: !baselined }
 }
 
 /** Builds (but does not send) one briefing for every audience it applies to. */

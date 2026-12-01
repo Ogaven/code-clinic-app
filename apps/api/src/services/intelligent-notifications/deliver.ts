@@ -78,17 +78,30 @@ export function shouldSend(history: SentRecord[], candidate: Pick<Candidate, 'ru
 
 export type Planned = { userId: string; candidate: Candidate }
 
-/** Folds two or more low-priority items for the same person into one digest. */
+/** At most this many individual event notifications per person per run; the rest join the digest. */
+export const MAX_SINGLE_EVENTS_PER_RUN = 6
+const RANK: Record<string, number> = { URGENT: 0, HIGH: 1, NORMAL: 2, LOW: 3 }
+
+/**
+ * Folds two or more low-priority items for the same person into one digest,
+ * and caps individual event notifications per person per run so a burst of
+ * changes never floods anyone. Briefings and high/urgent items are never
+ * folded.
+ */
 export function planGrouping(accepted: Planned[]): { single: Planned[]; digests: Array<{ userId: string; items: Planned[] }> } {
   const byUser = new Map<string, Planned[]>()
   for (const p of accepted) byUser.set(p.userId, [...(byUser.get(p.userId) ?? []), p])
   const single: Planned[] = []
   const digests: Array<{ userId: string; items: Planned[] }> = []
   for (const [userId, items] of byUser) {
-    const low = items.filter(i => i.candidate.priority === 'LOW' && !i.candidate.briefing)
-    single.push(...items.filter(i => !low.includes(i)))
-    if (low.length >= 2) digests.push({ userId, items: low })
-    else single.push(...low)
+    const keep = items.filter(i => i.candidate.briefing || RANK[i.candidate.priority] <= 1)
+    const rest = items.filter(i => !keep.includes(i)).sort((a, b) => RANK[a.candidate.priority] - RANK[b.candidate.priority])
+    const room = Math.max(0, MAX_SINGLE_EVENTS_PER_RUN - keep.filter(i => !i.candidate.briefing).length)
+    const normal = rest.filter(i => i.candidate.priority !== 'LOW')
+    const folded = [...normal.slice(room), ...rest.filter(i => i.candidate.priority === 'LOW')]
+    single.push(...keep, ...normal.slice(0, room))
+    if (folded.length >= 2) digests.push({ userId, items: folded })
+    else single.push(...folded)
   }
   return { single, digests }
 }
@@ -97,7 +110,7 @@ export type DeliveryResult = { created: number; suppressed: number; grouped: num
 
 type Db = Pick<PrismaClient, 'notification' | 'appSetting'>
 
-export async function deliver(db: Db, candidates: Candidate[], options: { now: Date; cooldownHours: number; push?: boolean; dryRun?: boolean }): Promise<DeliveryResult & { planned: Planned[] }> {
+export async function deliver(db: Db, candidates: Candidate[], options: { now: Date; cooldownHours: number; push?: boolean; dryRun?: boolean; baseline?: boolean }): Promise<DeliveryResult & { planned: Planned[] }> {
   const { now } = options
   const result: DeliveryResult = { created: 0, suppressed: 0, grouped: 0, pushed: 0 }
   const userIds = [...new Set(candidates.flatMap(c => c.recipients))]
@@ -124,6 +137,12 @@ export async function deliver(db: Db, candidates: Candidate[], options: { now: D
     }
   }
   if (options.dryRun) return { ...result, planned: accepted }
+  if (options.baseline) {
+    // First run after deployment: record every existing condition as already
+    // known (hidden, read, no push) so only changes from now on notify.
+    for (const { userId, candidate } of accepted) { await write(db, userId, candidate, now, GROUPED, true); result.suppressed++ }
+    return { ...result, planned: accepted }
+  }
 
   const { single, digests } = planGrouping(accepted)
   for (const { userId, candidate } of single) {
