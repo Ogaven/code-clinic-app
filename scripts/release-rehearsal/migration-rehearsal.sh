@@ -257,7 +257,7 @@ changed=$(diff <(sort "$work/data-before.txt") <(sort "$work/data-after.txt") | 
 lost=$(grep -E $'\t(missing|columns-changed)\t?' "$work/data-after.txt" | cut -f1 | paste -sd, - || true)
 if [[ -n $lost ]]; then echo "DATA_LOST tables=$lost"; result DATA_PRESERVATION FAIL "(a table or column that held data was removed)"
 elif [[ -z $changed ]]; then result DATA_PRESERVATION PASS "(every pre-existing row and column unchanged)"
-else echo "DATA_CHANGED tables=$changed (counts sealed below)"; diff <(sort "$work/data-before.txt") <(sort "$work/data-after.txt") | grep '^[<>]' | cut -f1,2 | head -40
+else echo "DATA_CHANGED tables=$changed (counts sealed below)"; { diff <(sort "$work/data-before.txt") <(sort "$work/data-after.txt") | grep '^[<>]' | cut -f1,2 | head -40 || true; }
   result DATA_PRESERVATION DIFF "(the migration changes existing rows: human review required)"; fi
 new_tables=$(psql -XAt -F $'\t' -c "SELECT relname FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public' AND c.relkind='r' AND relname <> '_prisma_migrations' ORDER BY 1" | comm -13 <(cut -f1 "$work/columns.tsv" | sort) - | paste -sd, - || true)
 [[ -n $new_tables ]] && echo "NEW_TABLES $new_tables"

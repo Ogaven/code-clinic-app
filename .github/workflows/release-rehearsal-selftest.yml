@@ -181,7 +181,7 @@ jobs:
           set -euo pipefail
           if ls -d /var/tmp/codeclinic-release-rehearsal.* 2>/dev/null; then echo 'LEFTOVER CLUSTER'; exit 1; fi
           [[ ! -e .deploy.lock ]] || { echo 'LEFTOVER LOCK'; exit 1; }
-          [[ $(sudo sh -c "ls -1d $RT/codeclinic-release-rehearsal.* | wc -l") -le 3 ]] || { echo 'BACKUP RETENTION NOT APPLIED'; exit 1; }
+          [[ $(sudo find "$RT" -maxdepth 1 -type d -name 'codeclinic-release-rehearsal.*' | wc -l) -le 3 ]] || { echo 'BACKUP RETENTION NOT APPLIED'; exit 1; }
           for f in case1.txt case2.txt case3.txt case4.txt case5.txt; do
             if grep -qE 'Synthetic body|Synthetic notice|rehearsal-user-1@example' "$f"; then echo "ROW DATA LEAKED in $f"; exit 1; fi
             echo "== $f (public)"; grep -aoE '^[A-Z][A-Z0-9_]{1,60}=(PASS|FAIL|FAILED|DIFF|BLOCKED|COMPLETE|OK)\b|^REHEARSAL_(FAILED|BLOCKED)\b' "$f" | sort -u
