@@ -149,6 +149,47 @@ jobs:
       - name: Verify migration status
         run: pnpm --filter database exec prisma migrate status
 
+  # Every PR that adds migrations: build main's ledger-verified schema, apply
+  # ONLY this branch's new migrations as the deploy gate does, and verify
+  # allow-listing, ledger growth, zero drift, data preservation and rollback
+  # compatibility (scripts/release-rehearsal/ledger-rehearsal.sh, issue #462).
+  # Reports NOT_APPLICABLE when a branch adds no migration.
+  migration-ledger-rehearsal:
+    name: Migration Ledger Rehearsal
+    runs-on: ubuntu-latest
+    env:
+      REHEARSAL_DATABASE_URL: postgresql://postgres:testpass@localhost:5432/codeclinic_migration_rehearsal
+      PGPASSWORD: testpass
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_DB: codeclinic_migration_rehearsal
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: testpass
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: pnpm/action-setup@v3
+        with:
+          version: 9
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'pnpm'
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Rehearse this branch's migrations on main's ledger-level schema
+        run: bash scripts/release-rehearsal/ledger-rehearsal.sh origin/main
+
   # Stage 1 SQL on the schema the production ledger verifies (main's applied
   # migrations, issue #462), with zero-drift, no-fabrication and app-rollback
   # compatibility checks. Additive: the full replay job above stays active.
