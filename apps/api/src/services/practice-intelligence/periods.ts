@@ -44,3 +44,27 @@ export function timeframe(range: { startDate: string; endDate: string; today: st
   if (range.startDate > range.today) return 'future'
   return 'current'
 }
+
+/** The previous full Monday–Sunday week (Kampala), for weekly summaries. */
+export function lastWeekRange(now: Date): PeriodRange {
+  const thisWeek = periodRange('week', now)
+  const start = shiftDay(thisWeek.startDate, -7)
+  return { period: 'week', startDate: start, endDate: shiftDay(start, 6), today: thisWeek.today, label: 'Last week' }
+}
+
+/** The previous calendar month (Kampala), for monthly summaries. */
+export function lastMonthRange(now: Date): PeriodRange {
+  const thisMonth = periodRange('month', now)
+  const end = shiftDay(thisMonth.startDate, -1)
+  return { period: 'month', startDate: `${end.slice(0, 7)}-01`, endDate: end, today: thisMonth.today, label: 'Last month' }
+}
+
+/** The range immediately before a given range, with the same length in days. */
+export function precedingRange(range: PeriodRange, label: string): PeriodRange {
+  if (range.period === 'month') {
+    const end = shiftDay(range.startDate, -1)
+    return { ...range, startDate: `${end.slice(0, 7)}-01`, endDate: end, label }
+  }
+  const days = Math.round((Date.parse(range.endDate) - Date.parse(range.startDate)) / DAY) + 1
+  return { ...range, startDate: shiftDay(range.startDate, -days), endDate: shiftDay(range.startDate, -1), label }
+}

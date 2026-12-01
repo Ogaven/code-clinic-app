@@ -193,6 +193,8 @@ export function notificationFeedWhere(userId: string) {
   return {
     userId,
     NOT: { type: 'SYSTEM', title: { startsWith: LEGACY_DELIVERY_FAILURE_TITLE_PREFIX } },
+    // Low-priority items folded into a digest are represented by the digest.
+    OR: [{ priority: null }, { priority: { not: 'GROUPED' } }],
   }
 }
 

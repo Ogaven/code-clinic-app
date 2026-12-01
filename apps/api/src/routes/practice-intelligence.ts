@@ -15,12 +15,13 @@ import {
 import { completeHostedText } from '../ai-suite/agent/hosted-text'
 import { loadBriefing, loadGoalStore, loadUnscheduledTreatment } from '../services/practice-intelligence/briefing-loader'
 import {
-  BUSINESS_GOALS_KEY, GoalError, decideOverride, decideVersion, goalsForRange, impliedTotals, legacyDaily, parseStore,
-  proposeOverride, proposeVersion, versionForDay, type GoalStore,
+  BUSINESS_GOALS_KEY, GoalError, decideOverride, decideVersion, goalsForRange, hasDirectGoalAuthority, impliedTotals, legacyDaily, parseStore,
+  proposeOverride, proposeVersion, saveOverrideDirect, saveVersionDirect, versionForDay, type GoalStore,
 } from '../services/practice-intelligence/goals'
 import { isPeriod, type PeriodKey } from '../services/practice-intelligence/periods'
 import { loadDentistPerformance, loadExperience, loadFinancial, loadGrowth, loadImpact } from '../services/practice-intelligence/sections'
-import { SUGGESTED_QUESTIONS, aggregateContext, answerDeterministic, classifyQuestion, INTENT_PERIOD } from '../services/practice-intelligence/advisor'
+import { SUGGESTED_QUESTIONS } from '../services/practice-intelligence/advisor'
+import { askAdvisor } from '../services/practice-intelligence/ask-advisor'
 
 /**
  * AI Practice Intelligence API (administrators only).
@@ -161,7 +162,7 @@ async function loadContactNotes(patientIds: string[]): Promise<Map<string, strin
   return notes
 }
 
-async function buildActionsPayload(doctorId: string | null, now: Date) {
+export async function buildActionsPayload(doctorId: string | null, now: Date) {
   const context = await upcomingContext(doctorId, now)
   const [waitlist, unscheduledData, recall, tasks, missedRows] = await Promise.all([
     prisma.waitlistEntry.findMany({
@@ -526,6 +527,12 @@ const actorName = async (userId: string) => {
   return u ? `${u.firstName} ${u.lastName}`.trim() : 'Administrator'
 }
 
+/** Live from the database (not the token), so revoking authority takes effect immediately. */
+async function goalAuthority(userId: string, role: string): Promise<boolean> {
+  const u = await prisma.user.findUnique({ where: { id: userId }, select: { role: true, permissions: true, isActive: true } })
+  return Boolean(u?.isActive) && hasDirectGoalAuthority({ role: u?.role ?? role, permissions: u?.permissions })
+}
+
 /**
  * Read-modify-write of the goal store under a row lock, so two
  * administrators cannot overwrite each other's changes.
@@ -551,11 +558,11 @@ function goalErrorResponse(res: import('express').Response, error: unknown, fall
   return res.status(500).json({ error: fallback })
 }
 
-router.get('/goals', async (_req, res) => {
+router.get('/goals', async (req, res) => {
   const now = new Date()
   const day = today(now)
   try {
-    const { store, legacy } = await loadGoalStore(prisma)
+    const [{ store, legacy }, canSaveDirectly] = await Promise.all([loadGoalStore(prisma), goalAuthority(req.user!.id, req.user!.role)])
     const current = versionForDay(store, day)
     const daily = current?.dailyProductionUGX ?? legacyDaily(legacy)
     const specials = await prisma.specialDay.findMany({
@@ -566,6 +573,7 @@ router.get('/goals', async (_req, res) => {
     const month = goalsForRange(`${day.slice(0, 7)}-01`, monthEnd, store, legacy, specials.map(s => ({ day: s.date.toISOString().slice(0, 10), type: s.type, note: s.note })))
     res.json({
       today: day,
+      canSaveDirectly,
       source: current ? 'VERSION' : daily ? 'LEGACY' : 'NONE',
       current: current ?? null,
       upcoming: store.versions.filter(v => v.status === 'APPROVED' && v.effectiveFrom > day).sort((a, b) => a.effectiveFrom.localeCompare(b.effectiveFrom))[0] ?? null,
@@ -605,12 +613,18 @@ router.post('/goals/versions', async (req, res) => {
   if (!parsed.success || !isValidKampalaCalendarDate(parsed.data.effectiveFrom)) return res.status(400).json({ error: 'Provide a valid effective date, seven whole UGX daily goals and targets within range' })
   const now = new Date()
   try {
-    const name = await actorName(req.user!.id)
+    const [name, direct] = await Promise.all([actorName(req.user!.id), goalAuthority(req.user!.id, req.user!.role)])
+    const input = { ...parsed.data, note: parsed.data.note ?? null }
+    const actor = { id: req.user!.id, name }
     const version = await mutateGoals(req.user!.id, store => {
-      const r = proposeVersion(store, { ...parsed.data, note: parsed.data.note ?? null }, { id: req.user!.id, name }, today(now), now)
+      if (direct) {
+        const r = saveVersionDirect(store, input, actor, today(now), now)
+        return { store: r.store, result: r.version, audit: { action: 'UPDATE', notes: `Business goals saved directly by an authorized administrator, effective ${r.version.effectiveFrom}`, after: r.version } }
+      }
+      const r = proposeVersion(store, input, actor, today(now), now)
       return { store: r.store, result: r.version, audit: { action: 'PROPOSE', notes: 'Business goal change proposed; not active until approved', after: r.version } }
     })
-    res.status(201).json({ version, active: false })
+    res.status(201).json({ version, active: version.status === 'APPROVED', savedDirectly: direct })
   } catch (error) { goalErrorResponse(res, error, 'Unable to propose the goal change') }
 })
 
@@ -641,12 +655,17 @@ router.post('/goals/overrides', async (req, res) => {
   if (!parsed.success || !isValidKampalaCalendarDate(parsed.data.date)) return res.status(400).json({ error: 'Provide a valid date, a whole UGX goal and a reason' })
   const now = new Date()
   try {
-    const name = await actorName(req.user!.id)
+    const [name, direct] = await Promise.all([actorName(req.user!.id), goalAuthority(req.user!.id, req.user!.role)])
+    const actor = { id: req.user!.id, name }
     const override = await mutateGoals(req.user!.id, store => {
-      const r = proposeOverride(store, parsed.data, { id: req.user!.id, name }, today(now), now)
+      if (direct) {
+        const r = saveOverrideDirect(store, parsed.data, actor, today(now), now)
+        return { store: r.store, result: r.override, audit: { action: 'UPDATE', notes: `Day goal for ${r.override.date} saved directly by an authorized administrator`, after: r.override } }
+      }
+      const r = proposeOverride(store, parsed.data, actor, today(now), now)
       return { store: r.store, result: r.override, audit: { action: 'PROPOSE', notes: `Day goal override proposed for ${r.override.date}; not active until approved`, after: r.override } }
     })
-    res.status(201).json({ override, active: false })
+    res.status(201).json({ override, active: override.status === 'APPROVED', savedDirectly: direct })
   } catch (error) { goalErrorResponse(res, error, 'Unable to propose the day goal') }
 })
 
@@ -704,42 +723,9 @@ router.get('/advisor/suggestions', (_req, res) => { res.json({ questions: SUGGES
 router.post('/advisor', async (req, res) => {
   const parsed = advisorSchema.safeParse(req.body)
   if (!parsed.success) return res.status(400).json({ error: 'Ask a question of 3 to 500 characters' })
-  const now = new Date()
-  const intent = classifyQuestion(parsed.data.question)
-  const period: PeriodKey = INTENT_PERIOD[intent]
   try {
-    const briefing = await loadBriefing(prisma, period, now)
-    const ctx: Parameters<typeof answerDeterministic>[1] = { briefing }
-    if (intent === 'below-target') {
-      const o = computePracticeOverview(await loadOverviewInput(prisma, { startDate: briefing.startDate, endDate: briefing.endDate, doctorId: null, now }))
-      ctx.findings = o.findings.map(f => ({ title: f.title, metric: f.metric, detail: f.detail, severity: f.severity }))
-    }
-    if (intent === 'dentist-time') ctx.dentists = (await loadDentistPerformance(prisma, briefing.startDate, briefing.endDate, now)).dentists
-    if (intent === 'impact') ctx.impact = await loadImpact(prisma, today(now).slice(0, 7), now)
-    const answer = answerDeterministic(intent, ctx)
-    if (answer) return res.json(answer)
-    // Genuine reasoning needed: aggregate figures only, through the central provider router.
-    try {
-      const result = await completeHostedText({
-        workload: 'PRACTICE_INSIGHTS',
-        channel: 'STAFF',
-        instructions: 'You are a business advisor to a dental clinic owner. Answer the question in at most five short sentences of plain English, using ONLY the aggregate figures provided. Never invent numbers, patients or causes; say "associated with" rather than claiming causation. If the figures cannot answer the question, say so and suggest which Practice Intelligence section to open. Never recommend actions that compromise clinical care.',
-        messages: [{ role: 'user', content: `Question: ${parsed.data.question}\n\nAggregate figures for ${briefing.label.toLowerCase()} (${briefing.startDate} to ${briefing.endDate}): ${JSON.stringify(aggregateContext(briefing))}` }],
-        maxOutputTokens: 350,
-      })
-      return res.json({
-        intent, period, basis: 'AI_FROM_AGGREGATES',
-        answer: result.text.split(/\n+/).map(l => l.trim()).filter(Boolean),
-        figures: [{ label: briefing.hero.label, value: `UGX ${briefing.hero.valueUGX.toLocaleString('en-US')}` }],
-        links: [{ label: 'Open the briefing', section: 'briefing', period }],
-      })
-    } catch {
-      return res.json({
-        intent, period, basis: 'CLINIC_RECORDS',
-        answer: ["I can answer questions about performance, goals, dentist time, today's priorities and the value of Practice Intelligence. Try one of the suggested questions."],
-        figures: [], links: [{ label: 'Open the briefing', section: 'briefing', period }],
-      })
-    }
+    const { recognised: _recognised, ...answer } = await askAdvisor(prisma, parsed.data.question, new Date())
+    res.json(answer)
   } catch (error) {
     console.error('[PracticeIntelligence] advisor failed:', error)
     res.status(500).json({ error: 'The advisor is unavailable right now' })

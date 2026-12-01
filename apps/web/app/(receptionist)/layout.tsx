@@ -7,7 +7,7 @@ import { cn } from '@/lib/utils'
 import { AppTheme, applyTheme, readTheme } from '@/lib/theme'
 import { questrial } from '../fonts/questrial'
 import ReceptionistTopBar from '@/components/layout/ReceptionistTopBar'
-import SarahChatbot from '@/components/receptionist/SarahChatbot'
+import SarahAssistant from '@/components/assistant/SarahAssistant'
 import MobileHeader from '@/components/mobile/MobileHeader'
 import MobileBottomNav from '@/components/mobile/MobileBottomNav'
 import MobileProfileSheet from '@/components/mobile/MobileProfileSheet'
@@ -416,7 +416,7 @@ export default function ReceptionistLayout({ children }: { children: React.React
 
       {/* Global Sarah chatbot bubble — persists across every Receptionist
           route now, not just Dashboard (see SarahChatbot.tsx). */}
-      <SarahChatbot />
+      <SarahAssistant />
     </div>
   )
 }

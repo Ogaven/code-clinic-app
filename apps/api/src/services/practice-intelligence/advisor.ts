@@ -8,11 +8,14 @@ import type { PeriodKey } from './periods'
  * aggregate figures (no patient names, phone numbers or record IDs).
  */
 export type AdvisorIntent =
-  | 'yesterday' | 'today' | 'tomorrow' | 'week' | 'month-goal' | 'below-target' | 'dentist-time' | 'focus' | 'impact' | 'unknown'
+  | 'yesterday' | 'today' | 'tomorrow' | 'week' | 'month-goal' | 'below-target' | 'dentist-time' | 'focus' | 'impact'
+  | 'satisfaction' | 'fill-time' | 'unknown'
 
 const RULES: Array<{ intent: AdvisorIntent; test: RegExp }> = [
   { intent: 'impact', test: /(value|benefit|roi|worth|deliver|impact).*(practice intelligence|intelligence|advisor|this (tool|system))|intelligence.*(deliver|value|impact)/i },
   { intent: 'below-target', test: /\bwhy\b.*(below|behind|short|miss|under|low)|(below|behind).*(target|goal)/i },
+  { intent: 'satisfaction', test: /satisf|feedback|review|rating|patient experience|happier/i },
+  { intent: 'fill-time', test: /\bfill\b|empty (slots?|chairs?|appointments?)|available (appointments?|slots?)|open (slots?|appointments?)|\bgaps?\b/i },
   { intent: 'dentist-time', test: /dentist|doctor|chair ?time|utili[sz]|capacity|time better|make better use/i },
   { intent: 'month-goal', test: /(on track|track|reach|achieve|hit).*(month|monthly)|month.*(goal|target)/i },
   { intent: 'focus', test: /focus|priorit|what should (we|our team|i) do|opportunit/i },
@@ -29,7 +32,22 @@ export function classifyQuestion(question: string): AdvisorIntent {
 
 export const INTENT_PERIOD: Record<AdvisorIntent, PeriodKey> = {
   yesterday: 'yesterday', today: 'today', tomorrow: 'tomorrow', week: 'week', 'month-goal': 'month',
-  'below-target': 'month', 'dentist-time': 'week', focus: 'today', impact: 'month', unknown: 'month',
+  'below-target': 'month', 'dentist-time': 'week', focus: 'today', impact: 'month', satisfaction: 'month', 'fill-time': 'today', unknown: 'month',
+}
+
+/**
+ * The period a question is about. An explicit "yesterday", "tomorrow",
+ * "this week" etc. wins over the intent's default, so "Why did we miss
+ * yesterday's goal?" is answered from yesterday's figures.
+ */
+export function periodFor(intent: AdvisorIntent, question: string): PeriodKey {
+  if (['yesterday', 'today', 'tomorrow', 'week', 'month-goal', 'impact'].includes(intent)) return INTENT_PERIOD[intent]
+  if (/yesterday/i.test(question)) return 'yesterday'
+  if (/tomorrow/i.test(question)) return 'tomorrow'
+  if (/\btoday\b|right now/i.test(question)) return 'today'
+  if (/\bweek\b/i.test(question)) return 'week'
+  if (/\bmonth\b/i.test(question)) return 'month'
+  return INTENT_PERIOD[intent]
 }
 
 export const SUGGESTED_QUESTIONS = [
@@ -69,7 +87,7 @@ export function answerDeterministic(intent: AdvisorIntent, ctx: {
   impact?: ImpactLite
 }): AdvisorAnswer | null {
   const b = ctx.briefing
-  const period = INTENT_PERIOD[intent]
+  const period: PeriodKey = b.period
   const goalFigures = [
     { label: b.hero.label, value: ugxText(b.hero.valueUGX) },
     ...(b.goal.businessUGX !== null ? [{ label: `${b.label} goal`, value: ugxText(b.goal.businessUGX) }] : []),
@@ -101,8 +119,9 @@ export function answerDeterministic(intent: AdvisorIntent, ctx: {
     }
     case 'below-target': {
       const answer: string[] = []
+      const goalName = period === 'yesterday' ? "yesterday's goal" : period === 'today' ? "today's goal" : period === 'tomorrow' ? "tomorrow's goal" : period === 'week' ? "this week's goal" : "this month's goal"
       if (b.goal.businessUGX === null) answer.push('No production goal is set, so there is no target to compare against yet.')
-      else if (b.production.approvedUGX >= b.goal.businessUGX) answer.push(`You are not below target: approved production of ${ugxText(b.production.approvedUGX)} has already reached this month's goal.`)
+      else if (b.production.approvedUGX >= b.goal.businessUGX) answer.push(`You are not below target: approved production of ${ugxText(b.production.approvedUGX)} has already reached ${goalName}.`)
       else answer.push(`Approved production is ${ugxText(b.production.approvedUGX)} against a goal of ${ugxText(b.goal.businessUGX)}. These factors are associated with the gap. They are evidence-backed associations, not proven causes:`)
       const factors: string[] = []
       if (b.production.completedVisitsWithoutEntry > 0) factors.push(`${b.production.completedVisitsWithoutEntry} completed visits have no production recorded, so delivered work is missing from the figures.`)
@@ -114,7 +133,7 @@ export function answerDeterministic(intent: AdvisorIntent, ctx: {
       if (b.unscheduled.acceptedCount > 0) factors.push(`${b.unscheduled.acceptedCount} accepted treatments (${ugxText(b.unscheduled.acceptedUGX)}) are not scheduled.`)
       for (const f of (ctx.findings ?? []).slice(0, 2)) factors.push(`${f.title}: ${f.metric}.`)
       if (!factors.length && b.goal.businessUGX !== null && b.production.approvedUGX < b.goal.businessUGX) factors.push('No single factor stands out in the records. The gap may reflect case mix or timing.')
-      return { intent, period, answer: [...answer, ...factors.map(f => `• ${f}`)], figures: goalFigures, links: [{ label: 'Performance board', section: 'performance', period: 'month' }, { label: 'Clinical production', section: 'production', period: 'month' }, { label: 'Data quality', section: 'data-quality', period: 'month' }], basis: 'CLINIC_RECORDS' }
+      return { intent, period, answer: [...answer, ...factors.map(f => `• ${f}`)], figures: goalFigures, links: [{ label: 'Performance board', section: 'performance', period }, { label: 'Clinical production', section: 'production', period }, { label: 'Data quality', section: 'data-quality', period }], basis: 'CLINIC_RECORDS' }
     }
     case 'dentist-time': {
       const rows = (ctx.dentists ?? []).filter(d => d.availableMinutes > 0)
@@ -137,6 +156,41 @@ export function answerDeterministic(intent: AdvisorIntent, ctx: {
         ? ['Here is where your team can make the biggest difference today:', ...top.map((o, i) => `${i + 1}. ${o.title}${o.valueUGX ? ` (${ugxText(o.valueUGX)})` : ''}. ${o.detail}`)]
         : ['Nothing urgent stands out today. The diary, production records and follow-ups are up to date.']
       return { intent, period, answer, figures: goalFigures, links: [{ label: 'Action Centre', section: 'actions', period: 'today' }, { label: 'Smart Scheduling', section: 'scheduling', period: 'today' }], basis: 'CLINIC_RECORDS' }
+    }
+    case 'satisfaction': {
+      const sat = b.satisfaction
+      const answer: string[] = []
+      if (!sat.responses) answer.push(`No patient ratings were received ${b.label.toLowerCase() === 'this month' ? 'this month' : `for ${b.label.toLowerCase()}`}, so satisfaction cannot be measured yet. Asking every patient for feedback after their visit is the first step.`)
+      else {
+        answer.push(`${b.label}: ${sat.responses} ${sat.responses === 1 ? 'patient' : 'patients'} rated their visit, averaging ${sat.averageRating?.toFixed(1)} out of 5${sat.targetRating ? ` against a target of ${sat.targetRating}` : ''}.`)
+        if (sat.lowRatings > 0) answer.push(`${sat.lowRatings} ${sat.lowRatings === 1 ? 'rating was' : 'ratings were'} 3 or below.`)
+      }
+      if (b.attendance.noShows > 0) answer.push(`${b.attendance.noShows} patients missed appointments in the same period.`)
+      const recs: string[] = []
+      if (sat.lowRatings > 0) recs.push('Call each patient who rated 3 or below within a day to understand what went wrong.')
+      if (b.capacity.utilisationPercent !== null && b.capacity.utilisationPercent > 90) recs.push('The diary is very full; review whether waiting times are affecting experience.')
+      recs.push('Ask every patient for a rating after their visit so trends are reliable.')
+      return { intent, period, answer: [...answer, ...recs.map(r => `• ${r}`)], figures: [{ label: 'Average rating', value: sat.averageRating === null ? 'No ratings' : `${sat.averageRating.toFixed(1)} / 5` }, { label: 'Ratings received', value: String(sat.responses) }], links: [{ label: 'Patient experience', section: 'experience', period }], basis: 'CLINIC_RECORDS' }
+    }
+    case 'fill-time': {
+      const when = period === 'tomorrow' ? 'tomorrow' : period === 'today' ? 'today' : b.label.toLowerCase()
+      const answer: string[] = []
+      if (b.closed) answer.push(`The clinic is closed ${when}.`)
+      else if (b.capacity.freeMinutesRemaining < 15) answer.push(`There is no open dentist time left ${when}; the diary is full.`)
+      else {
+        answer.push(`There ${b.capacity.freeMinutesRemaining >= 90 ? 'are' : 'is'} ${h(b.capacity.freeMinutesRemaining)} of open dentist time ${when}.`)
+        const sources: string[] = []
+        if (b.unscheduled.acceptedCount) sources.push(`${b.unscheduled.acceptedCount} patients with accepted treatment that is not booked (${ugxText(b.unscheduled.acceptedUGX)}) — start with these`)
+        if (b.unscheduled.plannedCount) sources.push(`${b.unscheduled.plannedCount} presented plans awaiting a decision (${ugxText(b.unscheduled.plannedUGX)})`)
+        const rebook = b.opportunities.find(o => o.key === 'rebook-no-shows')
+        if (rebook) sources.push(rebook.title)
+        const recall = b.opportunities.find(o => o.key === 'recall')
+        if (recall) sources.push(recall.title)
+        if (sources.length) answer.push('Patients you could offer this time to:', ...sources.map(x => `• ${x}`))
+        if (b.patients.unconfirmed > 0) answer.push(`• Also confirm the ${b.patients.unconfirmed} unconfirmed appointments so existing bookings are protected.`)
+        answer.push('Smart Scheduling lists suggested patients for each gap; staff approve every contact and booking.')
+      }
+      return { intent, period, answer, figures: [{ label: 'Open dentist time', value: h(b.capacity.freeMinutesRemaining) }, { label: 'Accepted, not booked', value: String(b.unscheduled.acceptedCount) }], links: [{ label: 'Smart Scheduling', section: 'scheduling', period }, { label: 'Action Centre', section: 'actions', period }], basis: 'CLINIC_RECORDS' }
     }
     case 'impact': {
       const i = ctx.impact

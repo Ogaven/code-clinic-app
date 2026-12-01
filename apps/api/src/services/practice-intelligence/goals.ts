@@ -249,3 +249,59 @@ export function decideOverride(store: GoalStore, id: string, decision: 'APPROVED
   const decided: DayOverride = { ...override, status: decision, decidedById: actor.id, decidedByName: actor.name, decidedAt: now.toISOString() }
   return { store: { ...store, overrides: store.overrides.map(o => (o.id === id ? decided : o)) }, override: decided }
 }
+
+// ── Direct saves by administrators with goal-management authority ───────────
+
+/**
+ * Per-user permission flag (User.permissions JSON). Administrators hold
+ * direct goal authority by default; setting the flag to false makes an
+ * administrator a delegated user whose changes go through proposal and
+ * approval instead. Non-administrators never hold it.
+ */
+export const GOAL_AUTHORITY_PERMISSION = 'businessGoalsDirect'
+
+export function hasDirectGoalAuthority(user: { role: string; permissions?: string | null }): boolean {
+  if (user.role !== 'ADMIN') return false
+  try {
+    const perms = JSON.parse(user.permissions || '{}') as Record<string, unknown>
+    return perms[GOAL_AUTHORITY_PERMISSION] !== false
+  } catch {
+    return true
+  }
+}
+
+const DIRECT_NOTE = 'Saved directly by an administrator with goal-management authority'
+
+/**
+ * A goal version that takes effect immediately on its effective date. It is
+ * recorded exactly like an approved proposal (same history, same audit
+ * trail), with the saving administrator as both proposer and decider, so
+ * historical reporting is unchanged. Delegated proposals already waiting are
+ * left untouched for their own decision.
+ */
+export function saveVersionDirect(store: GoalStore, input: {
+  effectiveFrom: string; dailyProductionUGX: number[]; targets: GoalTargets; note: string | null
+}, actor: Actor, today: string, now = new Date()): { store: GoalStore; version: GoalVersion } {
+  if (input.effectiveFrom < today) {
+    throw new GoalError('Goals cannot start in the past. Past reports keep the goal that applied at the time.')
+  }
+  const at = now.toISOString()
+  const version: GoalVersion = {
+    id: randomUUID(), effectiveFrom: input.effectiveFrom, dailyProductionUGX: input.dailyProductionUGX,
+    targets: input.targets, note: input.note, status: 'APPROVED',
+    proposedById: actor.id, proposedByName: actor.name, proposedAt: at,
+    decidedById: actor.id, decidedByName: actor.name, decidedAt: at, decisionNote: DIRECT_NOTE,
+  }
+  return { store: { ...store, versions: [...store.versions, version] }, version }
+}
+
+export function saveOverrideDirect(store: GoalStore, input: { date: string; goalUGX: number; reason: string }, actor: Actor, today: string, now = new Date()): { store: GoalStore; override: DayOverride } {
+  if (input.date < today) throw new GoalError('Day goals cannot be changed for past days.')
+  const at = now.toISOString()
+  const override: DayOverride = {
+    id: randomUUID(), date: input.date, goalUGX: input.goalUGX, reason: input.reason, status: 'APPROVED',
+    proposedById: actor.id, proposedByName: actor.name, proposedAt: at,
+    decidedById: actor.id, decidedByName: actor.name, decidedAt: at,
+  }
+  return { store: { ...store, overrides: [...store.overrides, override] }, override }
+}

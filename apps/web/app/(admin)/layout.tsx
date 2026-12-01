@@ -1,7 +1,7 @@
 'use client'
 
 import TopBar from '@/components/layout/TopBar'
-import SarahChatbot from '@/components/SarahChatbot'
+import SarahAssistant from '@/components/assistant/SarahAssistant'
 import { AppTheme, applyTheme, readTheme } from '@/lib/theme'
 import { cn } from '@/lib/utils'
 import { questrial } from '../fonts/questrial'
@@ -125,6 +125,6 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
         anchorRef={profileBtnRef}
       />
     )}
-    <SarahChatbot />
+    <SarahAssistant />
   </div>
 }

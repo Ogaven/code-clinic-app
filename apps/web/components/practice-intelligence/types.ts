@@ -123,7 +123,7 @@ export type Opportunity = { key: string; title: string; detail: string; count: n
 
 export type Briefing = {
   period: BriefingPeriod; label: string; headline: string; startDate: string; endDate: string; today: string
-  timeframe: 'past' | 'current' | 'future'; mood: 'good' | 'warn' | 'neutral'
+  timeframe: 'past' | 'current' | 'future'; mood: 'good' | 'warn' | 'neutral'; closed?: boolean; sessionsOver?: boolean
   narrative: string[]; notes: string[]
   hero: { kind: 'production' | 'scheduled'; label: string; valueUGX: number; goalUGX: number | null; gapUGX: number | null; percentOfGoal: number | null }
   goal: {
@@ -132,9 +132,12 @@ export type Briefing = {
     days: Array<{ day: string; businessGoalUGX: number | null; operationalGoalUGX: number | null; closed: boolean; source: string }>
   }
   scheduled: { totalUGX: number; planLinkedUGX: number; standardFeeUGX: number; planLinkedVisits: number; standardFeeVisits: number; unpricedVisits: number; plansCounted: number; aheadUGX: number }
-  production: { approvedUGX: number; pendingCount: number; pendingUGX: number; completedVisitsWithoutEntry: number }
-  patients: { booked: number; ahead: number; attended: number; noShows: number; unconfirmed: number; newPatients: number }
-  attendance: { attended: number; noShows: number; ratePercent: number | null; unresolved: number; targetPercent: number | null }
+  /** status distinguishes missing entries (INCOMPLETE) from a genuine zero (ZERO). */
+  production: { approvedUGX: number; pendingCount: number; pendingUGX: number; completedVisitsWithoutEntry: number; status?: 'RECORDED' | 'INCOMPLETE' | 'ZERO' | 'NOT_YET' }
+  /** booked = unique patients; appointments = appointment count. */
+  patients: { booked: number; appointments?: number; ahead: number; appointmentsAhead?: number; attended: number; noShows: number; unconfirmed: number; newPatients: number }
+  /** denominator = attended + missed (resolved visits). */
+  attendance: { attended: number; noShows: number; ratePercent: number | null; unresolved: number; denominator?: number; targetPercent: number | null }
   capacity: { availableMinutes: number; normalMinutes: number; freeMinutesRemaining: number; unusedMinutes: number; lostToAbsenceMinutes: number; utilisationPercent: number | null; targetPercent: number | null }
   treatment: { presented: number; accepted: number; acceptanceRatePercent: number | null; targetPercent: number | null }
   unscheduled: { acceptedCount: number; acceptedUGX: number; plannedCount: number; plannedUGX: number; onHoldCount: number; totalCount: number; totalUGX: number }
@@ -155,7 +158,7 @@ export type GoalVersion = {
 }
 export type DayOverride = { id: string; date: string; goalUGX: number; reason: string; status: 'PENDING' | 'APPROVED' | 'REJECTED'; proposedByName: string; proposedAt: string; decidedByName: string | null; decidedAt: string | null }
 export type GoalsPayload = {
-  today: string; source: 'VERSION' | 'LEGACY' | 'NONE'; current: GoalVersion | null; upcoming: GoalVersion | null; dailyProductionUGX: number[] | null; targets: GoalTargets | null
+  today: string; canSaveDirectly?: boolean; source: 'VERSION' | 'LEGACY' | 'NONE'; current: GoalVersion | null; upcoming: GoalVersion | null; dailyProductionUGX: number[] | null; targets: GoalTargets | null
   implied: { weekly: number; monthly: number; annual: number; monthLabel: string; year: number } | null
   monthGoalAfterClosuresUGX: number | null
   pending: GoalVersion[]; history: GoalVersion[]; overrides: DayOverride[]; upcomingClosures: Array<{ date: string; note: string | null }>

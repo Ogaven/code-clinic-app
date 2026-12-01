@@ -5,6 +5,7 @@ import Link from 'next/link'
 import { usePathname, useRouter } from 'next/navigation'
 import { useEffect, useRef, useState } from 'react'
 import { Bell, CalendarDays, HelpCircle, LogOut, Menu, Monitor, Moon, Search, Settings, Sun, User, UserRound, X } from 'lucide-react'
+import NotificationBell from '@/components/notifications/NotificationBell'
 import { cn, getInitials } from '@/lib/utils'
 import { AppTheme, saveTheme } from '@/lib/theme'
 import type { PwaInstallState } from '@/lib/pwaInstall'
@@ -306,9 +307,7 @@ export default function ReceptionistTopBar({
               longer wired here; PWA install is still reachable via that
               menu item's browser-native flow triggered on /receptionist/download). */}
           <button className={iconButton} onClick={() => { setSearchOpen(true); setNotifOpen(false); setProfileOpen(false) }} title="Search"><Search size={18} /></button>
-          <button className={iconButton} onClick={() => { const next = !notifOpen; setNotifOpen(next); setProfileOpen(false); if (next) onNotificationsOpen() }} title="Notifications">
-            <Bell size={18} />{unread > 0 && <span className="absolute -right-1 -top-1 grid h-[18px] min-w-[18px] place-items-center rounded-full bg-red-500 px-1 text-[9px] font-bold text-white">{unread > 9 ? '9+' : unread}</span>}
-          </button>
+          <NotificationBell historyHref="/receptionist/notifications" buttonClassName={iconButton} role="RECEPTIONIST" />
           {user && <button onClick={() => { setProfileOpen(!profileOpen); setNotifOpen(false) }} className="hidden items-center gap-2 rounded-full border border-transparent p-1 pr-2 text-left transition hover:border-gray-200 hover:bg-white/70 dark:hover:border-white/10 dark:hover:bg-white/[0.06] sm:flex">
             {user.avatarUrl ? <img src={user.avatarUrl} alt="" className="h-9 w-9 rounded-full object-cover" /> : <span className="grid h-9 w-9 place-items-center rounded-full bg-gradient-to-br from-clinic-navy to-clinic-blue text-[11px] font-bold text-white">{initials}</span>}
             <span className="hidden min-w-0 lg:block"><span className="block max-w-[110px] truncate text-xs font-semibold text-gray-800 dark:text-white">{user.firstName} {user.lastName}</span><span className="block text-[10px] text-gray-400">{roleLabels[user.role] || user.role}</span></span>
@@ -324,10 +323,6 @@ export default function ReceptionistTopBar({
           onClose={closeSearch} onSelect={selectResult} onHover={setActiveIndex}
         />
       )}
-      {notifOpen && <PopoverBackdrop onClose={() => setNotifOpen(false)}><div className="fixed right-4 top-[70px] z-[101] w-[min(380px,calc(100vw-2rem))] overflow-hidden rounded-2xl border border-gray-200 bg-white shadow-2xl dark:border-white/10 dark:bg-[#0c1b38]">
-        <div className="flex items-center justify-between border-b border-gray-100 px-4 py-3 dark:border-white/10"><strong className="text-sm font-semibold dark:text-white">Notifications</strong>{unread > 0 && <button onClick={onMarkAllRead} className="text-xs font-semibold text-cyan-600">Mark all read</button>}</div>
-        <div className="max-h-[380px] overflow-y-auto">{notifications.length === 0 ? <div className="py-12 text-center text-xs text-gray-400">No notifications yet</div> : notifications.slice(0, 8).map(item => <button key={item.id} onClick={() => onOpenNotification(item)} className={cn('flex w-full gap-3 border-b border-gray-100 px-4 py-3 text-left hover:bg-gray-50 dark:border-white/5 dark:hover:bg-white/5', !item.isRead && 'bg-cyan-50/60 dark:bg-cyan-400/[0.06]')}><span className="mt-1.5 h-2 w-2 flex-shrink-0 rounded-full" style={{ background: TYPE_DOT[item.type] || '#94a3b8' }} /><span className="min-w-0 flex-1"><span className="block text-xs font-semibold text-gray-800 dark:text-slate-200">{item.title}</span><span className="mt-0.5 line-clamp-2 block text-[11px] text-gray-500 dark:text-slate-400">{item.body}</span></span><span className="text-[9px] text-gray-400">{timeAgo(item.createdAt)}</span></button>)}</div>
-      </div></PopoverBackdrop>}
       {profileOpen && user && <PopoverBackdrop onClose={() => setProfileOpen(false)}>
         <ProfileMenu
           user={user} theme={theme} onTheme={chooseTheme}
