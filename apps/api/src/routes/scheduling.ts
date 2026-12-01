@@ -307,7 +307,6 @@ const createApptSchema = z.object({
   notes:     z.string().optional(),
   treatmentPlanId: z.string().cuid().optional(),
   treatmentCoordination: z.boolean().optional(),
-  treatmentCoordination: z.boolean().optional(),
   notify:    z.boolean().optional(),             // staff toggle — defaults to true (send) when omitted
   allowOverlap: z.boolean().optional(),          // explicit staff override, e.g. an emergency walk-in
 })
