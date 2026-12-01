@@ -55,9 +55,9 @@ jobs:
       CONFIRM: ${{ inputs.confirm }}
       ALLOWED_BRANCHES: feature/treatment-stage1-decision-foundation-oct26 main
       # Approval is bound to reviewed CONTENT: the git tree of scripts/deploy at
-      # the reviewed commit (a1e479cd). Any change to operator scripts needs a
+      # the reviewed commit (36a613e0). Any change to operator scripts needs a
       # reviewed update of this value on main. Checked on the runner and server.
-      APPROVED_SCRIPTS_TREE: c5c1467f24c3b20ef05aad5253e0a870743ee182
+      APPROVED_SCRIPTS_TREE: 41e609cd6257966f6c1c255b0c9fb208bb7fb28c
     steps:
       - name: Check out history for commit verification
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4

@@ -1603,6 +1603,12 @@ router.put('/practice-production-goals', requireAuth, adminOnly, auditLog('pract
   if (!parsed.success) return res.status(400).json({ error: 'Both production goals must be whole UGX amounts between 0 and 1 billion' })
   const { weekdayProductionGoalUGX, saturdayProductionGoalUGX } = parsed.data
   try {
+    // Once Business Goals versions exist they are the source of truth (with
+    // effective dates and approval); the two legacy values are then read-only.
+    const managed = await prisma.appSetting.findUnique({ where: { key: 'practice_business_goals_v1' } })
+    if (managed && /"versions":\s*\[\s*\{/.test(managed.value)) {
+      return res.status(409).json({ error: 'Production goals are managed in Practice Intelligence → Business Goals, where changes take effect on a set date after approval.' })
+    }
     await prisma.$transaction([
       prisma.appSetting.upsert({ where: { key: 'practice_weekday_production_goal_ugx' }, create: { key: 'practice_weekday_production_goal_ugx', value: String(weekdayProductionGoalUGX) }, update: { value: String(weekdayProductionGoalUGX) } }),
       prisma.appSetting.upsert({ where: { key: 'practice_saturday_production_goal_ugx' }, create: { key: 'practice_saturday_production_goal_ugx', value: String(saturdayProductionGoalUGX) }, update: { value: String(saturdayProductionGoalUGX) } }),

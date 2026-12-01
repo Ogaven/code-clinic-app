@@ -8,7 +8,7 @@ const allowedActions = new Set([
   'REVIEW_SCHEDULE', 'REVIEW_ATTENDANCE', 'REVIEW_CAPACITY', 'REVIEW_CRM',
   // Action Centre proposals. Approval assigns work to staff; it never sends,
   // books, moves or cancels anything by itself.
-  'FILL_SLOT', 'SCHEDULE_TREATMENT', 'SEND_REMINDER', 'RESCHEDULE_APPOINTMENT', 'RECALL_PATIENT', 'CORRECT_DATA',
+  'FILL_SLOT', 'SCHEDULE_TREATMENT', 'SEND_REMINDER', 'RESCHEDULE_APPOINTMENT', 'RECALL_PATIENT', 'REBOOK_PATIENT', 'CORRECT_DATA',
 ])
 const allowedOutcomes = new Set(['RESOLVED', 'BOOKED', 'CONTACTED', 'NO_RESPONSE', 'NOT_APPLICABLE'])
 const allowedDecisions = new Set(['APPROVED', 'REJECTED'])

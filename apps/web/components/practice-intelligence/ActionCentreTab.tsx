@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import Link from 'next/link'
 import {
-  BellRing, CalendarClock, CalendarPlus, CheckCircle2, ClipboardCheck, Copy, ListTodo, Repeat, ShieldCheck, Stethoscope, UserRoundSearch, Users,
+  BellRing, CalendarClock, CalendarPlus, CalendarX, CheckCircle2, ClipboardCheck, Copy, ListTodo, Repeat, ShieldCheck, Stethoscope, UserRoundSearch, Users,
 } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import type { ActionItem, Actions } from './types'
@@ -15,6 +15,7 @@ const TYPE_META: Record<ActionItem['type'], { label: string; icon: typeof Calend
   SEND_REMINDER: { label: 'Confirm appointment', icon: BellRing },
   RESCHEDULE_APPOINTMENT: { label: 'Reschedule', icon: Repeat },
   RECALL_PATIENT: { label: 'Recall', icon: UserRoundSearch },
+  REBOOK_PATIENT: { label: 'Rebook missed', icon: CalendarX },
 }
 
 type ReviewTask = {
@@ -57,6 +58,7 @@ function ActionCard({ item, onSubmit, busy }: { item: ActionItem; onSubmit: (ite
                     <Users size={12} className="text-gray-400" aria-hidden />
                     <span className="font-medium text-gray-800 dark:text-white">{c.patientName}</span>
                     <span className="text-gray-500">{c.reason}</span>
+                    {c.contactNote && <span className="rounded-full bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800 dark:bg-amber-500/10 dark:text-amber-200">{c.contactNote}</span>}
                   </Link>
                 </li>
               ))}
@@ -157,8 +159,8 @@ function ReviewQueue({ refreshKey, onChanged }: { refreshKey: number; onChanged:
   )
 }
 
-export default function ActionCentreTab({ data, reload }: { data: Actions; reload: () => void }) {
-  const [filter, setFilter] = useState<ActionItem['type'] | 'ALL'>('ALL')
+export default function ActionCentreTab({ data, reload, initialFilter = 'ALL' }: { data: Actions; reload: () => void; initialFilter?: ActionItem['type'] | 'ALL' }) {
+  const [filter, setFilter] = useState<ActionItem['type'] | 'ALL'>(initialFilter)
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState('')
   const [refreshKey, setRefreshKey] = useState(0)
@@ -205,7 +207,7 @@ export default function ActionCentreTab({ data, reload }: { data: Actions; reloa
       <div className="grid gap-4 xl:grid-cols-3">
         <div className="space-y-3 xl:col-span-2">
           <div className="flex flex-wrap gap-1.5" role="tablist" aria-label="Filter actions">
-            {(['ALL', 'FILL_SLOT', 'SCHEDULE_TREATMENT', 'SEND_REMINDER', 'RESCHEDULE_APPOINTMENT', 'RECALL_PATIENT'] as const).map(t => (
+            {(['ALL', 'FILL_SLOT', 'SCHEDULE_TREATMENT', 'SEND_REMINDER', 'REBOOK_PATIENT', 'RESCHEDULE_APPOINTMENT', 'RECALL_PATIENT'] as const).map(t => (
               <button key={t} type="button" role="tab" aria-selected={filter === t} onClick={() => setFilter(t)}
                 className={cn('rounded-full px-3 py-1 text-xs font-semibold transition', filter === t ? 'bg-[#1A237E] text-white' : 'bg-gray-100 text-gray-600 hover:bg-gray-200 dark:bg-white/10 dark:text-white/70')}>
                 {t === 'ALL' ? `All (${data.actions.length})` : `${TYPE_META[t].label} (${counts[t] ?? 0})`}
