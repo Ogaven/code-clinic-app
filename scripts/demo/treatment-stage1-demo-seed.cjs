@@ -20,6 +20,11 @@ if (!localDemo && !stagingDb) {
 const PASSWORD = process.env.DEMO_PASSWORD || (stagingDb ? '' : 'Demo-Clinic-2026!')
 if (!PASSWORD || PASSWORD.length < 12) { console.error('Refusing: staging requires DEMO_PASSWORD (12+ characters)'); process.exit(1) }
 const prisma = new PrismaClient()
+// Stable UUIDs like real patient ids (the booking API validates patientId as a UUID).
+const demoUuid = key => {
+  const h = require('node:crypto').createHash('sha256').update('codeclinic-demo:' + key).digest('hex')
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-4${h.slice(13, 16)}-8${h.slice(17, 20)}-${h.slice(20, 32)}`
+}
 const H = 3600e3, D = 24 * H
 // Kampala wall-clock time `dayOffset` days from today, as a UTC instant.
 const kampala = (dayOffset, hour, minute = 0) => {
@@ -74,7 +79,7 @@ async function main() {
   ]
   let n = 0
   for (const [key, firstName, lastName, category, doctor, plan] of cases) {
-    const id = 'demo-patient-' + key
+    const id = demoUuid('patient-' + key)
     await prisma.patient.upsert({ where: { id }, update: {}, create: { id, firstName, lastName: lastName + ' (Demo)', phone: '+25670099' + String(++n).padStart(4, '0') } })
     // cuid-shaped like real plan ids (the booking API validates treatmentPlanId as a cuid).
     const planId = 'cdemoplan' + key.replace(/-/g, '_')
@@ -87,14 +92,14 @@ async function main() {
   // Fillers keep the API's development auto-seed from adding unrelated demo rows
   // (it tops up when there are fewer than 30 patients or 30 appointments).
   for (let i = cases.length + 1; i <= 30; i++) {
-    const id = 'demo-patient-filler-' + i
+    const id = demoUuid('patient-filler-' + i)
     await prisma.patient.upsert({ where: { id }, update: {}, create: { id, firstName: 'Recall', lastName: `Patient ${i} (Demo)`, phone: '+25670099' + String(i).padStart(4, '0') } })
   }
   const appointments = await prisma.appointment.count()
   for (let i = appointments; i < 30; i++) {
     const start = kampala(-30 - i, 9 + (i % 7))
     await prisma.appointment.create({ data: {
-      patientId: 'demo-patient-filler-' + (cases.length + 1 + (i % (30 - cases.length))), doctorId: (i % 2 ? dentist : dentist2).id,
+      patientId: demoUuid('patient-filler-' + (cases.length + 1 + (i % (30 - cases.length)))), doctorId: (i % 2 ? dentist : dentist2).id,
       serviceId: services.Hygiene.id, startAt: start, endAt: new Date(start.getTime() + 30 * 60e3), status: 'COMPLETED',
     } })
   }
