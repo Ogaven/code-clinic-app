@@ -21,6 +21,12 @@ declare global {
   }
 }
 
+/** A full access token: has a role and is not an intermediate (e.g. 2FA) step token. */
+export function isAccessToken(payload: unknown): boolean {
+  const p = payload as { id?: unknown; role?: unknown; step?: unknown } | null
+  return Boolean(p && typeof p.id === 'string' && typeof p.role === 'string' && p.role && p.step === undefined)
+}
+
 export async function requireAuth(req: Request, res: Response, next: NextFunction) {
   const authHeader = req.headers.authorization
   const token = authHeader?.startsWith('Bearer ') ? authHeader.slice(7) : null
@@ -32,6 +38,14 @@ export async function requireAuth(req: Request, res: Response, next: NextFunctio
 
   try {
     const payload = jwt.verify(token, process.env.JWT_SECRET!) as AuthUser
+
+    // Only completed sign-ins are accepted. The short-lived 2FA token
+    // ({ id, step: '2fa' }) is signed with the same secret but proves only the
+    // password; it is valid solely at /auth/2fa (which verifies it directly).
+    if (!isAccessToken(payload)) {
+      res.status(401).json({ error: 'Invalid or expired token' })
+      return
+    }
 
     // Reject blacklisted tokens (e.g. post-logout)
     if (await isTokenBlacklisted(token)) {
@@ -52,8 +66,8 @@ export function optionalAuth(req: Request, _res: Response, next: NextFunction) {
   const token = authHeader?.startsWith('Bearer ') ? authHeader.slice(7) : null
   if (token) {
     try {
-      req.user  = jwt.verify(token, process.env.JWT_SECRET!) as AuthUser
-      req.token = token
+      const payload = jwt.verify(token, process.env.JWT_SECRET!) as AuthUser
+      if (isAccessToken(payload)) { req.user = payload; req.token = token }
     } catch { /* ignore */ }
   }
   next()

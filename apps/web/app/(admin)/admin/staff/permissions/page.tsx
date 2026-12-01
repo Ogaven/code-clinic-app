@@ -62,6 +62,10 @@ const FEATURE_GROUPS = [
     color: 'text-slate-600 dark:text-slate-300',
     features: [
       { key: 'auditLog', label: 'Audit Log' },
+      // Enforced by the API (Practice Intelligence goals), administrators
+      // only: on = save Business Goals directly; off = delegated user whose
+      // goal changes are submitted for another administrator's approval.
+      { key: 'businessGoalsDirect', label: 'Business Goals: save directly (administrators)' },
     ],
   },
 ]

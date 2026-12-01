@@ -62,3 +62,11 @@ Never, as a side effect of any task:
    release over ad hoc manual fixes.
 3. See "Manual recovery" in [DEPLOYMENT.md](DEPLOYMENT.md) if the automatic
    rollback path itself is unavailable.
+
+## Feature releases — keep Sarah's software guide current
+
+When a change alters what staff see or do, update
+`apps/api/src/services/assistant/software-guide.ts` in the same PR (entries,
+`since`, `RELEASES`). Its test fails if guide links or walkthrough targets
+(`data-sarah="…"`) no longer exist. See
+[docs/intelligent-notifications-and-sarah.md](docs/intelligent-notifications-and-sarah.md).

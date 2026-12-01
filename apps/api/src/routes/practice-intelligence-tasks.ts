@@ -2,14 +2,10 @@ import { Router } from 'express'
 import { prisma } from '../lib/prisma'
 import { requireAuth } from '../middleware/auth'
 import { adminOnly } from '../middleware/rbac'
+import { createRecommendation, validRecommendation } from '../services/practice-intelligence/recommendations'
 
 const router = Router()
-const allowedActions = new Set([
-  'REVIEW_SCHEDULE', 'REVIEW_ATTENDANCE', 'REVIEW_CAPACITY', 'REVIEW_CRM',
-  // Action Centre proposals. Approval assigns work to staff; it never sends,
-  // books, moves or cancels anything by itself.
-  'FILL_SLOT', 'SCHEDULE_TREATMENT', 'SEND_REMINDER', 'RESCHEDULE_APPOINTMENT', 'RECALL_PATIENT', 'REBOOK_PATIENT', 'CORRECT_DATA',
-])
+// Action Centre proposals: see services/practice-intelligence/recommendations.ts.
 const allowedOutcomes = new Set(['RESOLVED', 'BOOKED', 'CONTACTED', 'NO_RESPONSE', 'NOT_APPLICABLE'])
 const allowedDecisions = new Set(['APPROVED', 'REJECTED'])
 
@@ -60,38 +56,13 @@ router.get('/recommendations', requireAuth, adminOnly, async (_req, res) => {
 })
 
 router.post('/recommendations', requireAuth, adminOnly, async (req, res) => {
-  const { evidenceKey, title, description, proposedAction } = req.body ?? {}
-  if (typeof evidenceKey !== 'string' || !/^[a-zA-Z0-9:_-]{1,120}$/.test(evidenceKey)
-    || typeof title !== 'string' || !title.trim() || title.length > 200
-    || (description !== undefined && (typeof description !== 'string' || description.length > 2000))
-    || typeof proposedAction !== 'string' || !allowedActions.has(proposedAction)) {
-    res.status(400).json({ error: 'Invalid recommendation proposal' }); return
-  }
+  const body = req.body ?? {}
+  if (!validRecommendation(body)) { res.status(400).json({ error: 'Invalid recommendation proposal' }); return }
   try {
-    const existing = await prisma.task.findFirst({
-      where: { entityType: 'PRACTICE_INTELLIGENCE', entityId: evidenceKey, approvalStatus: 'PENDING_REVIEW' },
-    })
-    if (existing) { res.status(409).json({ error: 'An open review already exists', taskId: existing.id }); return }
-    const task = await prisma.$transaction(async tx => {
-      const created = await tx.task.create({
-        data: {
-          entityType: 'PRACTICE_INTELLIGENCE', entityId: evidenceKey,
-          title: title.trim(), description: description?.trim() ?? null,
-          proposedAction, approvalStatus: 'PENDING_REVIEW',
-        },
-      })
-      await tx.auditLog.create({ data: {
-        userId: req.user!.id, action: 'CREATE', resource: 'PRACTICE_INTELLIGENCE_TASK',
-        resourceId: created.id, entityType: 'PRACTICE_INTELLIGENCE_TASK', entityId: created.id,
-        entityName: created.title, actionType: 'CREATE', notes: 'Recommendation submitted for staff review',
-      } })
-      return created
-    })
-    res.status(201).json({ task })
-  } catch (error) {
-    if (typeof error === 'object' && error !== null && 'code' in error && error.code === 'P2002') {
-      res.status(409).json({ error: 'An open review already exists' }); return
-    }
+    const result = await createRecommendation(prisma, body, req.user!.id)
+    if (!result.created) { res.status(409).json({ error: 'An open review already exists', ...(result.duplicateOf ? { taskId: result.duplicateOf } : {}) }); return }
+    res.status(201).json({ task: result.task })
+  } catch {
     res.status(500).json({ error: 'Unable to create recommendation' })
   }
 })

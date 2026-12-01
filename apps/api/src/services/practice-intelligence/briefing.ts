@@ -131,6 +131,22 @@ export type Opportunity = {
   priority: 'high' | 'medium' | 'low'
 }
 
+/**
+ * Distinguishes genuine zero production from production that is missing
+ * because completed visits have no entry yet.
+ *  RECORDED   approved production exists and no completed visit lacks an entry
+ *  INCOMPLETE completed visits still need production recorded (figures are provisional)
+ *  ZERO       visits were completed, all recorded, and nothing was approved
+ *  NOT_YET    the period has not happened yet / no completed visits
+ */
+export type ProductionStatus = 'RECORDED' | 'INCOMPLETE' | 'ZERO' | 'NOT_YET'
+export function productionStatus(tf: 'past' | 'future' | 'current', approvedUGX: number, p: { pendingCount: number; completedVisitsWithoutEntry: number }, attended: number): ProductionStatus {
+  if (p.completedVisitsWithoutEntry > 0) return 'INCOMPLETE'
+  if (approvedUGX > 0) return 'RECORDED'
+  if (tf === 'future' || attended === 0) return p.pendingCount > 0 ? 'INCOMPLETE' : 'NOT_YET'
+  return p.pendingCount > 0 ? 'INCOMPLETE' : 'ZERO'
+}
+
 export function computeBriefing(input: BriefingInput) {
   const { range, now } = input
   const tf = timeframe(range)
@@ -327,6 +343,10 @@ export function computeBriefing(input: BriefingInput) {
     endDate: range.endDate,
     today: range.today,
     timeframe: tf,
+    /** Every day in the period is a clinic closure (working calendar). */
+    closed: allClosed,
+    /** Today only: every dentist session has ended. */
+    sessionsOver,
     mood,
     narrative,
     notes,
@@ -345,9 +365,16 @@ export function computeBriefing(input: BriefingInput) {
       days: goalRows.map(g => ({ day: g.day, businessGoalUGX: g.businessGoalUGX, operationalGoalUGX: g.operationalGoalUGX, closed: g.closed, source: g.source })),
     },
     scheduled: { ...scheduled, aheadUGX: ahead.totalUGX },
-    production: input.production,
-    patients: { booked: patientsBooked, ahead: patientsAhead, attended: input.attendance.attended, noShows: input.attendance.noShows, unconfirmed, newPatients: input.newPatients },
-    attendance: { ...input.attendance, targetPercent: input.targets.attendancePercent },
+    production: { ...input.production, status: productionStatus(tf, approved, input.production, input.attendance.attended) },
+    // Unique patients and appointment counts are reported side by side: one
+    // patient can hold several appointments in a period.
+    patients: {
+      booked: patientsBooked, appointments: scheduledAppts.length, ahead: patientsAhead, appointmentsAhead: scheduledAppts.filter(a => a.startAt.getTime() > nowMs && !isAttended(a.status, a.arrivedAt)).length,
+      attended: input.attendance.attended, noShows: input.attendance.noShows, unconfirmed, newPatients: input.newPatients,
+    },
+    // The rate's denominator is resolved visits (attended + missed); visits
+    // still awaiting an outcome are excluded and shown separately.
+    attendance: { ...input.attendance, denominator: input.attendance.attended + input.attendance.noShows, targetPercent: input.targets.attendancePercent },
     capacity: {
       availableMinutes: input.days.reduce((s, d) => s + d.availableMinutes, 0),
       normalMinutes: input.days.reduce((s, d) => s + d.normalMinutes, 0),

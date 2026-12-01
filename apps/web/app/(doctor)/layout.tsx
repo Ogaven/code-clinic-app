@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import DoctorTopBar from '@/components/layout/DoctorTopBar'
-import DoctorChatbot from '@/components/DoctorSarahChatbot'
+import SarahAssistant from '@/components/assistant/SarahAssistant'
 import { AppTheme, applyTheme, readTheme } from '@/lib/theme'
 import { cn } from '@/lib/utils'
 import { questrial } from '../fonts/questrial'
@@ -118,7 +118,7 @@ export default function DoctorLayout({ children }: { children: React.ReactNode }
           anchorRef={profileBtnRef}
         />
       )}
-      <DoctorChatbot />
+      <SarahAssistant />
     </div>
   )
 }

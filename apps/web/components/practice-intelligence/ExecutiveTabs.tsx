@@ -8,7 +8,7 @@ import {
   HeartHandshake, History, Info, Landmark, LineChart, MessageSquareQuote, Send, ShieldCheck, Sparkles, Star, Target, TrendingUp,
   UserCheck, UserPlus, Users, Wallet, XCircle,
 } from 'lucide-react'
-import ExecutiveBriefing from './ExecutiveBriefing'
+import { CompactBriefingCard, ExecutiveAnalytics } from './ExecutiveDashboard'
 import type {
   AdvisorAnswer, Briefing, BriefingPeriod, DentistsPayload, ExperiencePayload, FinancialPayload, GoalTargets, GoalsPayload, GrowthPayload,
   ImpactPayload,
@@ -54,53 +54,13 @@ const rq = (r: Range) => `startDate=${r.startDate}&endDate=${r.endDate}`
 // ── Daily Briefing ───────────────────────────────────────────────────────────
 
 export function BriefingTab({ period, onPeriodChange, onOpen }: { period: BriefingPeriod; onPeriodChange: (p: BriefingPeriod) => void; onOpen: OpenSection }) {
-  const { data } = useLoad<Briefing>(`/practice-intelligence/briefing?period=${period}`)
+  const { data, error, loading, reload } = useLoad<Briefing>(`/practice-intelligence/briefing?period=${period}`)
+  const current = data && data.period === period ? data : null
   return (
     <div className="space-y-4">
-      <ExecutiveBriefing compact period={period} onPeriodChange={onPeriodChange} onOpenSection={(s, p) => onOpen(s, p)} />
-      {data && (
-        <div className="grid gap-4 xl:grid-cols-3">
-          <Panel title="Production versus goal" icon={Target} className="xl:col-span-2">
-            {data.goal.configured ? (
-              <div className="space-y-3">
-                <div className="grid grid-cols-2 gap-3 text-xs sm:grid-cols-4">
-                  <Fact label="Business goal" value={ugx(data.goal.businessUGX)} />
-                  <Fact label="Capacity-adjusted goal" value={ugx(data.goal.operationalUGX)} hint="Scaled to dentist time actually available" />
-                  <Fact label="Approved production" value={ugx(data.production.approvedUGX)} />
-                  <Fact label="Projected with scheduled" value={ugx(data.goal.projectedUGX)} hint="If every scheduled visit goes ahead" />
-                </div>
-                <Progress value={data.goal.achievedPercent ?? 0} tone={(data.goal.achievedPercent ?? 0) >= 100 ? 'good' : 'default'} label="Goal achieved" />
-                {data.goal.days.length > 1 && (
-                  <div className="h-48">
-                    <ResponsiveContainer>
-                      <BarChart data={data.goal.days.map(d => ({ day: d.day.slice(5), Business: d.businessGoalUGX ?? 0, Adjusted: d.operationalGoalUGX ?? 0 }))} margin={{ top: 4, right: 4, left: 0, bottom: 0 }}>
-                        <CartesianGrid strokeDasharray="3 3" stroke="#94a3b833" vertical={false} />
-                        <XAxis dataKey="day" tick={{ fontSize: 10 }} interval="preserveStartEnd" />
-                        <YAxis tick={{ fontSize: 10 }} tickFormatter={v => compactUgx(Number(v))} width={44} />
-                        <Tooltip formatter={(v: number) => ugx(v)} contentStyle={{ fontSize: 12, borderRadius: 12 }} />
-                        <Legend wrapperStyle={{ fontSize: 11 }} />
-                        <Bar dataKey="Business" fill="#1A237E" radius={[3, 3, 0, 0]} isAnimationActive={false} />
-                        <Bar dataKey="Adjusted" fill="#29ABE2" radius={[3, 3, 0, 0]} isAnimationActive={false} />
-                      </BarChart>
-                    </ResponsiveContainer>
-                  </div>
-                )}
-              </div>
-            ) : (
-              <p className="text-xs text-gray-600 dark:text-white/70">No production goal is configured. <button type="button" onClick={() => onOpen('goals')} className="font-semibold text-cyan-700 dark:text-cyan-300">Set Business Goals →</button></p>
-            )}
-          </Panel>
-          <Panel title="Scheduled value: how it is counted" icon={FileText}>
-            <ul className="space-y-1.5 text-xs text-gray-700 dark:text-white/80">
-              <li className="flex justify-between gap-2"><span>From linked treatment plans</span><span className="font-semibold tabular-nums">{ugx(data.scheduled.planLinkedUGX)}</span></li>
-              <li className="flex justify-between gap-2"><span>At standard service fees</span><span className="font-semibold tabular-nums">{ugx(data.scheduled.standardFeeUGX)}</span></li>
-              <li className="flex justify-between gap-2"><span>Visits with no price</span><span className="font-semibold">{data.scheduled.unpricedVisits}</span></li>
-              <li className="flex justify-between gap-2"><span>Plans counted</span><span className="font-semibold">{data.scheduled.plansCounted}</span></li>
-            </ul>
-            <p className="mt-2 text-[11px] text-gray-500">A multi-visit plan is counted once. Its undelivered value is shared across its remaining booked visits. Value already delivered and approved is not counted again.</p>
-          </Panel>
-        </div>
-      )}
+      <CompactBriefingCard data={current} period={period} loading={loading} onPeriodChange={onPeriodChange} onRefresh={() => void reload()} />
+      {error && !current && <ErrorNote message={error} onRetry={() => void reload()} />}
+      {current ? <ExecutiveAnalytics data={current} onOpen={onOpen} /> : !error && <Loading />}
       {data && data.topFindings.length > 0 && (
         <Panel title="What the records show" icon={LineChart} actions={<button type="button" onClick={() => onOpen('performance')} className="text-xs font-semibold text-cyan-700 dark:text-cyan-300">Performance board →</button>}>
           <ul className="grid gap-2 md:grid-cols-3">
@@ -523,6 +483,16 @@ const TARGET_FIELDS: Array<{ key: keyof GoalTargets; label: string; suffix: stri
   { key: 'collectionPercent', label: 'Collections', suffix: '%', max: 100, step: 1, hint: 'Collected as a share of approved production. Reported only once payments are recorded.' },
 ]
 
+/** Whole-UGX amount input shown with thousands separators (stores digits only). */
+function MoneyInput({ value, onChange, className, required, label }: { value: string; onChange: (v: string) => void; className: string; required?: boolean; label?: string }) {
+  const shown = value === '' ? '' : Number(value).toLocaleString('en-US')
+  return (
+    <input type="text" inputMode="numeric" autoComplete="off" required={required} aria-label={label} value={shown} placeholder="0"
+      onChange={e => { const digits = e.target.value.replace(/[^0-9]/g, '').replace(/^0+(?=\d)/, '').slice(0, 10); onChange(digits) }}
+      className={className} />
+  )
+}
+
 export function GoalsTab({ onChanged }: { onChanged?: () => void }) {
   const { data, error, reload } = useLoad<GoalsPayload>('/practice-intelligence/goals')
   const [daily, setDaily] = useState<string[]>(Array(7).fill(''))
@@ -556,13 +526,29 @@ export function GoalsTab({ onChanged }: { onChanged?: () => void }) {
     try { await fn(); setMessage(ok); await reload(); onChanged?.() } catch (e) { setMessage(e instanceof Error ? e.message : 'Unable to save') } finally { setBusy(false) }
   }
 
+  const direct = Boolean(data?.canSaveDirectly)
+
   function propose(e: FormEvent) {
     e.preventDefault()
-    const nums = daily.map(v => Number(v))
+    const nums = daily.map(v => Number(v === '' ? NaN : v))
     if (nums.some(n => !Number.isSafeInteger(n) || n < 0)) { setMessage('Enter whole UGX amounts for every day (0 for closed days).'); return }
     const t = Object.fromEntries(Object.entries(targets).map(([k, v]) => [k, v.trim() === '' ? null : Number(v)])) as GoalTargets
+    const weekly = nums.reduce((s, n) => s + n, 0)
+    const confirmText = direct
+      ? `Save new business goals?\n\nWeekly total ${ugx(weekly)}, effective from ${effectiveFrom}.\nDays before ${effectiveFrom} keep the goals that applied at the time.`
+      : `Submit this goal change for approval?\n\nWeekly total ${ugx(weekly)}, effective from ${effectiveFrom}.`
+    if (!window.confirm(confirmText)) return
     void act(() => piFetch('/practice-intelligence/goals/versions', { method: 'POST', body: JSON.stringify({ effectiveFrom, dailyProductionUGX: nums, targets: t, note: note.trim() || null }) }),
-      'Submitted. The change is not active until management approves it.')
+      direct ? `Saved. The new goals apply from ${effectiveFrom}.` : 'Submitted. The change is not active until management approves it.')
+  }
+
+  function saveOverride(e: FormEvent) {
+    e.preventDefault()
+    const goalUGX = Number(override.goal)
+    if (!Number.isSafeInteger(goalUGX)) { setMessage('Enter a whole UGX amount for the day.'); return }
+    if (!window.confirm(`${direct ? 'Save' : 'Submit'} a goal of ${ugx(goalUGX)} for ${override.date}?`)) return
+    void act(() => piFetch('/practice-intelligence/goals/overrides', { method: 'POST', body: JSON.stringify({ date: override.date, goalUGX, reason: override.reason }) }),
+      direct ? `Saved. ${override.date} now has a goal of ${ugx(goalUGX)}.` : 'Day goal submitted for approval.')
   }
 
   if (error) return <ErrorNote message={error} onRetry={reload} />
@@ -578,7 +564,7 @@ export function GoalsTab({ onChanged }: { onChanged?: () => void }) {
       </div>
 
       {data.pending.length > 0 && (
-        <Panel title="Waiting for management approval" icon={BadgeCheck} className="border-amber-200 dark:border-amber-500/30">
+        <Panel title={direct ? 'Proposals waiting for your decision' : 'Waiting for management approval'} icon={BadgeCheck} className="border-amber-200 dark:border-amber-500/30">
           {data.pending.map(v => (
             <div key={v.id} className="space-y-2 text-xs">
               <p>Proposed by <span className="font-semibold">{v.proposedByName}</span> on {v.proposedAt.slice(0, 10)}, effective <span className="font-semibold">{v.effectiveFrom}</span>{v.note ? ` · “${v.note}”` : ''}</p>
@@ -597,14 +583,14 @@ export function GoalsTab({ onChanged }: { onChanged?: () => void }) {
       {message && <p className="rounded-xl bg-gray-50 p-2.5 text-xs text-gray-700 dark:bg-white/5 dark:text-white/80" role="status">{message}</p>}
 
       <div className="grid gap-4 xl:grid-cols-3">
-        <Panel title="Propose a goal change" icon={Target} className="xl:col-span-2">
-          <form onSubmit={propose} className="space-y-4">
+        <Panel title={direct ? 'Change business goals' : 'Propose a goal change'} icon={Target} className="xl:col-span-2">
+          <form onSubmit={propose} className="space-y-4" data-sarah="goals-daily-form">
             <div>
               <p className="text-xs font-semibold text-gray-700 dark:text-white/80">Daily production goal by working day (UGX)</p>
               <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-4 lg:grid-cols-7">
                 {WEEKDAYS.map((d, i) => (
                   <label key={d} className="text-[11px] font-medium text-gray-600 dark:text-white/70">{d}
-                    <input type="number" min={0} max={1_000_000_000} step={1000} required value={daily[i]} onChange={e => setDaily(v => v.map((x, j) => (j === i ? e.target.value : x)))} className={inputCls} />
+                    <MoneyInput required label={`${d} goal in UGX`} value={daily[i]} onChange={v => setDaily(cur => cur.map((x, j) => (j === i ? v : x)))} className={inputCls} />
                   </label>
                 ))}
               </div>
@@ -628,19 +614,21 @@ export function GoalsTab({ onChanged }: { onChanged?: () => void }) {
                 <input type="text" maxLength={500} value={note} onChange={e => setNote(e.target.value)} className={inputCls} placeholder="e.g. New dentist joins in January" />
               </label>
             </div>
-            <button type="submit" disabled={busy || data.pending.length > 0} className="rounded-xl px-4 py-2 text-sm font-semibold text-white disabled:opacity-50" style={{ background: 'linear-gradient(135deg,#1A237E,#29ABE2)' }}>
-              {data.pending.length > 0 ? 'A change is already waiting for approval' : 'Submit for approval'}
+            <button type="submit" data-sarah="goals-save" disabled={busy || (!direct && data.pending.length > 0)} className="rounded-xl px-4 py-2 text-sm font-semibold text-white disabled:opacity-50" style={{ background: 'linear-gradient(135deg,#1A237E,#29ABE2)' }}>
+              {direct ? 'Save changes' : data.pending.length > 0 ? 'A change is already waiting for approval' : 'Submit for approval'}
             </button>
-            <p className="text-[11px] text-gray-500">Nothing changes until management approves. Goals cannot start in the past, so earlier reports keep the goal that applied at the time.</p>
+            <p className="text-[11px] text-gray-500">{direct
+              ? 'You have goal-management authority, so your changes apply from the effective date once you confirm. Every change is kept in the goal history and audit log. Goals cannot start in the past, so earlier reports keep the goal that applied at the time.'
+              : 'Nothing changes until management approves. Goals cannot start in the past, so earlier reports keep the goal that applied at the time.'}</p>
           </form>
         </Panel>
         <div className="space-y-4">
           <Panel title="One-day goal override" icon={CalendarDays}>
-            <form onSubmit={e => { e.preventDefault(); void act(() => piFetch('/practice-intelligence/goals/overrides', { method: 'POST', body: JSON.stringify({ date: override.date, goalUGX: Number(override.goal), reason: override.reason }) }), 'Day goal submitted for approval.') }} className="space-y-2">
+            <form onSubmit={saveOverride} className="space-y-2">
               <label className="block text-[11px] font-medium text-gray-600 dark:text-white/70">Date<input type="date" required min={data.today} value={override.date} onChange={e => setOverride(o => ({ ...o, date: e.target.value }))} className={inputCls} /></label>
-              <label className="block text-[11px] font-medium text-gray-600 dark:text-white/70">Goal for that day (UGX)<input type="number" required min={0} step={1000} value={override.goal} onChange={e => setOverride(o => ({ ...o, goal: e.target.value }))} className={inputCls} /></label>
+              <label className="block text-[11px] font-medium text-gray-600 dark:text-white/70">Goal for that day (UGX)<MoneyInput required value={override.goal} onChange={v => setOverride(o => ({ ...o, goal: v }))} className={inputCls} /></label>
               <label className="block text-[11px] font-medium text-gray-600 dark:text-white/70">Reason<input type="text" required minLength={3} maxLength={300} value={override.reason} onChange={e => setOverride(o => ({ ...o, reason: e.target.value }))} className={inputCls} placeholder="e.g. Half-day for staff training" /></label>
-              <button type="submit" disabled={busy} className="rounded-lg bg-[#1A237E] px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-60">Submit for approval</button>
+              <button type="submit" disabled={busy} className="rounded-lg bg-[#1A237E] px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-60">{direct ? 'Save day goal' : 'Submit for approval'}</button>
             </form>
             {data.overrides.length > 0 && (
               <ul className="mt-3 space-y-1.5 text-xs">{data.overrides.slice(0, 8).map(o => (
@@ -675,7 +663,7 @@ export function GoalsTab({ onChanged }: { onChanged?: () => void }) {
                   <td className="px-2 py-1.5"><Pill tone={v.status === 'APPROVED' ? 'good' : v.status === 'PENDING' ? 'warn' : 'muted'}>{v.status.toLowerCase()}</Pill></td>
                   <td className="px-2 py-1.5 tabular-nums">{ugx(v.dailyProductionUGX.reduce((s, n) => s + n, 0))}</td>
                   <td className="px-2 py-1.5">{v.proposedByName} · {v.proposedAt.slice(0, 10)}</td>
-                  <td className="px-2 py-1.5">{v.decidedByName ? `${v.decidedByName} · ${v.decidedAt?.slice(0, 10)}` : '—'}</td>
+                  <td className="px-2 py-1.5">{v.decisionNote?.startsWith('Saved directly') ? `Saved directly · ${v.decidedAt?.slice(0, 10)}` : v.decidedByName ? `${v.decidedByName} · ${v.decidedAt?.slice(0, 10)}` : '—'}</td>
                   <td className="px-2 py-1.5 text-gray-500">{v.note ?? ''}</td>
                 </tr>
               ))}</tbody>

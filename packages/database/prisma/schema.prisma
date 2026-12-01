@@ -891,9 +891,15 @@ model Notification {
   isRead    Boolean  @default(false)
   href      String?
   createdAt DateTime @default(now())
+  // Intelligent notifications (all nullable; legacy rows map from `type`).
+  category  String?  // PRACTICE_INTELLIGENCE | BUSINESS | APPOINTMENTS | TREATMENT | TASKS | PATIENT_EXPERIENCE | ACHIEVEMENTS | SYSTEM
+  priority  String?  // LOW | NORMAL | HIGH | URGENT | GROUPED (folded into a digest; hidden from the feed)
+  dedupeKey String?  // "<rule>:<scope>#<fingerprint>" — suppresses repeats of unchanged conditions
+  context   String?  // JSON: facts, figures and links captured when generated (revalidated before use)
 
   @@index([userId, isRead])
   @@index([userId, createdAt])
+  @@index([userId, dedupeKey])
   @@map("notifications")
 }
 

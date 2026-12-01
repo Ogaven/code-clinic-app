@@ -8,7 +8,7 @@ import {
 } from './goals'
 import { isAttended, isNoShow, occupiesTime } from './lifecycle'
 import { kampalaEndExclusive, kampalaStart, loadOverviewInput } from './loader'
-import { periodRange, type PeriodKey } from './periods'
+import { periodRange, type PeriodKey, type PeriodRange } from './periods'
 import { resolveDoctorDay } from './schedule'
 
 type Db = PrismaClient
@@ -96,8 +96,12 @@ export async function loadCollections(db: Db, start: Date, end: Date) {
   }
 }
 
-export async function loadBriefing(db: Db, period: PeriodKey, now: Date, doctorId: string | null = null) {
-  const range = periodRange(period, now)
+/**
+ * `rangeOverride` lets scheduled summaries (last week, last month) reuse the
+ * exact same calculations as the dashboard for a completed period.
+ */
+export async function loadBriefing(db: Db, period: PeriodKey, now: Date, doctorId: string | null = null, rangeOverride?: PeriodRange) {
+  const range = rangeOverride ?? periodRange(period, now)
   const start = kampalaStart(range.startDate)
   const end = kampalaEndExclusive(range.endDate)
   const [input, goalData, specialNotes, services, pending, unscheduled, newPatients, feedback, collections, recallDue, awaiting] = await Promise.all([

@@ -14,6 +14,9 @@ describe('notificationFeedWhere', () => {
     expect(notificationFeedWhere('user-1')).toEqual({
       userId: 'user-1',
       NOT: { type: 'SYSTEM', title: { startsWith: LEGACY_DELIVERY_FAILURE_TITLE_PREFIX } },
+      // Low-priority items folded into a digest are shown through the digest
+      // instead; rows with no priority (every legacy row) remain visible.
+      OR: [{ priority: null }, { priority: { not: 'GROUPED' } }],
     })
   })
 })

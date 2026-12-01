@@ -112,6 +112,8 @@ import { processDueReviewRequests }        from './crm-automation/review-request
 import { checkLeadNeedsHelpAlerts }        from './crm-automation/lead-needs-help-alerts.service'
 import { checkLeadFollowUpOverdueAlerts }  from './crm-automation/lead-followup-overdue-alerts.service'
 import { startExecutiveReportScheduler } from './services/executive-report-scheduler.service'
+import { startIntelligentNotificationScheduler } from './services/intelligent-notifications/scheduler'
+import notificationsRouter from './routes/notifications'
 
 // Lock process timezone to EAT (UTC+3) — must be set before any Date operations.
 // Africa/Kampala and Africa/Nairobi are both fixed UTC+3 with no DST, so this
@@ -240,6 +242,7 @@ app.use('/api/integrations', integrationsRouter)  // alias for OAuth callbacks c
 app.use('/business-profile', businessProfileRouter)
 app.use('/receptionist', receptionistRouter)
 app.use('/assistant',    assistantRouter)
+app.use('/notifications', notificationsRouter)
 app.use('/agent',        agentRouter)
 app.use('/api/website-lead', websiteLeadRouter)
 app.use('/website-chat',     websiteChatRouter)
@@ -399,6 +402,7 @@ runStartup().then(() => {
   // Management report delivery is fail-closed: schedules exist, but no email is
   // sent unless EXECUTIVE_REPORT_RECIPIENTS contains valid addresses.
   startExecutiveReportScheduler()
+  startIntelligentNotificationScheduler()
 
   // AI budget alerts: separate explicit opt-in from AI routing. Do not enable
   // until all ledger migrations have been applied and staff SMTP is verified.

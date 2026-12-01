@@ -1,6 +1,6 @@
 'use client'
 
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import Link from 'next/link'
 import {
   Award, BarChart3, Bot, BrainCircuit, CalendarRange, ClipboardCheck, Goal, HeartHandshake, ListChecks, Newspaper, RefreshCw, ShieldCheck,
@@ -108,6 +108,7 @@ export default function PracticeIntelligencePage() {
   const [quality, setQuality] = useState<DataQuality | null>(null)
   const [loading, setLoading] = useState<Record<string, boolean>>({})
   const [errors, setErrors] = useState<Record<string, string>>({})
+  const topRef = useRef<HTMLDivElement>(null)
 
   const writeUrl = useCallback((s: SectionKey, p: Preset) => {
     window.history.replaceState(null, '', `?period=${p}#${s}`)
@@ -138,7 +139,9 @@ export default function PracticeIntelligencePage() {
     let p = preset
     if (period) { p = period; setPreset(period); setRange(presetRange(period)) }
     writeUrl(target, p)
-    window.scrollTo({ top: 0, behavior: 'smooth' })
+    // The admin layout scrolls inside <main>, not the window: scroll the
+    // workspace itself into view so the new section never starts hidden.
+    topRef.current?.scrollIntoView({ block: 'start', behavior: 'smooth' })
   }, [preset, writeUrl])
 
   const choosePreset = (p: Preset) => {
@@ -212,59 +215,60 @@ export default function PracticeIntelligencePage() {
       : section === 'goals' || section === 'advisor' ? '' : `${range.startDate} → ${range.endDate}`
 
   return (
-    <div className="mx-auto max-w-[1500px] space-y-4 px-3 py-4 sm:px-5">
-      <header className="pi-hero relative overflow-hidden rounded-3xl p-4 text-white shadow-[0_14px_40px_-20px_rgba(7,15,51,0.7)] sm:p-5">
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div className="flex items-center gap-3">
+    <div ref={topRef} className="mx-auto max-w-[1600px] scroll-mt-4 space-y-4 px-1 py-2 sm:px-3">
+      <header className="relative overflow-hidden rounded-3xl border border-gray-100 bg-white p-4 shadow-sm dark:border-white/10 dark:bg-white/[0.04] sm:p-5">
+        <div className="pointer-events-none absolute -right-24 -top-24 h-56 w-56 rounded-full bg-gradient-to-br from-cyan-300/30 to-indigo-400/20 blur-3xl dark:from-cyan-400/15 dark:to-indigo-500/10" aria-hidden />
+        <div className="relative flex flex-wrap items-center justify-between gap-3">
+          <div className="flex min-w-0 items-center gap-3">
             <span className="pi-orb h-10 w-10 shrink-0" aria-hidden />
-            <div>
-              <h1 className="flex items-center gap-2 text-lg font-extrabold text-white sm:text-xl dark:text-white">AI Practice Intelligence</h1>
-              <p className="mt-0.5 text-xs text-white/85">What happened, why, what is likely next, and what your team can do about it.</p>
+            <div className="min-w-0">
+              <h1 className="text-lg font-extrabold tracking-tight text-gray-900 sm:text-xl dark:text-white">AI Practice Intelligence</h1>
+              <p className="mt-0.5 truncate text-xs text-gray-500 dark:text-slate-400">{current.label}{scope ? ` · ${scope}` : ''}</p>
             </div>
           </div>
           <div className="flex flex-wrap gap-2">
-            <Link href="/practice-intelligence/reviews" className="inline-flex items-center gap-1.5 rounded-full bg-white/15 px-3 py-1.5 text-xs font-semibold hover:bg-white/25"><ClipboardCheck size={13} aria-hidden />Reviews</Link>
-            <Link href="/practice-intelligence/my-assignments" className="inline-flex items-center gap-1.5 rounded-full bg-white/15 px-3 py-1.5 text-xs font-semibold hover:bg-white/25"><ListChecks size={13} aria-hidden />My assignments</Link>
-            <button type="button" onClick={refresh} disabled={busy} className="inline-flex items-center gap-1.5 rounded-full bg-white px-3 py-1.5 text-xs font-semibold text-[#1A237E] disabled:opacity-70">
+            <Link href="/practice-intelligence/reviews" className="inline-flex items-center gap-1.5 rounded-full border border-gray-200 px-3 py-1.5 text-xs font-semibold text-gray-700 hover:border-cyan-300 dark:border-white/10 dark:text-slate-200"><ClipboardCheck size={13} aria-hidden />Reviews</Link>
+            <Link href="/practice-intelligence/my-assignments" className="inline-flex items-center gap-1.5 rounded-full border border-gray-200 px-3 py-1.5 text-xs font-semibold text-gray-700 hover:border-cyan-300 dark:border-white/10 dark:text-slate-200"><ListChecks size={13} aria-hidden />My assignments</Link>
+            <button type="button" onClick={refresh} disabled={busy} className="inline-flex items-center gap-1.5 rounded-full bg-[#1A237E] px-3 py-1.5 text-xs font-semibold text-white shadow-sm disabled:opacity-70 dark:bg-cyan-400 dark:text-[#06122b]">
               <RefreshCw size={13} className={cn(busy && 'motion-safe:animate-spin')} aria-hidden />Refresh
             </button>
           </div>
         </div>
         {(usesRange || usesDoctor) && (
-          <div className="mt-4 flex flex-wrap items-end gap-2">
+          <div className="relative mt-4 flex flex-wrap items-end gap-2">
             {usesRange && (
-              <label className="text-[11px] text-white/85">Period
+              <label className="text-[11px] font-medium text-gray-500 dark:text-slate-400">Period
                 <select value={preset} onChange={e => choosePreset(e.target.value as Preset)}
-                  className="select-on-dark mt-0.5 block rounded-lg border-0 bg-white/15 px-2 py-1.5 text-xs font-semibold text-white [&>option]:text-gray-900">
+                  className="mt-0.5 block rounded-lg border border-gray-200 bg-white px-2 py-1.5 text-xs font-semibold text-gray-800 dark:border-white/10 dark:bg-white/5 dark:text-white">
                   {PRESETS.map(p => <option key={p.key} value={p.key}>{p.label}</option>)}
                 </select>
               </label>
             )}
             {preset === 'custom' && usesRange && (
               <>
-                <label className="text-[11px] text-white/85">From<input type="date" value={range.startDate} max={range.endDate} onChange={e => e.target.value && setRange(r => ({ ...r, startDate: e.target.value }))} className="mt-0.5 block rounded-lg border-0 bg-white/15 px-2 py-1 text-xs text-white" /></label>
-                <label className="text-[11px] text-white/85">To<input type="date" value={range.endDate} min={range.startDate} onChange={e => e.target.value && setRange(r => ({ ...r, endDate: e.target.value }))} className="mt-0.5 block rounded-lg border-0 bg-white/15 px-2 py-1 text-xs text-white" /></label>
+                <label className="text-[11px] font-medium text-gray-500 dark:text-slate-400">From<input type="date" value={range.startDate} max={range.endDate} onChange={e => e.target.value && setRange(r => ({ ...r, startDate: e.target.value }))} className="mt-0.5 block rounded-lg border border-gray-200 bg-white px-2 py-1 text-xs text-gray-800 dark:border-white/10 dark:bg-white/5 dark:text-white" /></label>
+                <label className="text-[11px] font-medium text-gray-500 dark:text-slate-400">To<input type="date" value={range.endDate} min={range.startDate} onChange={e => e.target.value && setRange(r => ({ ...r, endDate: e.target.value }))} className="mt-0.5 block rounded-lg border border-gray-200 bg-white px-2 py-1 text-xs text-gray-800 dark:border-white/10 dark:bg-white/5 dark:text-white" /></label>
               </>
             )}
             {usesDoctor && (
-              <label className="text-[11px] text-white/85">Dentist
+              <label className="text-[11px] font-medium text-gray-500 dark:text-slate-400">Dentist
                 <select value={doctorId} onChange={e => setDoctorId(e.target.value)}
-                  className="select-on-dark mt-0.5 block rounded-lg border-0 bg-white/15 px-2 py-1.5 text-xs font-semibold text-white [&>option]:text-gray-900">
+                  className="mt-0.5 block rounded-lg border border-gray-200 bg-white px-2 py-1.5 text-xs font-semibold text-gray-800 dark:border-white/10 dark:bg-white/5 dark:text-white">
                   <option value="">All dentists</option>
                   {doctors.map(d => <option key={d.id} value={d.id}>{d.name}</option>)}
                 </select>
               </label>
             )}
-            {scope && <span className="pb-1.5 text-[11px] text-white/70">{scope}</span>}
           </div>
         )}
       </header>
 
-      <nav aria-label="Practice Intelligence sections" className="space-y-2">
+      {/* Sticky within the scrolling <main>: opaque, above content, never covering it. */}
+      <nav aria-label="Practice Intelligence sections" className="sticky top-0 z-20 -mx-1 space-y-2 bg-clinic-bg/90 px-1 py-2 backdrop-blur-md dark:bg-[#06122b]/85 sm:-mx-3 sm:px-3">
         <div className="-mx-3 overflow-x-auto px-3 sm:mx-0 sm:px-0">
           <div className="flex min-w-max gap-1 rounded-2xl border border-gray-100 bg-white p-1 shadow-sm dark:border-white/10 dark:bg-white/5">
             {GROUPS.map(g => (
-              <button key={g.key} type="button" aria-current={activeGroup === g.key ? 'true' : undefined} onClick={() => navigate(g.sections[0].key)}
+              <button key={g.key} type="button" data-sarah={`pi-group-${g.key}`} aria-current={activeGroup === g.key ? 'true' : undefined} onClick={() => navigate(g.sections[0].key)}
                 className={cn('rounded-xl px-3.5 py-2 text-xs font-bold transition',
                   activeGroup === g.key ? 'bg-[#1A237E] text-white shadow-sm' : 'text-gray-600 hover:bg-gray-100 dark:text-white/70 dark:hover:bg-white/10')}>
                 {g.label}
@@ -275,7 +279,7 @@ export default function PracticeIntelligencePage() {
         <div className="-mx-3 overflow-x-auto px-3 sm:mx-0 sm:px-0" role="tablist" aria-label={`${GROUPS.find(g => g.key === activeGroup)?.label} sections`}>
           <div className="flex min-w-max gap-1.5">
             {GROUPS.find(g => g.key === activeGroup)!.sections.map(s => (
-              <button key={s.key} type="button" role="tab" aria-selected={section === s.key} onClick={() => navigate(s.key)}
+              <button key={s.key} type="button" role="tab" data-sarah={`pi-section-${s.key}`} aria-selected={section === s.key} onClick={() => navigate(s.key)}
                 className={cn('flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-semibold transition',
                   section === s.key ? 'border-cyan-300 bg-cyan-50 text-cyan-900 dark:border-cyan-400/40 dark:bg-cyan-400/10 dark:text-cyan-100' : 'border-gray-200 bg-white text-gray-600 hover:border-cyan-200 dark:border-white/10 dark:bg-white/5 dark:text-white/70')}>
                 <s.icon size={13} aria-hidden />{s.label}
@@ -287,7 +291,7 @@ export default function PracticeIntelligencePage() {
 
       {tabError && <ErrorNote message={tabError} onRetry={refresh} />}
 
-      <main key={`${section}-${refreshKey}`}>
+      <main key={`${section}-${refreshKey}`} className="scroll-mt-28">
         {section === 'briefing' && <BriefingTab period={briefingPeriod} onPeriodChange={p => choosePreset(p)} onOpen={navigate} />}
         {section === 'performance' && (overview ? <OverviewTab data={overview} onNavigate={navigate} /> : !errors.overview && <LoadingGrid />)}
         {section === 'scheduling' && (
