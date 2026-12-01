@@ -1,3 +1,4 @@
+import { treatmentBookingEligibility } from '../utils/treatment-booking'
 import { isPatientDecision } from '../utils/treatment-decision'
 import { Router } from 'express'
 import { requireAuth, type AuthUser } from '../middleware/auth'
@@ -169,6 +170,37 @@ function resolvePeriod(key: string, customStart?: string, customEnd?: string): {
 // the period selector's own promise. `period=all` returns everything, unfiltered.
 // Money at Risk and Avg Days to Schedule remain deliberately all-time regardless
 // of `period` — see the comment above `moneyAtRisk`.
+// Read-only scheduling candidates. Existing appointments are never inferred.
+router.get('/treatment/scheduling', requireAuth, async (req, res) => {
+  try {
+    if (!canAccessTreatmentCoordination(req.user!)) { res.status(403).json({ error: 'Access denied' }); return }
+    const doctorId = await authenticatedDoctorId(prisma, req.user!)
+    if (req.user!.role === 'DOCTOR' && !doctorId) { res.status(404).json({ error: 'Doctor record not found' }); return }
+    const plans = await prisma.treatmentPlan.findMany({
+      where: { ...(doctorId ? { doctorId } : {}), patientDecision: { in: ['Accepted', 'Partially Accepted'] }, status: { in: ['Planned', 'In Progress'] } },
+      select: {
+        id: true, patientId: true, doctorId: true, serviceId: true, status: true,
+        patientDecision: true, clinicalReviewRequired: true, createdAt: true, followUpAt: true,
+        coordinatorId: true, nextAction: true,
+        patient: { select: { id: true, firstName: true, lastName: true, patientNumber: true } },
+        appointments: { select: { id: true, status: true, startAt: true, endAt: true } },
+        coordinationEvents: { where: { eventType: { in: TREATMENT_REVIEW_ACTIVATION_EVENTS } }, select: { id: true }, take: 1 },
+      },
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+    })
+    const cutoff = treatmentCurrentCaseStart()
+    res.json({ plans: plans.map(({ coordinationEvents, ...plan }) => {
+      const historical = !plan.followUpAt && plan.createdAt < cutoff && coordinationEvents.length === 0
+      const eligibility = treatmentBookingEligibility(plan, historical)
+      const linked = plan.appointments.some(a => !['CANCELLED', 'NO_SHOW', 'RESCHEDULED'].includes(a.status))
+      return { ...plan, eligibility, bookingStatus: linked ? 'linked' : 'unbooked' }
+    }) })
+  } catch (error) {
+    console.error('[Pipeline] scheduling worklist failed', error)
+    res.status(500).json({ error: 'Unable to load treatment scheduling worklist' })
+  }
+})
+
 router.get('/treatment', requireAuth, async (req, res) => {
   try {
     if (!canAccessTreatmentCoordination(req.user!)) { res.status(403).json({ error: 'Access denied' }); return }
