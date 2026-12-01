@@ -1,4 +1,4 @@
-// Records the Priority 1 Treatment Follow-up walkthrough for management
+// Records the Priority 1 Treatment Follow-up and Priority 2 Treatment Scheduling walkthrough for management
 // acceptance, and fails if any step regresses. Runs in GitHub Actions against
 // a disposable database seeded with FICTITIOUS demo data (scripts/demo).
 //   node record-treatment-walkthrough.mjs <output-dir>
@@ -153,9 +153,103 @@ await as('admin', '/crm/treatment-followup', 'Administrator', async (page, snap)
   await snap('admin-metrics')
 })
 
+// ── Priority 2: acceptance to booking (Treatment Scheduling) ──────────────
+const stab = (page, name) => page.getByRole('tab', { name: new RegExp('^' + name) }).click()
+const waitWorklist = page => page.locator('td', { hasText: 'Dentist (Demo)' }).first().waitFor({ timeout: 20000 })
+// Fills and confirms the normal booking drawer (treatment mode), patient notifications off.
+async function bookInDrawer(page, days, time) {
+  await page.getByRole('heading', { name: 'Book Treatment Visit' }).waitFor({ timeout: 15000 })
+  await page.locator('input[type=date]').fill(kampalaDate(days))
+  await page.locator('input[type=time]').fill(time)
+  await page.getByText('Send WhatsApp notification to patient').click()
+}
+// The drawer stays mounted; its treatment heading disappears once it closes.
+const drawerClosed = page => page.getByRole('heading', { name: 'Book Treatment Visit' }).waitFor({ state: 'detached', timeout: 15000 })
+const scheduledVisitId = (page, lastName) => page.evaluate(async name => {
+  const r = await fetch('/api-proxy/pipeline/treatment/scheduling?days=all', { headers: { Authorization: 'Bearer ' + localStorage.getItem('cc_token') } })
+  return (await r.json()).plans.find(p => p.patient.lastName === name)?.nextVisit?.id ?? null
+}, lastName)
+
+// 6. Treatment coordinator books accepted procedures onto the calendar.
+await as('coordinator', '/receptionist/crm/treatment-scheduling', 'Treatment scheduling — coordinator', async (page, snap) => {
+  await waitWorklist(page)
+  check('Scheduling worklist lists accepted, unbooked procedures', await row(page, 'Okello').count() === 1 && await row(page, 'Namubiru').count() === 1)
+  check('Only recorded decisions count; no estimated metrics', await page.getByText('Based only on recorded decisions').isVisible())
+  await snap('scheduling-worklist')
+
+  await row(page, 'Okello').getByRole('button', { name: 'Book visit' }).click()
+  await bookInDrawer(page, 9, '10:00')
+  check('Booking drawer locks the patient and planned service', await page.getByPlaceholder('Search name or phone...').count() === 0)
+  await snap('book-treatment-visit')
+  await page.getByRole('button', { name: 'Confirm Booking' }).click()
+  await drawerClosed(page)
+  await stab(page, 'Scheduled')
+  check('Booked procedure moves to Scheduled with its visit time', await row(page, 'Okello').getByText(/Next:/).first().waitFor({ timeout: 15000 }).then(() => true, () => false))
+  await snap('scheduled')
+
+  await row(page, 'Okello').getByRole('button', { name: 'Book additional visit' }).click()
+  await bookInDrawer(page, 10, '10:00')
+  page.once('dialog', d => d.dismiss())
+  await page.getByRole('button', { name: 'Confirm Booking' }).click()
+  check('A second booking needs explicit additional-visit confirmation', await page.getByText(/already has a booked or unrecorded visit/).first().waitFor({ timeout: 15000 }).then(() => true, () => false))
+  await snap('duplicate-booking-blocked')
+  await page.getByRole('button', { name: 'Cancel', exact: true }).last().click()
+  await drawerClosed(page)
+
+  // The calendar's own cancel action (same API) returns the procedure to the worklist.
+  const visitId = await scheduledVisitId(page, 'Okello')
+  const cancelled = await page.evaluate(async id => (await fetch(`/api-proxy/scheduling/appointments/${id}/status`, {
+    method: 'PATCH', headers: { Authorization: 'Bearer ' + localStorage.getItem('cc_token'), 'Content-Type': 'application/json' },
+    body: JSON.stringify({ status: 'CANCELLED', notify: false }),
+  })).status, visitId)
+  await page.reload(); await waitWorklist(page)
+  check('Cancelled visit returns the procedure to "To book"', cancelled === 200 && await row(page, 'Okello').getByRole('button', { name: 'Book visit' }).count() === 1)
+  await snap('cancelled-returns-to-worklist')
+
+  await stab(page, 'Clarify scope')
+  check('Partial acceptance waits for scope clarification', await row(page, 'Atim').getByText('Clarify accepted scope').count() === 1)
+  await row(page, 'Atim').getByRole('button', { name: 'Clarify scope' }).click()
+  await page.getByPlaceholder(/How the scope was confirmed/).fill('Confirmed with the patient: implant for tooth 21 accepted; whitening not accepted')
+  await snap('clarify-partial-scope')
+  await page.getByRole('button', { name: 'Record scope' }).click()
+  await stab(page, 'To book')
+  const atimReady = await row(page, 'Atim').getByRole('button', { name: 'Book visit' }).waitFor({ timeout: 15000 }).then(() => true, () => false)
+  check('Clarified procedure becomes bookable', atimReady)
+  await row(page, 'Atim').getByRole('button', { name: 'Book visit' }).click()
+  await bookInDrawer(page, 11, '09:00')
+  await page.getByRole('button', { name: 'Confirm Booking' }).click()
+  await drawerClosed(page)
+  await stab(page, 'Scheduled')
+  check('Clarified procedure booked', await row(page, 'Atim').getByText(/Next:/).first().waitFor({ timeout: 15000 }).then(() => true, () => false))
+})
+
+// 7. Front desk without treatment access cannot open scheduling.
+await as('reception', '/receptionist/crm/treatment-scheduling', 'Treatment scheduling — front desk (no access)', async (page, snap) => {
+  check('Front desk without Treatment Pipeline access is redirected from scheduling', !page.url().includes('treatment-scheduling'))
+  await snap('scheduling-front-desk-redirected')
+})
+
+// 8. Dentist sees only their own patients' procedures.
+await as('dentist', '/doctor/reports/treatment-scheduling', 'Treatment scheduling — dentist', async (page, snap) => {
+  await waitWorklist(page)
+  await stab(page, 'All')
+  check('Dentist scheduling view excludes other dentists\' patients', await row(page, 'Auma').count() === 0 && await row(page, 'Atim').count() === 1)
+  await snap('scheduling-dentist-own')
+})
+
+// 9. Administrator sees evidence-based acceptance-to-booking metrics.
+await as('admin', '/crm/treatment-scheduling', 'Treatment scheduling — administrator', async (page, snap) => {
+  await waitWorklist(page)
+  const tile = label => page.locator('div', { has: page.getByText(label, { exact: true }) }).last()
+  check('Recorded acceptance counted from the clarified decision event', (await tile('Recorded acceptances').innerText()).includes('1'))
+  check('Median acceptance-to-booking computed from recorded events', /\d+(\.\d)? days/.test(await tile('Median acceptance → booking').innerText()))
+  check('Seven-day rate is not estimated before seven days of evidence', (await tile('7-day booking rate').innerText()).includes('—'))
+  await snap('scheduling-admin-metrics')
+})
+
 await browser.close()
 const failed = results.filter(r => !r.ok)
-const summary = ['# Priority 1 walkthrough (synthetic data)', '', `${results.length - failed.length}/${results.length} checks passed`, '',
+const summary = ['# Treatment walkthrough: Priority 1 follow-up and Priority 2 scheduling (synthetic data)', '', `${results.length - failed.length}/${results.length} checks passed`, '',
   ...results.map(r => `- ${r.ok ? '✅' : '❌'} ${r.name}`), '', 'Screenshots are numbered in walkthrough order; videos are per role.'].join('\n')
 fs.writeFileSync(path.join(out, 'SUMMARY.md'), summary + '\n')
 console.log(`\nWALKTHROUGH ${failed.length ? 'FAIL' : 'PASS'} ${results.length - failed.length}/${results.length}`)

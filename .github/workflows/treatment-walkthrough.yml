@@ -10,6 +10,11 @@ on:
     paths:
       - 'apps/web/components/crm/TreatmentFollowUp*'
       - 'apps/web/app/**/treatment-followup/**'
+      - 'apps/web/components/crm/TreatmentScheduling*'
+      - 'apps/web/app/**/treatment-scheduling/**'
+      - 'apps/web/components/scheduling/BookingDrawer.tsx'
+      - 'apps/api/src/routes/scheduling.ts'
+      - 'scripts/deploy/rehearse-stage1-on-ledger-schema.sh'
       - 'apps/api/src/routes/pipeline.ts'
       - 'apps/api/src/utils/treatment-*'
       - 'packages/database/prisma/**'
@@ -71,7 +76,7 @@ jobs:
             nohup ./node_modules/.bin/next start -p 3100 > "$RUNNER_TEMP/web.log" 2>&1 &)
           for _ in $(seq 1 60); do curl -sf localhost:4100/health >/dev/null && curl -sf -o /dev/null localhost:3100/login && break; sleep 2; done
           curl -sf localhost:4100/health >/dev/null || { tail -40 "$RUNNER_TEMP/api.log"; exit 1; }
-      - name: Record the walkthrough (5 roles)
+      - name: Record the walkthrough (Priority 1 and 2, 5 roles)
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/pw" && cd "$RUNNER_TEMP/pw" && npm init -y >/dev/null && npm install --silent playwright@1.48.2 >/dev/null

@@ -1,4 +1,4 @@
-import { treatmentBookingEligibility } from '../utils/treatment-booking'
+import { treatmentBookingEligibility, treatmentVisitSummary } from '../utils/treatment-booking'
 import { requiresHistoricalTreatmentReview } from '../utils/treatment-followup'
 import { Router } from 'express'
 import { z } from 'zod'
@@ -307,6 +307,7 @@ const createApptSchema = z.object({
   notes:     z.string().optional(),
   treatmentPlanId: z.string().cuid().optional(),
   treatmentCoordination: z.boolean().optional(),
+  additionalVisit: z.boolean().optional(),       // treatment mode only: staff confirm another visit in the sequence
   notify:    z.boolean().optional(),             // staff toggle — defaults to true (send) when omitted
   allowOverlap: z.boolean().optional(),          // explicit staff override, e.g. an emergency walk-in
 })
@@ -376,29 +377,58 @@ router.post('/appointments', requireAuth, clinicalStaff, validate(createApptSche
       service: true,
     },
   }
-  const appointment = req.body.treatmentCoordination === true
-    ? await prisma.$transaction(async tx => {
-        // Serialize coordination bookings for the same plan. Recheck eligibility
-        // after acquiring the lock; ordinary calendar bookings are unchanged.
-        await tx.$queryRaw`SELECT id FROM treatment_plans WHERE id = ${treatmentPlanId} FOR UPDATE`
-        const plan = await tx.treatmentPlan.findFirst({ where: { id: treatmentPlanId, patientId } })
-        if (!plan || plan.serviceId !== serviceId || !plan.doctorId ||
-            (req.user!.role === 'DOCTOR' && plan.doctorId !== doctorId) ||
-            treatmentBookingEligibility(plan, await requiresHistoricalTreatmentReview(tx, plan)) !== 'eligible') return null
-        const duplicate = await tx.appointment.findFirst({
-          where: { treatmentPlanId, status: { notIn: [...LIVE_BOOKING_EXCLUDED_STATUSES] }, startAt: { lt: end }, endAt: { gt: start } },
-          select: { id: true },
-        })
-        if (duplicate) return null
-        const booked = await tx.appointment.create(createArgs)
-        await tx.treatmentFollowUpEvent.create({ data: {
-          treatmentPlanId: plan.id, actorId: req.user!.id, eventType: 'TREATMENT_APPOINTMENT_BOOKED',
-          newValues: { appointmentId: booked.id, startAt: start.toISOString(), endAt: end.toISOString() },
-        } })
-        return booked
+  let appointment: Awaited<ReturnType<typeof prisma.appointment.create<typeof createArgs>>>
+  if (req.body.treatmentCoordination === true) {
+    // Treatment-coordination mode only; ordinary calendar bookings below are unchanged.
+    const result = await prisma.$transaction(async tx => {
+      // Serialize coordination bookings for the same procedure, then recheck
+      // everything after the lock so two staff members cannot double-book it.
+      await tx.$queryRaw`SELECT id FROM treatment_plans WHERE id = ${treatmentPlanId} FOR UPDATE`
+      const plan = await tx.treatmentPlan.findFirst({ where: { id: treatmentPlanId, patientId } })
+      if (!plan) return { error: 'TREATMENT_NOT_FOUND' as const }
+      if (req.user!.role === 'DOCTOR' && plan.doctorId !== doctorId) return { error: 'TREATMENT_NOT_FOUND' as const }
+      const historical = await requiresHistoricalTreatmentReview(tx, plan)
+      const eligibility = treatmentBookingEligibility(plan, historical)
+      if (eligibility !== 'eligible') return { error: 'TREATMENT_NOT_ELIGIBLE' as const, eligibility }
+      if (!plan.doctorId) return { error: 'TREATMENT_DENTIST_REQUIRED' as const }
+      if (plan.serviceId && plan.serviceId !== serviceId) return { error: 'TREATMENT_SERVICE_MISMATCH' as const }
+      const linked = await tx.appointment.findMany({
+        where: { treatmentPlanId: plan.id },
+        select: { id: true, status: true, startAt: true, endAt: true },
       })
-    : await prisma.appointment.create(createArgs)
-  if (!appointment) { res.status(409).json({ error: 'Treatment booking requires an eligible accepted procedure and a non-duplicate time slot' }); return }
+      const live = linked.filter(a => !(LIVE_BOOKING_EXCLUDED_STATUSES as readonly string[]).includes(a.status))
+      if (live.some(a => a.startAt < end && a.endAt > start)) return { error: 'TREATMENT_DUPLICATE_SLOT' as const }
+      const visits = treatmentVisitSummary(linked)
+      if ((visits.upcoming.length || visits.unrecordedCount) && req.body.additionalVisit !== true) {
+        return { error: 'TREATMENT_ALREADY_SCHEDULED' as const, upcoming: visits.upcoming.length, unrecorded: visits.unrecordedCount }
+      }
+      const booked = await tx.appointment.create(createArgs)
+      await tx.treatmentFollowUpEvent.create({ data: {
+        treatmentPlanId: plan.id, actorId: req.user!.id, eventType: 'TREATMENT_APPOINTMENT_BOOKED',
+        newValues: {
+          appointmentId: booked.id, startAt: start.toISOString(), endAt: end.toISOString(), doctorId, serviceId,
+          visitNumber: visits.attendedCount + visits.upcoming.length + visits.unrecordedCount + 1,
+          additionalVisit: req.body.additionalVisit === true,
+        },
+      } })
+      return { booked }
+    })
+    if (!result.booked) {
+      const code = result.error!
+      const messages: Record<string, string> = {
+        TREATMENT_NOT_FOUND: 'Treatment procedure not found for this patient',
+        TREATMENT_NOT_ELIGIBLE: 'Only an accepted, clinically cleared procedure can be booked. Clarify partial acceptance or complete the dentist review first.',
+        TREATMENT_DENTIST_REQUIRED: 'Record the presenting dentist before booking this procedure',
+        TREATMENT_SERVICE_MISMATCH: 'Book this procedure with its planned service',
+        TREATMENT_DUPLICATE_SLOT: 'This procedure is already booked at an overlapping time',
+        TREATMENT_ALREADY_SCHEDULED: 'This procedure already has a booked or unrecorded visit. Confirm that this is an additional visit in the treatment sequence.',
+      }
+      res.status(code === 'TREATMENT_NOT_FOUND' ? 404 : 409).json({ ...result, code, error: messages[code] }); return
+    }
+    appointment = result.booked
+  } else {
+    appointment = await prisma.appointment.create(createArgs)
+  }
 
   // Auto-sync to Google Calendar (fire-and-forget)
   syncAppointmentToGCal(appointment).catch(() => {})

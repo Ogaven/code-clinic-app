@@ -161,6 +161,7 @@ const ADMIN_NAV: MobileNavConfig = {
               items: [
                 { label: 'Recall',             href: '/crm/recall',             icon: CalendarClock },
                 { label: 'Treatment Follow-up', href: '/crm/treatment-followup', icon: ClipboardList },
+                { label: 'Treatment Scheduling', href: '/crm/treatment-scheduling', icon: CalendarClock },
                 { label: 'Reactivation',        href: '/crm/reactivation',       icon: AlertTriangle },
                 { label: 'Waitlist',            href: '/waitlist',               icon: CalendarDays },
                 { label: 'Reviews',             href: '/crm/reviews',            icon: BadgeCheck },
@@ -256,6 +257,7 @@ const RECEPTIONIST_NAV: MobileNavConfig = {
               items: [
                 { label: 'Recall',             href: '/receptionist/crm/recall',             icon: CalendarClock, permKey: 'patients' },
                 { label: 'Treatment Follow-up', href: '/receptionist/crm/treatment-followup', icon: ClipboardList, permKey: 'patients' },
+                { label: 'Treatment Scheduling', href: '/receptionist/crm/treatment-scheduling', icon: CalendarClock, permKey: 'patients' },
                 { label: 'Reactivation',        href: '/receptionist/crm/reactivation',       icon: AlertTriangle, permKey: 'patients' },
                 { label: 'Waitlist',            href: '/receptionist/waitlist',               icon: CalendarDays,  permKey: 'patients' },
               ],

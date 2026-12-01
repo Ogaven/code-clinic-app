@@ -1,0 +1,274 @@
+import { randomUUID } from 'node:crypto'
+import type { Server } from 'node:http'
+import type { AddressInfo } from 'node:net'
+import express from 'express'
+import jwt from 'jsonwebtoken'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
+
+// Priority 2 verification against real PostgreSQL: the treatment-coordination
+// booking transaction (row lock, recheck, duplicate prevention), the derived
+// worklist after cancel/reschedule/attended visits, evidence-only metrics and
+// role permissions. Synthetic fixtures only, in the disposable CI database.
+const isolatedUrl = process.env.CRM_INTEGRATION_DATABASE_URL
+if (isolatedUrl) {
+  const db = new URL(isolatedUrl)
+  if (!['localhost', '127.0.0.1'].includes(db.hostname) || db.pathname !== '/codeclinic_ci_integration') {
+    throw new Error('Treatment scheduling verification requires the disposable local integration database')
+  }
+}
+
+vi.mock('../lib/prisma', async () => {
+  const { PrismaClient } = await import('@prisma/client')
+  const url = process.env.CRM_INTEGRATION_DATABASE_URL
+  return { prisma: new PrismaClient(url ? { datasources: { db: { url } } } : undefined) }
+})
+vi.mock('../lib/tokenBlacklist', () => ({ isTokenBlacklisted: async () => false }))
+// No calendar, WhatsApp, push, CRM automation or notification side effects.
+vi.mock('../services/gcal', () => ({ syncAppointmentToGCal: vi.fn(async () => {}) }))
+vi.mock('../ai-suite/notifications/notification.service', () => ({ sendAppointmentNotification: vi.fn(async () => {}) }))
+vi.mock('../ai-suite/whatsapp/whatsapp.service', () => ({ sendWhatsAppMessage: vi.fn(async () => {}), sendWhatsAppTemplate: vi.fn(async () => {}) }))
+vi.mock('../services/push.service', () => ({ sendPushToUser: vi.fn(async () => {}) }))
+vi.mock('../services/notification.service', () => ({ notifyUsers: vi.fn(async () => {}) }))
+vi.mock('../services/audit.service', () => ({ logAudit: vi.fn(async () => {}) }))
+vi.mock('../crm-automation/patient-tags.service', () => ({ recordVisitFlag: vi.fn(async () => {}), syncTreatmentPlanStatusFromPipeline: vi.fn(async () => {}) }))
+vi.mock('../crm-automation/waitlist.service', () => ({ notifyWaitlistForOpenSlot: vi.fn(async () => ({})), notifyReceptionIfWaitlistUnfilled: vi.fn(async () => {}) }))
+vi.mock('../crm-automation/review-request.service', () => ({ scheduleReviewRequest: vi.fn(async () => {}) }))
+vi.mock('../crm-automation/lead-patient-link.service', () => ({
+  checkAndConvertLeadOnBooking: vi.fn(async () => {}), checkAndConvertLeadOnTreatmentStart: vi.fn(async () => {}), checkAndConvertLeadsForPatients: vi.fn(async () => {}),
+}))
+vi.mock('../crm-automation/automation-events.service', () => ({ exitActiveEnrollments: vi.fn(async () => {}) }))
+
+import { prisma } from '../lib/prisma'
+import pipeline from '../routes/pipeline'
+import scheduling from '../routes/scheduling'
+
+const cuid = () => 'c' + randomUUID().replace(/-/g, '').slice(0, 24)
+const DAY = 86_400_000
+
+describe.skipIf(!isolatedUrl)('treatment scheduling with signed staff tokens and PostgreSQL', () => {
+  const roles = { admin: 'ADMIN', receptionist: 'RECEPTIONIST', blockedReceptionist: 'RECEPTIONIST', dentist: 'DOCTOR', otherDentist: 'DOCTOR', accounts: 'ACCOUNTS' } as const
+  type Staff = keyof typeof roles
+  const users = new Map<Staff, string>()
+  const patientId = randomUUID()
+  const plans = { accepted: cuid(), race: cuid(), partial: cuid(), held: cuid(), deferred: cuid(), onHold: cuid(), noDentist: cuid(), sequence: cuid(), otherDentist: cuid() }
+  let doctorId = ''
+  let otherDoctorId = ''
+  let serviceId = ''
+  let server: Server
+  // Distinct future slots for a dedicated synthetic dentist (no calendar conflicts).
+  let slot = 0
+  const nextSlot = (minutes = 60) => {
+    const day = new Date(Date.now() + (40 + slot++) * DAY)
+    const startAt = new Date(Date.UTC(day.getUTCFullYear(), day.getUTCMonth(), day.getUTCDate(), 6, 0))
+    return { startAt: startAt.toISOString(), endAt: new Date(startAt.getTime() + minutes * 60_000).toISOString() }
+  }
+
+  beforeAll(async () => {
+    for (const [key, role] of Object.entries(roles) as [Staff, typeof roles[Staff]][]) {
+      const user = await prisma.user.create({
+        data: { email: `${randomUUID()}@example.invalid`, firstName: 'Synthetic', lastName: key, role, passwordHash: 'disabled-fixture' },
+      })
+      users.set(key, user.id)
+    }
+    doctorId = (await prisma.doctor.create({ data: { userId: users.get('dentist')! } })).id
+    otherDoctorId = (await prisma.doctor.create({ data: { userId: users.get('otherDentist')! } })).id
+    serviceId = (await prisma.service.create({ data: { name: `Synthetic procedure ${randomUUID()}`, priceUGX: 0, durationMins: 60 } })).id
+    await prisma.patient.create({ data: { id: patientId, firstName: 'Synthetic', lastName: 'Scheduling fixture', phone: '0000000000' } })
+    const base = { patientId, doctorId, serviceId, status: 'Planned' }
+    await prisma.treatmentPlan.createMany({ data: [
+      { ...base, id: plans.accepted },
+      { ...base, id: plans.race },
+      { ...base, id: plans.partial, patientDecision: 'Partially Accepted', decisionReason: 'Patient accepted the first stage only' },
+      { ...base, id: plans.held, patientDecision: 'Accepted', clinicalReviewRequired: true },
+      { ...base, id: plans.deferred, patientDecision: 'Deferred', decisionReason: 'Travelling' },
+      { ...base, id: plans.onHold, patientDecision: 'Accepted', status: 'On Hold' },
+      { ...base, id: plans.noDentist, patientDecision: 'Accepted', doctorId: null },
+      { ...base, id: plans.sequence, patientDecision: 'Accepted', status: 'In Progress' },
+      { ...base, id: plans.otherDentist, patientDecision: 'Accepted', doctorId: otherDoctorId },
+    ] })
+    const app = express()
+    app.use(express.json())
+    app.use('/pipeline', pipeline)
+    app.use('/scheduling', scheduling)
+    await new Promise<void>(done => { server = app.listen(0, '127.0.0.1', done) })
+    base_ = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
+  })
+  let base_ = ''
+
+  afterAll(async () => {
+    if (server) await new Promise<void>((done, reject) => server.close(error => error ? reject(error) : done()))
+    const planIds = Object.values(plans)
+    await prisma.treatmentFollowUpEvent.deleteMany({ where: { treatmentPlanId: { in: planIds } } })
+    await prisma.appointment.deleteMany({ where: { patientId } })
+    await prisma.patientActivity.deleteMany({ where: { patientId } })
+    await prisma.patient.deleteMany({ where: { id: patientId } })
+    await prisma.service.deleteMany({ where: { id: serviceId } })
+    const ids = [...users.values()]
+    await prisma.auditLog.deleteMany({ where: { userId: { in: ids } } })
+    await prisma.doctor.deleteMany({ where: { userId: { in: ids } } })
+    await prisma.user.deleteMany({ where: { id: { in: ids } } })
+    await prisma.$disconnect()
+  })
+
+  function request(staff: Staff | null, path: string, method = 'GET', body?: object) {
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' }
+    if (staff) {
+      headers.Authorization = 'Bearer ' + jwt.sign({
+        id: users.get(staff), role: roles[staff], firstName: 'Synthetic', lastName: staff,
+        ...(staff === 'blockedReceptionist' ? { permissions: JSON.stringify({ treatmentPipeline: false }) } : {}),
+      }, process.env.JWT_SECRET!, { expiresIn: '5m' })
+    }
+    return fetch(base_ + path, { method, headers, body: body ? JSON.stringify(body) : undefined })
+  }
+  const book = (staff: Staff, treatmentPlanId: string, extra: object = {}) =>
+    request(staff, '/scheduling/appointments', 'POST', {
+      patientId, doctorId, serviceId, treatmentPlanId, treatmentCoordination: true, notify: false, ...nextSlot(), ...extra,
+    })
+  type Row = { id: string; state: string; nextVisit: { id: string; startAt: string } | null; attendedVisits: number; patient: { firstName: string } }
+  type Worklist = { plans: Row[]; counts: Record<string, number>; metrics: Record<string, number | null> }
+  const worklist = async (staff: Staff = 'admin') => {
+    const response = await request(staff, '/pipeline/treatment/scheduling?days=all')
+    expect(response.status).toBe(200)
+    return await response.json() as Worklist
+  }
+  const stateOf = async (planId: string, staff: Staff = 'admin') => (await worklist(staff)).plans.find(p => p.id === planId)?.state
+
+  it('enforces role permissions on the worklist and on treatment booking', async () => {
+    expect((await request(null, '/pipeline/treatment/scheduling')).status).toBe(401)
+    expect((await request('accounts', '/pipeline/treatment/scheduling')).status).toBe(403)
+    expect((await request('blockedReceptionist', '/pipeline/treatment/scheduling')).status).toBe(403)
+    expect((await request('receptionist', '/pipeline/treatment/scheduling')).status).toBe(200)
+    expect((await book('blockedReceptionist', plans.otherDentist, { doctorId: otherDoctorId })).status).toBe(403)
+    expect((await book('accounts', plans.otherDentist, { doctorId: otherDoctorId })).status).toBe(403)
+    // A dentist sees and books only their own patients' procedures.
+    const dentistView = await worklist('dentist')
+    expect(dentistView.plans.some(p => p.id === plans.otherDentist)).toBe(false)
+    expect(dentistView.plans.some(p => p.id === plans.sequence)).toBe(true)
+    expect((await book('dentist', plans.otherDentist)).status).toBe(404)
+    expect(await prisma.appointment.count({ where: { treatmentPlanId: plans.otherDentist } })).toBe(0)
+  })
+
+  it('lists only recorded acceptances and preserves holds, deferrals and inactive cases', async () => {
+    const view = await worklist()
+    const ids = new Set(view.plans.map(p => p.id))
+    expect(ids.has(plans.accepted)).toBe(false) // no recorded decision yet
+    expect(ids.has(plans.deferred)).toBe(false)
+    expect(ids.has(plans.onHold)).toBe(false)
+    expect(view.plans.find(p => p.id === plans.partial)?.state).toBe('scope-required')
+    expect(view.plans.find(p => p.id === plans.held)?.state).toBe('review-required')
+    expect(view.plans.find(p => p.id === plans.noDentist)?.state).toBe('dentist-required')
+    for (const planId of [plans.accepted, plans.partial, plans.held, plans.deferred, plans.onHold]) {
+      const response = await book('admin', planId)
+      expect(response.status).toBe(409)
+      expect((await response.json() as { code: string }).code).toBe('TREATMENT_NOT_ELIGIBLE')
+    }
+    const missingDentist = await book('admin', plans.noDentist)
+    expect((await missingDentist.json() as { code: string }).code).toBe('TREATMENT_DENTIST_REQUIRED')
+    expect(await prisma.appointment.count({ where: { patientId } })).toBe(0)
+    expect(await prisma.treatmentPlan.findUnique({ where: { id: plans.noDentist }, select: { doctorId: true } })).toEqual({ doctorId: null })
+  })
+
+  it('books a clarified partial acceptance only after its scope is recorded', async () => {
+    const plan = await prisma.treatmentPlan.findUniqueOrThrow({ where: { id: plans.partial } })
+    const clarified = await request('receptionist', `/pipeline/treatment/${plans.partial}/coordination`, 'PATCH', {
+      patientDecision: 'Accepted', decisionReason: 'Scope clarified: patient accepted this procedure', expectedUpdatedAt: plan.updatedAt.toISOString(),
+    })
+    expect(clarified.status).toBe(200)
+    expect(await stateOf(plans.partial)).toBe('ready-to-book')
+    const booked = await book('receptionist', plans.partial)
+    expect(booked.status).toBe(201)
+    expect(await stateOf(plans.partial)).toBe('scheduled')
+  })
+
+  it('serializes concurrent bookings of the same procedure so exactly one succeeds', async () => {
+    const plan = await prisma.treatmentPlan.findUniqueOrThrow({ where: { id: plans.race } })
+    expect((await request('admin', `/pipeline/treatment/${plans.race}/coordination`, 'PATCH', {
+      patientDecision: 'Accepted', expectedUpdatedAt: plan.updatedAt.toISOString(),
+    })).status).toBe(200)
+    // Different staff, different free slots, all at once.
+    const responses = await Promise.all(Array.from({ length: 6 }, (_, i) => book(i % 2 ? 'receptionist' : 'admin', plans.race)))
+    const statuses = responses.map(r => r.status).sort()
+    expect(statuses).toEqual([201, 409, 409, 409, 409, 409])
+    const codes = await Promise.all(responses.filter(r => r.status === 409).map(async r => (await r.json() as { code: string }).code))
+    expect(new Set(codes)).toEqual(new Set(['TREATMENT_ALREADY_SCHEDULED']))
+    expect(await prisma.appointment.count({ where: { treatmentPlanId: plans.race } })).toBe(1)
+    expect(await prisma.treatmentFollowUpEvent.count({ where: { treatmentPlanId: plans.race, eventType: 'TREATMENT_APPOINTMENT_BOOKED' } })).toBe(1)
+
+    // Even with "additional visit" confirmed, simultaneous requests for the
+    // same slot cannot both be linked to the procedure.
+    const sameSlot = nextSlot()
+    const otherDoctorSlot = await Promise.all([
+      book('admin', plans.race, { ...sameSlot, additionalVisit: true }),
+      book('receptionist', plans.race, { ...sameSlot, additionalVisit: true, doctorId: otherDoctorId }),
+    ])
+    expect(otherDoctorSlot.map(r => r.status).sort()).toEqual([201, 409])
+    expect(await prisma.appointment.count({ where: { treatmentPlanId: plans.race } })).toBe(2)
+  })
+
+  it('returns cancelled visits to the worklist and keeps rescheduled visits booked', async () => {
+    const plan = await prisma.treatmentPlan.findUniqueOrThrow({ where: { id: plans.accepted } })
+    expect((await request('admin', `/pipeline/treatment/${plans.accepted}/coordination`, 'PATCH', {
+      patientDecision: 'Accepted', expectedUpdatedAt: plan.updatedAt.toISOString(),
+    })).status).toBe(200)
+    const first = await book('admin', plans.accepted)
+    expect(first.status).toBe(201)
+    const appointment = await first.json() as { id: string }
+    expect(await stateOf(plans.accepted)).toBe('scheduled')
+
+    const moved = nextSlot()
+    expect((await request('receptionist', `/scheduling/appointments/${appointment.id}`, 'PATCH', { ...moved, notify: false })).status).toBe(200)
+    const afterReschedule = (await worklist()).plans.find(p => p.id === plans.accepted)!
+    expect(afterReschedule.state).toBe('scheduled')
+    expect(new Date(afterReschedule.nextVisit!.startAt).toISOString()).toBe(moved.startAt)
+
+    expect((await request('receptionist', `/scheduling/appointments/${appointment.id}/status`, 'PATCH', { status: 'CANCELLED', notify: false })).status).toBe(200)
+    expect(await stateOf(plans.accepted)).toBe('ready-to-book')
+    expect((await book('admin', plans.accepted)).status).toBe(201)
+    expect(await stateOf(plans.accepted)).toBe('scheduled')
+  })
+
+  it('supports multi-visit sequences without duplicate bookings', async () => {
+    // An attended first visit (recorded in the past by the clinic).
+    const past = new Date(Date.now() - 3 * DAY)
+    await prisma.appointment.create({ data: {
+      patientId, doctorId, serviceId, treatmentPlanId: plans.sequence, status: 'COMPLETED', createdById: users.get('admin')!,
+      startAt: past, endAt: new Date(past.getTime() + 60 * 60_000),
+    } })
+    const before = (await worklist()).plans.find(p => p.id === plans.sequence)!
+    expect(before).toMatchObject({ state: 'next-visit', attendedVisits: 1 })
+    const second = await book('dentist', plans.sequence)
+    expect(second.status).toBe(201)
+    expect(await stateOf(plans.sequence)).toBe('scheduled')
+    const event = await prisma.treatmentFollowUpEvent.findFirstOrThrow({ where: { treatmentPlanId: plans.sequence, eventType: 'TREATMENT_APPOINTMENT_BOOKED' } })
+    expect(event.newValues).toMatchObject({ visitNumber: 2, additionalVisit: false })
+    // A third visit needs explicit confirmation; then it is allowed.
+    const unconfirmed = await book('dentist', plans.sequence)
+    expect(unconfirmed.status).toBe(409)
+    expect((await unconfirmed.json() as { code: string }).code).toBe('TREATMENT_ALREADY_SCHEDULED')
+    expect((await book('dentist', plans.sequence, { additionalVisit: true })).status).toBe(201)
+    expect(await prisma.appointment.count({ where: { treatmentPlanId: plans.sequence, status: { not: 'CANCELLED' } } })).toBe(3)
+  })
+
+  it('leaves ordinary appointment booking unchanged', async () => {
+    const response = await request('receptionist', '/scheduling/appointments', 'POST', { patientId, doctorId, serviceId, notify: false, ...nextSlot() })
+    expect(response.status).toBe(201)
+    const appointment = await response.json() as { id: string; treatmentPlanId: string | null }
+    expect(appointment.treatmentPlanId).toBeNull()
+    const events = await prisma.treatmentFollowUpEvent.count({ where: { newValues: { path: ['appointmentId'], equals: appointment.id } } })
+    expect(events).toBe(0)
+  })
+
+  it('reports booking metrics from recorded events only', async () => {
+    const view = await worklist()
+    // Acceptances recorded in this test run: partial (clarified), race, accepted.
+    expect(view.metrics.acceptedRecorded).toBeGreaterThanOrEqual(3)
+    // None of them is seven days old, so the seven-day rate is not invented.
+    const own = await worklist('dentist')
+    expect(own.metrics.maturedForSevenDayRate).toBe(0)
+    expect(own.metrics.sevenDayBookingRatePct).toBeNull()
+    expect(own.metrics.bookedAfterAcceptance).toBe(3)
+    expect(own.metrics.medianDaysAcceptanceToBooking).toBe(0)
+    // Patient details stay in the response body for staff, not in logs.
+    expect(own.plans.every(p => typeof p.patient.firstName === 'string')).toBe(true)
+  })
+})
