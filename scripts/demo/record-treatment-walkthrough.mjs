@@ -164,7 +164,14 @@ async function bookInDrawer(page, days, time) {
   await page.getByText('Send WhatsApp notification to patient').click()
 }
 // The drawer stays mounted; its treatment heading disappears once it closes.
-const drawerClosed = page => page.getByRole('heading', { name: 'Book Treatment Visit' }).waitFor({ state: 'detached', timeout: 15000 })
+const drawerClosed = async page => {
+  try { await page.getByRole('heading', { name: 'Book Treatment Visit' }).waitFor({ state: 'detached', timeout: 15000 }) }
+  catch (error) {
+    // Booking errors carry codes and messages only, never patient details.
+    console.log('Drawer error:', await page.locator('.bg-red-50').first().innerText().catch(() => 'none shown'))
+    throw error
+  }
+}
 const scheduledVisitId = (page, lastName) => page.evaluate(async name => {
   const r = await fetch('/api-proxy/pipeline/treatment/scheduling?days=all', { headers: { Authorization: 'Bearer ' + localStorage.getItem('cc_token') } })
   return (await r.json()).plans.find(p => p.patient.lastName === name)?.nextVisit?.id ?? null
