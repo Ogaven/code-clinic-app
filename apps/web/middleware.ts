@@ -62,6 +62,8 @@ const ROUTE_FEATURE: Array<[string, string]> = [
   // 'leads' permission — see ReceptionistTopBar.tsx/mobileNav.ts for why no
   // new permission key was invented for it.
   ['/receptionist/crm',                                      'leads'],
+  // Treatment follow-up also requires the permission its API enforces.
+  ['/receptionist/crm/treatment-followup',                   'treatmentPipeline'],
   ['/receptionist/flow',                                     'liveFlow'],
   ['/receptionist/ai-suite/inbox',                           'aiSuiteInbox'],
   ['/receptionist/ai-suite/escalations',                     'aiSuiteInbox'],

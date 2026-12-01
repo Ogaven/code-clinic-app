@@ -215,6 +215,30 @@ export function deriveTreatmentPlanStatusFromStages(stages: string[]): string {
   return 'NONE'
 }
 
+// Stage 1 treatment coordination: a staff-recorded patient decision or an
+// active dentist clinical hold overrides the stage for automated outreach.
+// Declined counts as Declined. Deferred (contact only at a patient-agreed
+// time, arranged manually) and clinically held plans stay open for staff
+// worklists as PROPOSED but can never produce INCOMPLETE, which is the tag
+// that enrols the automated treatment follow-up WhatsApp sequence.
+export interface TreatmentPlanTagSource {
+  stage: string
+  patientDecision?: string | null
+  clinicalReviewRequired?: boolean | null
+}
+
+export function deriveTreatmentPlanStatusFromPlans(plans: TreatmentPlanTagSource[]): string {
+  return deriveTreatmentPlanStatusFromStages(plans.map(plan => {
+    if (plan.patientDecision === 'Declined') return 'Declined'
+    if ((plan.patientDecision === 'Deferred' || plan.clinicalReviewRequired) && plan.stage === TREATMENT_INCOMPLETE_STAGE) {
+      return TREATMENT_PROPOSED_STAGES[1]
+    }
+    return plan.stage
+  }))
+}
+
+const TREATMENT_TAG_PLAN_SELECT = { stage: true, patientDecision: true, clinicalReviewRequired: true } as const
+
 // Called synchronously (fire-and-forget from the route's perspective) right
 // after any TreatmentPlan stage/status write in routes/pipeline.ts, and as a
 // nightly safety net in runDailyPatientTagDerivation below for any plan
@@ -224,11 +248,11 @@ export function deriveTreatmentPlanStatusFromStages(stages: string[]): string {
 // exactly like a manual edit would.
 export async function syncTreatmentPlanStatusFromPipeline(patientId: string): Promise<void> {
   const [plans, patient] = await Promise.all([
-    prisma.treatmentPlan.findMany({ where: { patientId }, select: { stage: true } }),
+    prisma.treatmentPlan.findMany({ where: { patientId }, select: TREATMENT_TAG_PLAN_SELECT }),
     prisma.patient.findUnique({ where: { id: patientId }, select: { treatmentPlanStatus: true } }),
   ])
   if (!patient) return
-  const newStatus = deriveTreatmentPlanStatusFromStages(plans.map(p => p.stage))
+  const newStatus = deriveTreatmentPlanStatusFromPlans(plans)
   if (newStatus !== patient.treatmentPlanStatus) {
     await applyPatientTagUpdate(patientId, { treatmentPlanStatus: newStatus as any }, null)
   }
@@ -312,7 +336,7 @@ export async function runDailyPatientTagDerivation(): Promise<{ scanned: number;
     // status write. This only catches a plan that changed through some other
     // path, mirroring how recall/balance already have both a real-time
     // trigger elsewhere AND this nightly recomputation.
-    const plans = await prisma.treatmentPlan.findMany({ where: { patientId: p.id }, select: { stage: true } })
+    const plans = await prisma.treatmentPlan.findMany({ where: { patientId: p.id }, select: TREATMENT_TAG_PLAN_SELECT })
 
     const newRecallStatus = computeRecallStatus(p.recallInterval, lastCompletedHygiene?.startAt ?? null, now)
     const newBalanceStatus = p.accountBalance > 0 ? 'OWING' : 'CURRENT'
@@ -320,7 +344,7 @@ export async function runDailyPatientTagDerivation(): Promise<{ scanned: number;
     const daysSinceCreated = Math.floor((now.getTime() - p.createdAt.getTime()) / 86_400_000)
     const newLifecycleStage = daysSinceCreated <= 90 ? 'NEW' : 'ESTABLISHED'
     const newValueTier = p.treatmentTypes.some(t => t === 'ORTHO' || t === 'IMPLANT') ? 'HIGH_VALUE' : 'STANDARD'
-    const newTreatmentPlanStatus = deriveTreatmentPlanStatusFromStages(plans.map(pl => pl.stage))
+    const newTreatmentPlanStatus = deriveTreatmentPlanStatusFromPlans(plans)
 
     const updates: PatientTagUpdateInput = {}
     if (newRecallStatus !== p.recallStatus) updates.recallStatus = newRecallStatus as any

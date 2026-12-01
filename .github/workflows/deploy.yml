@@ -46,11 +46,16 @@ jobs:
         id: classify
         env:
           DEPLOY_SERVER: ${{ env.DEPLOY_USER }}@${{ env.DEPLOY_HOST }}
+          STAGE1_RELEASE_APPROVED_SHA: ${{ vars.STAGE1_RELEASE_APPROVED_SHA }}
         run: |
           set -e
           OUT=$(bash scripts/deploy/classify.sh) || { echo "$OUT"; echo "Classification failed — fail closed, nothing will deploy."; exit 1; }
           echo "$OUT"
           eval "$OUT"
+          # Stage 1 requires a separately verified database migration before any
+          # API/web rollout. A warning alone is insufficient for clinical data.
+          # Check against the deployed API SHA, not just the previous Git commit.
+          bash scripts/deploy/stage1-release-guard.sh "$API_SHA_PREV" "$TARGET_SHA"
           echo "target_sha=$TARGET_SHA" >> "$GITHUB_OUTPUT"
           echo "classification=$CLASSIFICATION" >> "$GITHUB_OUTPUT"
           echo "api_changed=$API_CHANGED" >> "$GITHUB_OUTPUT"

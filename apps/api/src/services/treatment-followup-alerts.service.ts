@@ -102,7 +102,7 @@ export async function checkAndSendTreatmentFollowUpAlerts(): Promise<void> {
     })
 
     for (const plan of plans) {
-      if (!plan.followUpAt) continue
+      if (!plan.followUpAt || plan.clinicalReviewRequired || plan.patientDecision === 'Declined' || plan.patientDecision === 'Deferred') continue
       const alertType = bucketFollowUp(plan.followUpAt, today)
       if (!alertType) continue
 
