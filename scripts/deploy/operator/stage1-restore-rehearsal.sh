@@ -31,9 +31,13 @@ git archive "$deployed" packages/database/prisma | tar -x -C "$work/base"
 git archive "$sha" packages/database/prisma | tar -x -C "$work/review"
 prisma=$ROOT/packages/database/node_modules/.bin/prisma
 stage1=(20261026102000_treatment_stage1_coordination 20261130130000_treatment_followup_audit_retention 20261130140000_treatment_deferred_contact)
-# DDL only: comment lines (dump headers with server build strings, TOC notes) and
-# blank lines carry no schema and are dropped before any comparison.
-ddl() { sed -E '/^\\(un)?restrict[[:space:]]/d; /^--/d; /^[[:space:]]*$/d'; }
+# DigitalOcean's managed PostgreSQL adds a vendor-only column option, pg_attver,
+# that stock PostgreSQL rejects (it aborts the whole CREATE TABLE). Exactly this
+# statement form is removed and counted; any other pg_attver use is not.
+attver_re='^ALTER TABLE ONLY [^ ]+ ALTER COLUMN [^ ]+ SET \(pg_attver=[0-9]+\);$'
+# DDL only: comment lines (dump headers with server build strings, TOC notes),
+# blank lines and the vendor option above are dropped before any comparison.
+ddl() { sed -E '/^\\(un)?restrict[[:space:]]/d; /^--/d; /^[[:space:]]*$/d' | { grep -vE "$attver_re" || true; }; }
 fp() { pg_dump --schema-only --no-owner --no-privileges "$@" | ddl; }
 health() {
   [[ $HEALTH_URL == skip ]] && { echo "PROD_HEALTH_$1=OK (skipped in self-test)"; return; }
@@ -109,15 +113,23 @@ guard
 echo "TARGET_SERVER_VERSION=$(psql -XAtc 'SHOW server_version')"
 
 # 4. Restore, then verify it completely. Unknown restore errors are failures.
-nice -n 19 pg_restore --no-owner --no-privileges -d "$PGDATABASE" "$dump" 2> "$work/restore.log" || true
+# Table definitions go through psql with only the vendor option removed; data,
+# indexes and constraints are then restored by pg_restore. Errors from both count.
+pg_restore --section=pre-data --no-owner --no-privileges -f "$work/pre-data.sql" "$dump"
+vendor=$(grep -cE "$attver_re" "$work/pre-data.sql" || true)
+grep -vE "$attver_re" "$work/pre-data.sql" > "$work/pre-data-restore.sql" || true
+echo "VENDOR_COLUMN_OPTIONS_REMOVED pg_attver=$vendor"
+nice -n 19 psql -X -q -v ON_ERROR_STOP=0 -f "$work/pre-data-restore.sql" > /dev/null 2> "$work/restore.log" || true
+guard
+nice -n 19 pg_restore --section=data --section=post-data --no-owner --no-privileges -d "$PGDATABASE" "$dump" 2>> "$work/restore.log" || true
 guard
 benign='schema "public" already exists'
-grep -E 'pg_restore: error:' "$work/restore.log" > "$work/restore-errors.txt" || true
+grep -E 'pg_restore: error:|^psql:.*: ERROR:' "$work/restore.log" > "$work/restore-errors.txt" || true
 unknown=$(grep -vF "$benign" "$work/restore-errors.txt" || true)
 echo "RESTORE_ERRORS total=$(wc -l < "$work/restore-errors.txt" | tr -d ' ') unknown=$(grep -c . <<<"$unknown" || true)"
 if [[ -n $unknown ]]; then
   echo '-- restore errors (sealed; DDL messages only) --'
-  grep -A2 -E 'pg_restore: error:' "$work/restore.log" | grep -vE '^--$' | head -60 | cut -c1-300 || true
+  grep -A2 -E 'pg_restore: error:|^psql:.*: ERROR:' "$work/restore.log" | grep -vE '^--$|^CONTEXT: +COPY' | head -60 | cut -c1-300 || true
   result RESTORE_ERRORS_CLASSIFIED FAIL
 else result RESTORE_ERRORS_CLASSIFIED PASS; fi
 fp > "$work/restored-schema.sql"

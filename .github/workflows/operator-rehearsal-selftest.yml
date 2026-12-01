@@ -77,7 +77,14 @@ jobs:
           # Like the real backup: taken just before the latest migration was applied.
           psql "$PROD" -q -c 'ALTER TABLE ai_usage_logs DROP COLUMN provider, DROP COLUMN workload, DROP COLUMN "durationMs"'
           sudo install -d -m 700 "$RT" "$RT/codeclinic-migration.OK" "$RT/codeclinic-migration.BADROLE"
-          pg_dump -Fc "$PROD" | sudo tee "$RT/codeclinic-migration.OK/production.dump" >/dev/null
+          # DigitalOcean adds a vendor column option (pg_attver) that stock PostgreSQL rejects.
+          # Imitate it: dump uncompressed with a real option, then swap in the same-length vendor text.
+          psql "$PROD" -q -c 'ALTER TABLE _prisma_migrations ALTER COLUMN logs SET (n_distinct=-0.5)'
+          pg_dump -Fc -Z0 "$PROD" > "$RUNNER_TEMP/ok.dump"
+          psql "$PROD" -q -c 'ALTER TABLE _prisma_migrations ALTER COLUMN logs RESET (n_distinct)'
+          perl -0777 -pi -e 's/n_distinct=-0\.5/pg_attver=12345/g' "$RUNNER_TEMP/ok.dump"
+          pg_restore --schema-only -f - "$RUNNER_TEMP/ok.dump" | grep -c 'SET (pg_attver=12345);$'
+          sudo cp "$RUNNER_TEMP/ok.dump" "$RT/codeclinic-migration.OK/production.dump"
           # A backup containing an object that names a role the rehearsal cluster lacks.
           psql "$SUPER/postgres" -q -c 'CREATE DATABASE badrole TEMPLATE defaultdb OWNER doadmin'
           psql "$SUPER/badrole" -q -c 'ALTER TABLE patients ENABLE ROW LEVEL SECURITY' -c 'CREATE POLICY reporting_read ON patients FOR SELECT TO clinic_reporting USING (true)'
@@ -96,7 +103,7 @@ jobs:
           sudo env PATH="$PATH" CODECLINIC_ROOT="$PWD" CODECLINIC_BACKUP_ROOT="$RT" CODECLINIC_HEALTH_URL=skip \
             bash scripts/deploy/operator/stage1-restore-rehearsal.sh "$(git rev-parse HEAD)" host codeclinic-migration.OK > case1.txt 2>&1 || rc=$?
           cat case1.txt
-          [[ $rc == 0 ]] && grep -q '^STAGE1_RESTORE_REHEARSAL=PASS' case1.txt && grep -q '^CLEANUP_VERIFIED=PASS' case1.txt || { echo "CASE CHECK FAILED"; exit 1; }
+          [[ $rc == 0 ]] && grep -q '^VENDOR_COLUMN_OPTIONS_REMOVED pg_attver=1$' case1.txt && grep -q '^STAGE1_RESTORE_REHEARSAL=PASS' case1.txt && grep -q '^CLEANUP_VERIFIED=PASS' case1.txt || { echo "CASE CHECK FAILED"; exit 1; }
           for k in RESTORE_ERRORS_CLASSIFIED RESTORE_SCHEMA_FIDELITY RESTORE_DATA_COMPLETE RESTORE_SEQUENCES RESTORE_CONSTRAINTS_VALID \
                    RESTORE_INDEXES_VALID EXTENSIONS_MATCH RESTORE_VERIFIED LEDGER_MATCHES_PRODUCTION SCHEMA_MATCHES_PRODUCTION STAGE1_LEDGER \
                    DRIFT_CHECK ROW_COUNTS_UNCHANGED NO_FABRICATED_HISTORY HISTORY_UPDATE_BLOCKED HISTORY_DELETE_BLOCKED \
