@@ -1,3 +1,5 @@
+import { treatmentBookingEligibility } from '../utils/treatment-booking'
+import { requiresHistoricalTreatmentReview } from '../utils/treatment-followup'
 import { Router } from 'express'
 import { z } from 'zod'
 import type { PrismaClient } from '@prisma/client'
@@ -304,6 +306,7 @@ const createApptSchema = z.object({
   endAt:     z.string().datetime().optional(),   // client-selected duration; use when provided
   notes:     z.string().optional(),
   treatmentPlanId: z.string().cuid().optional(),
+  treatmentCoordination: z.boolean().optional(),
   notify:    z.boolean().optional(),             // staff toggle — defaults to true (send) when omitted
   allowOverlap: z.boolean().optional(),          // explicit staff override, e.g. an emergency walk-in
 })
@@ -319,6 +322,15 @@ router.post('/appointments', requireAuth, clinicalStaff, validate(createApptSche
   const service = await prisma.service.findUnique({ where: { id: serviceId } })
   if (!service) { res.status(404).json({ error: 'Service not found' }); return }
 
+  if (req.body.treatmentCoordination === true) {
+    if (!treatmentPlanId) { res.status(400).json({ error: 'Treatment plan required' }); return }
+    if (!['ADMIN', 'DOCTOR', 'RECEPTIONIST'].includes(req.user!.role)) { res.status(403).json({ error: 'Access denied' }); return }
+    if (req.user!.role === 'RECEPTIONIST') {
+      try { if (JSON.parse(req.user!.permissions || '{}')?.treatmentPipeline === false) { res.status(403).json({ error: 'Access denied' }); return } }
+      catch { res.status(403).json({ error: 'Access denied' }); return }
+    }
+  }
+
   // A treatment link is optional, but when supplied it must belong to this
   // patient. Never infer a link from "same patient" or service name.
   if (treatmentPlanId) {
@@ -332,6 +344,8 @@ router.post('/appointments', requireAuth, clinicalStaff, validate(createApptSche
   const end = endAtStr
     ? new Date(endAtStr)
     : new Date(start.getTime() + service.durationMins * 60_000)
+
+  if (req.body.treatmentCoordination === true && (end <= start || start <= new Date())) { res.status(400).json({ error: 'Select a valid future appointment interval' }); return }
 
   const blocked = await prisma.blockedTime.findFirst({
     where: { doctorId, startAt: { lt: end }, endAt: { gt: start } },
@@ -354,14 +368,37 @@ router.post('/appointments', requireAuth, clinicalStaff, validate(createApptSche
     overlapOverrideOf = conflict?.id ?? null
   }
 
-  const appointment = await prisma.appointment.create({
+  const createArgs = {
     data: { patientId, doctorId, serviceId, startAt: start, endAt: end, notes, createdById: req.user!.id, treatmentPlanId: treatmentPlanId || null },
     include: {
       patient: { select: { id: true, firstName: true, lastName: true, phone: true } },
       doctor:  { include: { user: { select: { firstName: true, lastName: true, email: true } } } },
       service: true,
     },
-  })
+  } as const
+  const appointment = req.body.treatmentCoordination === true
+    ? await prisma.$transaction(async tx => {
+        // Serialize coordination bookings for the same plan. Recheck eligibility
+        // after acquiring the lock; ordinary calendar bookings are unchanged.
+        await tx.$queryRaw`SELECT id FROM treatment_plans WHERE id = ${treatmentPlanId} FOR UPDATE`
+        const plan = await tx.treatmentPlan.findFirst({ where: { id: treatmentPlanId, patientId } })
+        if (!plan || plan.serviceId !== serviceId || !plan.doctorId ||
+            (req.user!.role === 'DOCTOR' && plan.doctorId !== doctorId) ||
+            treatmentBookingEligibility(plan, await requiresHistoricalTreatmentReview(tx, plan)) !== 'eligible') return null
+        const duplicate = await tx.appointment.findFirst({
+          where: { treatmentPlanId, status: { notIn: [...LIVE_BOOKING_EXCLUDED_STATUSES] }, startAt: { lt: end }, endAt: { gt: start } },
+          select: { id: true },
+        })
+        if (duplicate) return null
+        const booked = await tx.appointment.create(createArgs)
+        await tx.treatmentFollowUpEvent.create({ data: {
+          treatmentPlanId: plan.id, actorId: req.user!.id, eventType: 'TREATMENT_APPOINTMENT_BOOKED',
+          newValues: { appointmentId: booked.id, startAt: start.toISOString(), endAt: end.toISOString() },
+        } })
+        return booked
+      })
+    : await prisma.appointment.create(createArgs)
+  if (!appointment) { res.status(409).json({ error: 'Treatment booking requires an eligible accepted procedure and a non-duplicate time slot' }); return }
 
   // Auto-sync to Google Calendar (fire-and-forget)
   syncAppointmentToGCal(appointment).catch(() => {})
