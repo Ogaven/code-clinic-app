@@ -60,6 +60,9 @@ describe('Software guide reflects the deployed software', () => {
   ])('answers "%s" for %s', (q, role, id) => {
     expect(findGuide(q, role)?.entry.id).toBe(id)
   })
+  it('does not mistake "show" for "how"', () => {
+    expect(findGuide('Show me the Action Centre recommendations', 'ADMIN')).toBeNull()
+  })
   it('only describes screens the user can open', () => {
     expect(findGuide('How do I change my production goals?', 'RECEPTIONIST')).toBeNull()
     expect(findGuide('Where can I find patients waiting to schedule treatment?', 'RECEPTIONIST')!.links.every(l => l.href.startsWith('/receptionist/'))).toBe(true)
@@ -90,6 +93,9 @@ describe('Facts, forecasts and recommendations are labelled', () => {
     expect(classifyLine("Including treatment already scheduled (UGX 1), you'd reach UGX 2, leaving a gap.")).toBe('forecast')
     expect(classifyLine('• Call each patient who rated 3 or below within a day.')).toBe('recommendation')
     expect(sectionsFromLines(['a fact.', 'another fact.', 'You would reach the goal if those visits go ahead.']).map(s => s.kind)).toEqual(['fact', 'forecast'])
+    // Bullets under a heading share its kind; "Open recommendations carry…" is a fact.
+    expect(sectionsFromLines(['There are 4 h open.', 'Patients you could offer this time to:', '• 3 patients with accepted treatment', '• Also confirm the 2 unconfirmed appointments.']).map(s => s.kind)).toEqual(['fact', 'recommendation'])
+    expect(classifyLine('Open recommendations carry UGX 0 of potential treatment value.')).toBe('fact')
   })
 })
 

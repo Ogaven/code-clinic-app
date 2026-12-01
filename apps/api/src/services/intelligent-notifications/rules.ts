@@ -287,7 +287,8 @@ export function evaluateRules(s: Snapshot, schedule: Schedule): Addressed[] {
   // ── Dentist: open time in their own schedule ────────────────────────────
   for (const d of s.dentists) {
     const b = d.today
-    if (b.closed || s.minuteOfDay >= 15 * 60 || b.capacity.freeMinutesRemaining < th.openTimeMinutes) continue
+    // Only for dentists seeing patients today (a dentist with nothing booked may simply not be in).
+    if (b.closed || b.patients.booked === 0 || s.minuteOfDay >= 15 * 60 || b.capacity.freeMinutesRemaining < th.openTimeMinutes) continue
     out.push({
       audience: 'DENTIST', userId: d.userId, category: 'APPOINTMENTS', priority: 'LOW',
       title: `${hoursText(b.capacity.freeMinutesRemaining)} open in your schedule today`,

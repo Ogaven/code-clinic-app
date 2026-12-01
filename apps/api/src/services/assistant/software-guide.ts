@@ -58,7 +58,7 @@ export const GUIDE: GuideEntry[] = [
       'Enter the production goal for each weekday. Amounts are shown with thousands separators; use 0 for days the clinic is closed.',
       'Choose the effective date (today or later) and, if you wish, the other targets such as attendance and treatment acceptance.',
       'Select "Save changes" and confirm. If your account is set up as a delegated user, the button reads "Submit for approval" and another administrator approves it.',
-      'For one unusual day (for example a half day), use "One-day goal" further down the page instead.',
+      'For one unusual day (for example a half day), use "One-day goal override" further down the page instead.',
     ] },
     links: { ADMIN: [{ label: 'Open Business Goals', href: pi('goals', 'month') }] },
     walkthrough: [
@@ -69,7 +69,7 @@ export const GUIDE: GuideEntry[] = [
   },
   {
     id: 'production-zero', title: 'Approved production shows zero', since: '2026.12', roles: ['ADMIN'], live: 'production-zero',
-    patterns: [/(approved )?production.*(zero|0|nothing|empty|blank|not showing|missing)/i, /why.*(no|zero) production/i],
+    patterns: [/(approved )?production.*(zero|0|nothing|empty|blank|not showing|missing)/i, /\bwhy\b.*(no|zero) production/i],
     summary: 'Approved production only counts completed treatment that has been recorded and approved. A zero usually means entries are missing or waiting for approval, not that no work was done.',
     steps: { ADMIN: [
       'Open Clinical Production for the day in question.',
@@ -97,7 +97,7 @@ export const GUIDE: GuideEntry[] = [
   },
   {
     id: 'unscheduled', title: 'Patients waiting to schedule treatment', since: '2026.11', roles: ['ADMIN', 'RECEPTIONIST', 'DOCTOR'], live: 'unscheduled',
-    patterns: [/(waiting|ready|need).*(schedul|book)/i, /(unscheduled|unbooked).*(treatment|patients?)/i, /accepted treatment/i, /where.*(find|see).*patients.*(treatment|schedule)/i],
+    patterns: [/(waiting|ready|need).*(schedul|book)/i, /(unscheduled|unbooked).*(treatment|patients?)/i, /accepted treatment/i, /\bwhere\b.*(find|see).*patients.*(treatment|schedule)/i],
     summary: 'Two lists are kept separate: patients who accepted treatment but have no appointment, and presented plans still awaiting the patient\'s decision.',
     steps: {
       ADMIN: ['Open AI Practice Intelligence → Today → Smart Scheduling. Accepted, unbooked treatment is listed first, matched to open dentist time.', 'Plans awaiting a decision are in the Action Centre as follow-up suggestions.'],
@@ -123,7 +123,7 @@ export const GUIDE: GuideEntry[] = [
   },
   {
     id: 'assign-action', title: 'Assign a recommended action', since: '2026.11', roles: ['ADMIN'],
-    patterns: [/assign.*(action|recommend|task)/i, /(action centre|action center)/i, /recommend.*(assign|approve)/i],
+    patterns: [/assign.*(action|recommend|task)/i, /\bhow\b.*(action cent(re|er))/i, /\b(how|where)\b.*recommend.*(assign|approve)/i],
     summary: 'Recommendations are proposals. Nothing is sent or booked until a person does it. Approval assigns the work to a member of staff.',
     steps: { ADMIN: [
       'Open AI Practice Intelligence → Today → Action Centre.',
@@ -135,7 +135,7 @@ export const GUIDE: GuideEntry[] = [
   },
   {
     id: 'collections-not-recorded', title: 'Collections show "Not recorded"', since: '2026.11', roles: ['ADMIN', 'ACCOUNTS'], live: 'collections',
-    patterns: [/collection.*(not recorded|missing|zero|blank)/i, /why.*collection/i, /not recorded/i],
+    patterns: [/collection.*(not recorded|missing|zero|blank)/i, /\bwhy\b.*collection/i, /not recorded/i],
     summary: 'Collections are only reported once payments are recorded in Code Clinic. Until then they are labelled "Not recorded" rather than shown as zero, so the figure is never misleading.',
     steps: { ADMIN: ['Record payments against invoices in Accounts (or at Live Checkout).', 'Once at least one payment exists, Financial Intelligence shows verified collections.'], ACCOUNTS: ['Record payments against invoices in Receivables or at Live Checkout.'] },
     links: { ADMIN: [{ label: 'Financial Intelligence', href: pi('financial', 'month') }], ACCOUNTS: [{ label: 'Receivables', href: '/accounts/receivables' }, { label: 'Live checkout', href: '/accounts/live-checkout' }] },
@@ -163,7 +163,7 @@ export const GUIDE: GuideEntry[] = [
   },
   {
     id: 'book-appointment', title: 'Book an appointment', since: '2026.10', roles: ['ADMIN', 'RECEPTIONIST'],
-    patterns: [/(book|create|make|schedule) (an |a )?(new )?appointment/i, /how.*book/i],
+    patterns: [/(book|create|make|schedule) (an |a )?(new )?appointment/i, /\bhow\b.*book/i],
     summary: 'Appointments are booked from the Appointments page, where open time for each dentist is shown.',
     steps: { default: ['Open Appointments.', 'Pick the dentist and an open time, choose the patient and service, and save.'] },
     links: { ADMIN: [{ label: 'Appointments', href: '/appointments' }], RECEPTIONIST: [{ label: 'Appointments', href: '/receptionist/appointments' }] },
@@ -177,7 +177,7 @@ export const GUIDE: GuideEntry[] = [
   },
   {
     id: 'my-tasks', title: 'Find my assigned tasks', since: '2026.11', roles: ['ADMIN', 'RECEPTIONIST', 'DOCTOR'],
-    patterns: [/(my|assigned).*(tasks?|assignments?)/i, /where.*tasks?/i, /outstanding tasks?/i],
+    patterns: [/(my|assigned).*(tasks?|assignments?)/i, /\bwhere\b.*tasks?/i, /outstanding tasks?/i],
     summary: 'Tasks assigned to you from Practice Intelligence are under My assignments. CRM follow-ups are in CRM.',
     steps: { default: ['Open My assignments to see tasks approved for you and record the outcome when done.'] },
     links: {
@@ -195,7 +195,7 @@ export const GUIDE: GuideEntry[] = [
   },
   {
     id: 'goal-calculation', title: 'How goals and progress are calculated', since: '2026.12', roles: ['ADMIN'],
-    patterns: [/how.*(goal|target).*(calculat|work|count)/i, /capacity.adjusted/i, /scheduled (treatment )?value.*(mean|differ|vs|versus)/i, /(difference|differ).*(scheduled|approved)/i],
+    patterns: [/\bhow\b.*(goal|target).*(calculat|work|count)/i, /capacity.adjusted/i, /scheduled (treatment )?value.*(mean|differ|vs|versus)/i, /(difference|differ).*(scheduled|approved)/i],
     summary: 'The weekly or monthly goal is the sum of each day\'s goal in force on that day (after closures and one-day goals), so every period adds up the same way. Scheduled treatment value is booked work; approved production is completed and approved work. Only approved production counts towards the goal.',
     steps: { ADMIN: ['The capacity-adjusted goal scales the day\'s goal to dentist time actually available after absences and blocked time.', 'Attendance is attended ÷ (attended + missed). Visits still awaiting an outcome are excluded and shown separately.'] },
     links: { ADMIN: [{ label: 'Daily briefing', href: pi('briefing') }, { label: 'Business Goals', href: pi('goals', 'month') }] },

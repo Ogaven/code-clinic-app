@@ -45,14 +45,18 @@ const piHref = (section: string, period: string) => `/practice-intelligence?peri
 export function classifyLine(line: string): SectionKind {
   const l = line.replace(/^[•\-\d.\s]+/, '')
   if (/\b(would|projected|on track|if (those|every|these)|forecast|likely|expected to|including treatment already scheduled)\b/i.test(l)) return 'forecast'
-  if (/^(fill|offer|book|review|call|consider|reviewing|set|record|follow|try|open|ask|start|confirm|booking|smart scheduling lists)\b/i.test(l) || /\b(is the most direct way|may reduce|you could|we recommend)\b/i.test(l)) return 'recommendation'
+  if (/^(fill|offer|book|review|call|consider|reviewing|set|record|follow|try|ask|start|confirm|also confirm|booking|smart scheduling lists)\b/i.test(l) || /\b(is the most direct way|may reduce|you could|we recommend)\b/i.test(l)) return 'recommendation'
   return 'fact'
 }
 
+/** Groups consecutive lines by kind; bullets under a "…:" heading share the heading's kind. */
 export function sectionsFromLines(lines: string[]): ReplySection[] {
   const out: ReplySection[] = []
+  let inherited: SectionKind | null = null
   for (const line of lines) {
-    const kind = classifyLine(line)
+    const bullet = /^\s*•/.test(line)
+    const kind: SectionKind = bullet && inherited ? inherited : classifyLine(line)
+    if (!bullet) inherited = line.trim().endsWith(':') ? kind : null
     const last = out[out.length - 1]
     if (last && last.kind === kind) last.lines.push(line)
     else out.push({ kind, lines: [line] })
@@ -78,6 +82,10 @@ function advisorReply(a: AdvisorAnswer, page: PageContext, now: Date): Reply {
 }
 
 const count = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`
+/** "Tue 1 Dec, 08:30" in Kampala time for ISO timestamps; other text unchanged. */
+export const whenText = (when: string) => (/^\d{4}-\d{2}-\d{2}T/.test(when)
+  ? new Date(when).toLocaleString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', timeZone: 'Africa/Kampala' })
+  : when)
 const kampalaTime = (d: Date) => new Date(d.getTime() + 3 * 3_600_000).toISOString().slice(11, 16)
 
 async function scopedBriefing(db: PrismaClient, viewer: Viewer, period: PeriodKey, now: Date): Promise<Briefing | null> {
@@ -147,11 +155,12 @@ async function scheduleAnswer(db: PrismaClient, viewer: Viewer, question: string
   if (wantsUnconfirmed && b.patients.unconfirmed > 0 && !b.closed) {
     const r = periodRange(period, now)
     const rows = await db.appointment.findMany({
-      where: { startAt: { gte: now, lt: kampalaEndExclusive(r.endDate) }, status: 'PENDING', staffConfirmedAt: null, ...(mine ? { doctorId: viewer.doctorId! } : {}) },
+      // From the start of the requested day (or now, for today), never earlier days.
+      where: { startAt: { gte: new Date(Math.max(now.getTime(), kampalaStart(r.startDate).getTime())), lt: kampalaEndExclusive(r.endDate) }, status: 'PENDING', staffConfirmedAt: null, ...(mine ? { doctorId: viewer.doctorId! } : {}) },
       select: { startAt: true, patient: { select: { firstName: true } }, doctor: { select: { user: { select: { lastName: true } } } } },
       orderBy: { startAt: 'asc' }, take: 10,
     })
-    if (rows.length) sections.push({ kind: 'fact', title: 'Not yet confirmed', lines: rows.map(a => `• ${kampalaTime(a.startAt)} ${a.patient.firstName}${mine ? '' : ` with Dr. ${a.doctor.user.lastName}`}`) })
+    if (rows.length) sections.push({ kind: 'fact', title: rows.length < b.patients.unconfirmed ? `Not yet confirmed (first ${rows.length})` : 'Not yet confirmed', lines: rows.map(a => `• ${kampalaTime(a.startAt)} ${a.patient.firstName}${mine ? '' : ` with Dr. ${a.doctor.user.lastName}`}`) })
   }
   if (wantsOpen && !b.closed && b.capacity.freeMinutesRemaining >= 30 && b.unscheduled.acceptedCount > 0 && !mine) {
     sections.push({ kind: 'recommendation', lines: [`Offer the open time to the ${count(b.unscheduled.acceptedCount, 'patient')} with accepted treatment that is not booked.`] })
@@ -183,7 +192,7 @@ export async function actionCentreAnswer(
   ] }]
   const fill = open.filter(a => a.type === 'FILL_SLOT' && a.candidates?.length).slice(0, 3)
   if (wantsPatients && fill.length) {
-    sections.push({ kind: 'recommendation', title: 'Suggested patients for open time', lines: fill.flatMap(a => [`${a.title}${a.when ? ` (${a.when})` : ''}:`, ...(a.candidates ?? []).slice(0, 3).map(c => `• ${c.patientName}: ${c.reason}`)]) })
+    sections.push({ kind: 'recommendation', title: 'Suggested patients for open time', lines: fill.flatMap(a => [`${a.title}${a.when ? ` (${whenText(a.when)})` : ''}:`, ...(a.candidates ?? []).slice(0, 3).map(c => `• ${c.patientName}: ${c.reason}`)]) })
   } else if (open.length) {
     sections.push({ kind: 'recommendation', title: 'Top suggestions', lines: open.slice(0, 4).map(a => `• ${a.title}`) })
   }

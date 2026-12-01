@@ -26,9 +26,9 @@ export default function NotificationHistory() {
           <h1 className="text-xl font-extrabold tracking-tight text-gray-900 dark:text-white">Notifications</h1>
           <p className="text-xs text-gray-500 dark:text-slate-400">{f.feed ? (f.feed.unread ? `${f.feed.unread} unread` : 'You are all caught up') : 'Loading…'} · Kampala time</p>
         </div>
-        <div className="flex gap-1 rounded-full border border-gray-200 bg-white p-1 dark:border-white/10 dark:bg-white/5">
+        <div className="flex w-full gap-1 rounded-full border border-gray-200 bg-white p-1 sm:w-auto dark:border-white/10 dark:bg-white/5">
           {(['feed', 'settings'] as const).map(t => (
-            <button key={t} type="button" onClick={() => setTab(t)} className={cn('inline-flex items-center gap-1 rounded-full px-3 py-1.5 text-xs font-semibold', tab === t ? 'bg-[#1A237E] text-white' : 'text-gray-600 dark:text-slate-300')}>
+            <button key={t} type="button" onClick={() => setTab(t)} className={cn('inline-flex flex-1 items-center justify-center gap-1 rounded-full px-3 py-1.5 text-xs font-semibold sm:flex-none', tab === t ? 'bg-[#1A237E] text-white' : 'text-gray-600 dark:text-slate-300')}>
               {t === 'feed' ? <><Bell size={12} />History</> : <><Settings2 size={12} />Settings</>}
             </button>
           ))}
@@ -40,7 +40,7 @@ export default function NotificationHistory() {
       ) : (
         <section className="overflow-hidden rounded-3xl border border-gray-100 bg-white shadow-sm dark:border-white/10 dark:bg-white/5">
           <div className="flex flex-wrap items-center gap-2 border-b border-gray-100 px-4 py-3 dark:border-white/10">
-            <CategoryChips className="min-w-0 flex-1" categories={f.feed?.categories ?? []} unreadBy={f.feed?.unreadByCategory ?? {}} value={f.category} onChange={f.setCategory} />
+            <CategoryChips className="w-full min-w-0 sm:w-auto sm:flex-1" categories={f.feed?.categories ?? []} unreadBy={f.feed?.unreadByCategory ?? {}} value={f.category} onChange={f.setCategory} />
             <label className="inline-flex items-center gap-1.5 text-[11px] text-gray-500 dark:text-slate-400"><input type="checkbox" checked={f.unreadOnly} onChange={e => f.setUnreadOnly(e.target.checked)} /> Unread only</label>
             {(f.feed?.unread ?? 0) > 0 && <button type="button" onClick={() => void f.markAll()} className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-semibold text-cyan-700 hover:bg-cyan-50 dark:text-cyan-300 dark:hover:bg-white/10"><CheckCheck size={13} />Mark all read</button>}
           </div>

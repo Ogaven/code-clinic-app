@@ -40,7 +40,7 @@ function topOpportunities(b: Briefing, n = 3): string[] {
 
 function attendanceText(b: Briefing): string | null {
   if (b.attendance.denominator === 0) return null
-  return `${b.attendance.ratePercent ?? 0}% attendance (${b.attendance.attended} of ${b.attendance.denominator} resolved visits)`
+  return `${b.attendance.ratePercent ?? 0}% attendance: ${b.attendance.attended} of ${b.attendance.denominator} resolved visits`
 }
 
 function productionCaveat(b: Briefing): string | null {

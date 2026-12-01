@@ -107,7 +107,8 @@ export async function buildBriefing(db: Db, kind: BriefingKind, now: Date, staff
       add('RECEPTION', receptionMorning(b))
       for (const s of staff.filter(x => x.role === 'DOCTOR' && x.doctorId)) {
         const d = await loadBriefing(db, 'today', now, s.doctorId)
-        if (!d.closed && d.patients.booked + Math.round(d.capacity.availableMinutes) > 0) add('DENTIST', dentistMorning(d, s.firstName), s.id)
+        // Only dentists with patients booked today get a briefing.
+        if (!d.closed && d.patients.booked > 0) add('DENTIST', dentistMorning(d, s.firstName), s.id)
       }
       break
     }

@@ -286,7 +286,7 @@ export default function SarahAssistant() {
     <>
       {walk && <SarahWalkthrough steps={walk} onDone={() => setWalk(null)} />}
       {open && !minimised && !isDesktop && panel(true)}
-      <div className="fixed bottom-[calc(88px+env(safe-area-inset-bottom))] right-6 z-[9999] xl:bottom-6" style={{ transform: `translate(${pos.x}px, ${pos.y}px)`, transition: dragging ? 'none' : 'transform .2s' }} onMouseDown={onMouseDown}>
+      <div className="fixed bottom-[calc(88px+env(safe-area-inset-bottom))] right-6 z-[9999] flex flex-col items-end xl:bottom-6" style={{ transform: `translate(${pos.x}px, ${pos.y}px)`, transition: dragging ? 'none' : 'transform .2s' }} onMouseDown={onMouseDown}>
         {open && !minimised && isDesktop && panel(false)}
         {open && minimised && (
           <button type="button" onClick={() => setMin(false)} className="mb-4 hidden items-center gap-3 rounded-2xl border border-white/15 bg-gradient-to-br from-[#0d1b6e] to-[#1A237E] px-4 py-2.5 text-xs font-semibold text-white shadow-xl xl:flex">

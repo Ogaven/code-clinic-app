@@ -160,6 +160,24 @@ describe('Role-based delivery', () => {
   })
 })
 
+describe('Digest privacy', () => {
+  it('labels a mixed digest with one of its own items\' categories, never a broader one', async () => {
+    const { deliver } = await import('./deliver')
+    const created: Array<{ category: string; priority: string }> = []
+    const db = {
+      appSetting: { findMany: async () => [] },
+      notification: { findMany: async () => [], create: async ({ data }: any) => { created.push(data); return data } },
+    } as any
+    await deliver(db, [
+      candidate({ recipients: ['reception'], priority: 'LOW', category: 'TREATMENT', rule: 'x' }),
+      candidate({ recipients: ['reception'], priority: 'LOW', category: 'ACHIEVEMENTS', rule: 'y' }),
+    ], { now: new Date('2026-12-01T06:00:00Z'), cooldownHours: 3, push: false })
+    const digest = created.find(c => c.priority === 'LOW')!
+    expect(['TREATMENT', 'ACHIEVEMENTS']).toContain(digest.category)
+    expect(created.filter(c => c.priority === 'GROUPED')).toHaveLength(2)
+  })
+})
+
 describe('Deterministic briefings', () => {
   it('builds the morning briefing from verified figures, never fixed examples', () => {
     const b = computeBriefing(input({ appointments: [appt('a1', 'p1', '2026-12-01T10:00:00Z'), appt('a2', 'p1', '2026-12-01T11:00:00Z'), appt('a3', 'p2', '2026-12-01T12:00:00Z')] }))
@@ -191,7 +209,7 @@ describe('Deterministic briefings', () => {
   it('explains attendance with its real denominator', () => {
     const b = computeBriefing(input())
     expect(b.attendance.denominator).toBe(7)
-    expect(endOfDayBriefing(b, { overdueTasks: 2 }).body).toContain('85.7% attendance (6 of 7 resolved visits)')
+    expect(endOfDayBriefing(b, { overdueTasks: 2 }).body).toContain('(85.7% attendance: 6 of 7 resolved visits)')
     expect(endOfDayBriefing(b, { overdueTasks: 2 }).body).toContain('2 staff tasks overdue')
   })
   it("prepares tomorrow's briefing with unconfirmed appointments", () => {
@@ -210,6 +228,7 @@ describe('Deterministic briefings', () => {
     expect(m.body).toContain('Last week you delivered UGX 30,000,000 in approved production — 120% of the UGX 25,000,000 goal, up 25% on the week before.')
     expect(m.body).toContain('weekly production goal achieved')
     expect(m.body).toContain('attendance rose from 89.3% to 95.2%')
+    expect(m.body).toContain('60 patients attended (95.2% attendance: 60 of 63 resolved visits)')
   })
 })
 

@@ -141,7 +141,9 @@ export async function deliver(db: Db, candidates: Candidate[], options: { now: D
     await db.notification.create({ data: {
       userId,
       type: 'SYSTEM',
-      category: categories.length === 1 ? categories[0] : 'PRACTICE_INTELLIGENCE',
+      // Always one of the items' own categories: every item already passed
+      // the recipient's role filter, so the digest cannot widen what a role sees.
+      category: categories[0],
       priority: 'LOW',
       title: `${items.length} updates for you`,
       body: items.map(i => i.candidate.title).join(' · ').slice(0, 480),

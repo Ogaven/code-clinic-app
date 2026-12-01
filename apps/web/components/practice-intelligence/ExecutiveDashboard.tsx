@@ -20,7 +20,8 @@ import { compactUgx, ugx } from './ui'
  */
 type Open = (section: string, period?: BriefingPeriod) => void
 
-const hrs = (m: number) => { const h = Math.round(m / 6) / 10; return `${h % 1 === 0 ? h.toFixed(0) : h.toFixed(1)} h` }
+// Nearest half hour, exactly as the briefing narrative and notifications round it.
+const hrs = (m: number) => { const h = Math.round(m / 30) / 2; return `${h % 1 === 0 ? h.toFixed(0) : h.toFixed(1)} h` }
 const n = (v: number) => v.toLocaleString('en-US')
 
 function formatRange(b: Briefing) {
@@ -57,7 +58,7 @@ export function CompactBriefingCard({ data, period, loading, onPeriodChange, onR
       ) : (
         <div className="relative mt-3 grid gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(220px,300px)] lg:items-end">
           <div className="min-w-0">
-            <h2 className="text-lg font-extrabold leading-tight tracking-tight sm:text-xl">{data.headline}</h2>
+            <h2 className="text-lg font-extrabold leading-tight tracking-tight text-white sm:text-xl dark:text-white">{data.headline}</h2>
             <p className={cn('mt-1.5 text-[13.5px] leading-relaxed text-white/90', !more && 'line-clamp-3')}>{data.narrative.join(' ')}</p>
             {data.narrative.join(' ').length > 220 && <button type="button" onClick={() => setMore(v => !v)} className="mt-1 text-[11px] font-semibold text-cyan-200 hover:text-white">{more ? 'Show less' : 'Read full briefing'}</button>}
           </div>
@@ -86,7 +87,7 @@ function KpiCard({ label, value, sub, icon: Icon, gradient, badge, progress, onC
   const Tag = onClick ? 'button' : 'div'
   return (
     <Tag type={onClick ? 'button' : undefined} onClick={onClick}
-      className={cn('group relative min-w-0 overflow-hidden rounded-2xl border border-gray-100 bg-white p-4 text-left shadow-sm transition dark:border-white/10 dark:bg-white/[0.04]', onClick && 'hover:-translate-y-0.5 hover:shadow-md focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-400')}>
+      className={cn('group relative flex min-w-0 flex-col items-stretch justify-start overflow-hidden rounded-2xl border border-gray-100 bg-white p-4 text-left shadow-sm transition dark:border-white/10 dark:bg-white/[0.04]', onClick && 'hover:-translate-y-0.5 hover:shadow-md focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-400')}>
       <div className={cn('pointer-events-none absolute -right-8 -top-8 h-24 w-24 rounded-full bg-gradient-to-br opacity-[0.13] blur-xl dark:opacity-25', gradient)} aria-hidden />
       <div className="flex items-start justify-between gap-2">
         <p className="text-[11px] font-bold uppercase tracking-wider text-gray-500 dark:text-slate-400">{label}</p>
