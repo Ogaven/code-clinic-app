@@ -307,6 +307,7 @@ const createApptSchema = z.object({
   notes:     z.string().optional(),
   treatmentPlanId: z.string().cuid().optional(),
   treatmentCoordination: z.boolean().optional(),
+  treatmentCoordination: z.boolean().optional(),
   notify:    z.boolean().optional(),             // staff toggle — defaults to true (send) when omitted
   allowOverlap: z.boolean().optional(),          // explicit staff override, e.g. an emergency walk-in
 })
@@ -375,7 +376,7 @@ router.post('/appointments', requireAuth, clinicalStaff, validate(createApptSche
       doctor:  { include: { user: { select: { firstName: true, lastName: true, email: true } } } },
       service: true,
     },
-  } as const
+  }
   const appointment = req.body.treatmentCoordination === true
     ? await prisma.$transaction(async tx => {
         // Serialize coordination bookings for the same plan. Recheck eligibility
