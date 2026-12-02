@@ -1,0 +1,189 @@
+name: Release rehearsal self-test
+
+# Runs the real release migration rehearsal script (as root, as on the host)
+# on a disposable runner set up like the production droplet: PostgreSQL 18 +
+# pgvector from PGDG and a DigitalOcean-like synthetic "production" (owned by
+# doadmin, vendor pg_attver column option, ledger with a recorded-only 0_init).
+# Release commits are created locally on the runner. Synthetic data only; no
+# secrets, no production access. Must pass before the scripts are approved.
+on:
+  pull_request:
+    paths:
+      - 'scripts/release-rehearsal/**'
+      - '.github/workflows/release-rehearsal-selftest.yml'
+      - '.github/workflows/release-migration-rehearsal.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  selftest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    services:
+      managed:
+        image: pgvector/pgvector:pg18
+        env:
+          POSTGRES_PASSWORD: selftest-super
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      SUPER: postgresql://postgres:selftest-super@localhost:5432
+      PROD: postgresql://doadmin:selftest-doadmin@localhost:5432/defaultdb?sslmode=disable
+      RT: /root/rt
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '20'
+      - name: Install app dependencies (Prisma CLI as on the host)
+        run: |
+          npm install -g pnpm@9 >/dev/null
+          pnpm install --frozen-lockfile >/dev/null
+          pnpm rebuild prisma @prisma/engines @prisma/client >/dev/null
+      - name: Host imitation — PostgreSQL 18 server + pgvector (PGDG), as on the droplet
+        run: |
+          set -euo pipefail
+          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y >/dev/null
+          sudo apt-get install -y -qq postgresql-18 postgresql-18-pgvector >/dev/null
+          sudo systemctl stop postgresql || true
+          sudo git config --system --add safe.directory '*'
+          echo /usr/lib/postgresql/18/bin >> "$GITHUB_PATH"
+      - name: Synthetic production at main's ledger level, and the deployed app's Prisma client
+        run: |
+          set -euo pipefail
+          base=$(git merge-base origin/main HEAD)
+          echo "BASE=$base" >> "$GITHUB_ENV"
+          psql "$SUPER/postgres" -q -c "CREATE ROLE doadmin LOGIN PASSWORD 'selftest-doadmin' CREATEDB" -c 'CREATE DATABASE defaultdb OWNER doadmin'
+          psql "$SUPER/defaultdb" -q -c 'CREATE EXTENSION vector' -c 'ALTER SCHEMA public OWNER TO doadmin'
+          git show "$base:packages/database/prisma/schema.prisma" > "$RUNNER_TEMP/base.prisma"
+          (cd packages/database && pnpm exec prisma migrate diff --from-empty --to-schema-datamodel "$RUNNER_TEMP/base.prisma" --script) > "$RUNNER_TEMP/base.sql"
+          psql "$PROD" -q -v ON_ERROR_STOP=1 -1 -f "$RUNNER_TEMP/base.sql"
+          psql "$PROD" -q -v ON_ERROR_STOP=1 -1 -f scripts/release-rehearsal/synthetic-rows.sql
+          psql "$PROD" -q -c 'CREATE TABLE "_prisma_migrations" (id varchar(36) PRIMARY KEY, checksum varchar(64) NOT NULL, finished_at timestamptz, migration_name varchar(255) NOT NULL, logs text, rolled_back_at timestamptz, started_at timestamptz NOT NULL DEFAULT now(), applied_steps_count integer NOT NULL DEFAULT 0)' \
+            -c "INSERT INTO _prisma_migrations VALUES (md5('0_init'), md5('baseline')||md5('x'), now(), '0_init', NULL, NULL, now() - interval '200 days', 0)"
+          for m in $(git ls-tree --name-only "$base" packages/database/prisma/migrations/ | xargs -n1 basename | grep -v toml); do
+            sum=$(git show "$base:packages/database/prisma/migrations/$m/migration.sql" | sha256sum | cut -d' ' -f1)
+            psql "$PROD" -q -c "INSERT INTO _prisma_migrations VALUES (md5('$m'), '$sum', now(), '$m', NULL, NULL, now(), 1)"
+          done
+          # The DigitalOcean pg_attver handling is identical to the Stage 1 script's and
+          # is exercised by the Stage 1 self-test; here the script takes its own dump.
+          echo "DATABASE_URL=$PROD" > .env
+          echo "{\"api_sha\":\"$base\",\"web_sha\":\"$base\"}" > .deploy-state.json
+          mkdir -p apps/api/node_modules && [ -d apps/api/node_modules/dotenv ] || npm install --silent --prefix apps/api dotenv@16 >/dev/null
+          # The deployed app's Prisma client: generated for the deployed (base) schema.
+          (cd packages/database && pnpm exec prisma generate --schema "$RUNNER_TEMP/base.prisma" >/dev/null)
+          sudo install -d -m 700 "$RT"
+          git config user.email selftest@example.invalid && git config user.name 'Release rehearsal self-test'
+      - name: Create local release commits (one per case)
+        run: |
+          set -euo pipefail
+          scripts=$(git rev-parse HEAD); echo "SCRIPTS=$scripts" >> "$GITHUB_ENV"
+          mk() { # name, migration SQL, schema edit (python), allow-list yes/no
+            git checkout -q -B "case-$1" "$scripts"
+            local m="packages/database/prisma/migrations/29990101000000_selftest_$1"
+            mkdir -p "$m"; printf '%s\n' "$2" > "$m/migration.sql"
+            python3 -c "$3"
+            if [[ $4 == yes ]]; then python3 - "$m" "29990101000000_selftest_$1" <<'PY'
+          import json, sys
+          p = 'scripts/deploy/approved-migrations.json'; d = json.load(open(p))
+          d[sys.argv[2]] = open(sys.argv[1] + '/migration.sql').read()
+          open(p, 'w').write(json.dumps(d, indent=2) + '\n')
+          PY
+            fi
+            git add -A packages scripts/deploy && git commit -qm "self-test case $1"
+            echo "REL_$1=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
+          }
+          add_col="import re; p='packages/database/prisma/schema.prisma'; s=open(p).read(); s=s.replace('model Notification {', 'model Notification {\n  selftestNote String?', 1); open(p,'w').write(s)"
+          drop_href="import re; p='packages/database/prisma/schema.prisma'; s=open(p).read(); s=re.sub(r'(model Notification \{.*?)\n  href\s+String\?\n', r'\1\n', s, count=1, flags=re.S); open(p,'w').write(s)"
+          mk additive 'ALTER TABLE "notifications" ADD COLUMN "selftestNote" TEXT;' "$add_col" yes
+          mk destructive 'ALTER TABLE "notifications" DROP COLUMN "href";' "$drop_href" yes
+          mk unapproved 'ALTER TABLE "notifications" ADD COLUMN "selftestNote" TEXT;' "$add_col" no
+          mk backfill 'ALTER TABLE "notifications" ADD COLUMN "selftestNote" TEXT;
+          UPDATE "notifications" SET "isRead" = true;' "$add_col" yes
+          git checkout -q "$scripts"
+      - name: "Case 1: additive, approved release must PASS"
+        run: |
+          set -uo pipefail
+          rc=0
+          sudo env PATH="$PATH" CODECLINIC_ROOT="$PWD" CODECLINIC_BACKUP_ROOT="$RT" CODECLINIC_HEALTH_URL=skip \
+            bash scripts/release-rehearsal/migration-rehearsal.sh "$REL_additive" "$SCRIPTS" > case1.txt 2>&1 || rc=$?
+          cat case1.txt
+          [[ $rc == 0 ]] && grep -q '^RELEASE_REHEARSAL=PASS' case1.txt && grep -q '^CLEANUP_VERIFIED=PASS' case1.txt || { echo 'CASE CHECK FAILED'; exit 1; }
+          for k in FRESH_BACKUP_READABLE LEDGER_INTEGRITY PENDING_MIGRATIONS_APPROVED RESTORE_ERRORS_CLASSIFIED RESTORE_SCHEMA_FIDELITY \
+                   RESTORE_DATA_COMPLETE RESTORE_SEQUENCES RESTORE_CONSTRAINTS_VALID RESTORE_INDEXES_VALID EXTENSIONS_MATCH BACKUP_RECOVERABLE \
+                   LEDGER_MATCHES_PRODUCTION SCHEMA_MATCHES_PRODUCTION MIGRATIONS_APPLIED MIGRATION_LEDGER SCHEMA_COMPATIBILITY \
+                   DATA_PRESERVATION ROLLBACK_SCHEMA_SUBSET ROLLBACK_APP_READS; do
+            grep -q "^$k=PASS" case1.txt || { echo "missing $k=PASS"; exit 1; }
+          done
+          grep -q '^PENDING 29990101000000_selftest_additive ' case1.txt || { echo 'wrong pending set'; exit 1; }
+          [[ $(psql "$PROD" -Atc 'SELECT count(*) FROM information_schema.columns WHERE column_name=$$selftestNote$$') == 0 ]] || { echo 'PRODUCTION WAS MODIFIED'; exit 1; }
+      - name: "Case 2: destructive release must FAIL (data and rollback)"
+        if: ${{ !cancelled() }}
+        run: |
+          set -uo pipefail
+          rc=0
+          sudo env PATH="$PATH" CODECLINIC_ROOT="$PWD" CODECLINIC_BACKUP_ROOT="$RT" CODECLINIC_HEALTH_URL=skip \
+            bash scripts/release-rehearsal/migration-rehearsal.sh "$REL_destructive" "$SCRIPTS" > case2.txt 2>&1 || rc=$?
+          cat case2.txt
+          [[ $rc == 1 ]] && grep -q '^DATA_PRESERVATION=FAIL' case2.txt && grep -q '^ROLLBACK_SCHEMA_SUBSET=FAIL' case2.txt && grep -q '^ROLLBACK_APP_READS=FAIL' case2.txt \
+            && grep -q '^RELEASE_REHEARSAL=FAIL' case2.txt && grep -q '^CLEANUP_VERIFIED=PASS' case2.txt || { echo 'CASE CHECK FAILED'; exit 1; }
+      - name: "Case 3: migration not allow-listed must FAIL before restoring"
+        if: ${{ !cancelled() }}
+        run: |
+          set -uo pipefail
+          rc=0
+          sudo env PATH="$PATH" CODECLINIC_ROOT="$PWD" CODECLINIC_BACKUP_ROOT="$RT" CODECLINIC_HEALTH_URL=skip \
+            bash scripts/release-rehearsal/migration-rehearsal.sh "$REL_unapproved" "$SCRIPTS" > case3.txt 2>&1 || rc=$?
+          cat case3.txt
+          [[ $rc == 1 ]] && grep -q '^PENDING_MIGRATIONS_APPROVED=FAIL' case3.txt && grep -q '^CLEANUP_VERIFIED=PASS' case3.txt || { echo 'CASE CHECK FAILED'; exit 1; }
+      - name: "Case 4: a migration that rewrites existing rows needs human review (DIFF)"
+        if: ${{ !cancelled() }}
+        run: |
+          set -uo pipefail
+          rc=0
+          sudo env PATH="$PATH" CODECLINIC_ROOT="$PWD" CODECLINIC_BACKUP_ROOT="$RT" CODECLINIC_HEALTH_URL=skip \
+            bash scripts/release-rehearsal/migration-rehearsal.sh "$REL_backfill" "$SCRIPTS" > case4.txt 2>&1 || rc=$?
+          cat case4.txt
+          [[ $rc == 3 ]] && grep -q '^DATA_PRESERVATION=DIFF' case4.txt && grep -q '^RELEASE_REHEARSAL=DIFF' case4.txt && grep -q '^CLEANUP_VERIFIED=PASS' case4.txt || { echo 'CASE CHECK FAILED'; exit 1; }
+      - name: "Case 5: production ledger that does not match the release must FAIL"
+        if: ${{ !cancelled() }}
+        run: |
+          set -uo pipefail
+          rc=0
+          psql "$PROD" -q -c "INSERT INTO _prisma_migrations VALUES (md5('x'), repeat('1',64), now(), '20991231000000_unknown', NULL, NULL, now(), 1)"
+          sudo env PATH="$PATH" CODECLINIC_ROOT="$PWD" CODECLINIC_BACKUP_ROOT="$RT" CODECLINIC_HEALTH_URL=skip \
+            bash scripts/release-rehearsal/migration-rehearsal.sh "$REL_additive" "$SCRIPTS" > case5.txt 2>&1 || rc=$?
+          psql "$PROD" -q -c "DELETE FROM _prisma_migrations WHERE migration_name='20991231000000_unknown'"
+          cat case5.txt
+          [[ $rc == 1 ]] && grep -q '^LEDGER_INTEGRITY=FAIL' case5.txt && grep -q '^CLEANUP_VERIFIED=PASS' case5.txt || { echo 'CASE CHECK FAILED'; exit 1; }
+      - name: "Case 6: a release with nothing to apply is BLOCKED; a held deploy lock is respected"
+        if: ${{ !cancelled() }}
+        run: |
+          set -uo pipefail
+          rc=0
+          sudo env PATH="$PATH" CODECLINIC_ROOT="$PWD" CODECLINIC_BACKUP_ROOT="$RT" CODECLINIC_HEALTH_URL=skip \
+            bash scripts/release-rehearsal/migration-rehearsal.sh "$BASE" "$SCRIPTS" > case6.txt 2>&1 || rc=$?
+          cat case6.txt; [[ $rc == 2 ]] && grep -q '^REHEARSAL_BLOCKED' case6.txt || { echo 'CASE CHECK FAILED (nothing pending)'; exit 1; }
+          rc=0; mkdir .deploy.lock
+          sudo env PATH="$PATH" CODECLINIC_ROOT="$PWD" CODECLINIC_BACKUP_ROOT="$RT" CODECLINIC_HEALTH_URL=skip \
+            bash scripts/release-rehearsal/migration-rehearsal.sh "$REL_additive" "$SCRIPTS" > case6b.txt 2>&1 || rc=$?
+          rmdir .deploy.lock; cat case6b.txt
+          [[ $rc == 2 ]] && grep -q '^REHEARSAL_BLOCKED' case6b.txt || { echo 'CASE CHECK FAILED (deploy lock)'; exit 1; }
+      - name: No leftovers; public log carries only fixed words; no synthetic row data anywhere in the output
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          if ls -d /var/tmp/codeclinic-release-rehearsal.* 2>/dev/null; then echo 'LEFTOVER CLUSTER'; exit 1; fi
+          [[ ! -e .deploy.lock ]] || { echo 'LEFTOVER LOCK'; exit 1; }
+          [[ $(sudo find "$RT" -maxdepth 1 -type d -name 'codeclinic-release-rehearsal.*' | wc -l) -le 3 ]] || { echo 'BACKUP RETENTION NOT APPLIED'; exit 1; }
+          for f in case1.txt case2.txt case3.txt case4.txt case5.txt; do
+            if grep -qE 'Synthetic body|Synthetic notice|rehearsal-user-1@example' "$f"; then echo "ROW DATA LEAKED in $f"; exit 1; fi
+            echo "== $f (public)"; grep -aoE '^[A-Z][A-Z0-9_]{1,60}=(PASS|FAIL|FAILED|DIFF|BLOCKED|COMPLETE|OK)\b|^REHEARSAL_(FAILED|BLOCKED)\b' "$f" | sort -u
+          done
+          if grep -rqE 'selftest-doadmin|selftest-super' case*.txt; then echo 'CREDENTIAL LEAKED'; exit 1; fi
