@@ -29,23 +29,34 @@ export async function createRecommendation(
   input: { evidenceKey: string; title: string; description?: string; proposedAction: string },
   actorId: string,
   note = 'Recommendation submitted for staff review',
+  approval?: { assignedToId: string | null },
 ): Promise<CreateResult> {
-  const existing = await db.task.findFirst({ where: { entityType: 'PRACTICE_INTELLIGENCE', entityId: input.evidenceKey, approvalStatus: 'PENDING_REVIEW' } })
+  const existing = await db.task.findFirst({ where: { entityType: 'PRACTICE_INTELLIGENCE', entityId: input.evidenceKey, approvalStatus: { in: ['PENDING_REVIEW', 'APPROVED'] }, status: { not: 'DONE' } } })
   if (existing) return { created: false, duplicateOf: existing.id }
   try {
     const task = await db.$transaction(async tx => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${'pi:' + input.evidenceKey}))`
+      const duplicate = await tx.task.findFirst({ where: { entityType: 'PRACTICE_INTELLIGENCE', entityId: input.evidenceKey, approvalStatus: { in: ['PENDING_REVIEW', 'APPROVED'] }, status: { not: 'DONE' } } })
+      if (duplicate) return { duplicateOf: duplicate.id } as const
+      if (approval?.assignedToId) {
+        const staff = await tx.user.findFirst({ where: { id: approval.assignedToId, isActive: true, role: { in: ['ADMIN', 'DOCTOR', 'RECEPTIONIST'] } } })
+        if (!staff) throw new Error('INVALID_ASSIGNEE')
+      }
       const created = await tx.task.create({ data: {
         entityType: 'PRACTICE_INTELLIGENCE', entityId: input.evidenceKey,
         title: input.title.trim(), description: input.description?.trim() ?? null,
-        proposedAction: input.proposedAction, approvalStatus: 'PENDING_REVIEW',
+        proposedAction: input.proposedAction, approvalStatus: approval ? 'APPROVED' : 'PENDING_REVIEW',
+        ...(approval ? { assignedToId: approval.assignedToId, reviewedById: actorId, reviewedAt: new Date(), reviewNotes: 'Direct administrator approval; no automatic execution' } : {}),
       } })
       await tx.auditLog.create({ data: {
         userId: actorId, action: 'CREATE', resource: 'PRACTICE_INTELLIGENCE_TASK',
         resourceId: created.id, entityType: 'PRACTICE_INTELLIGENCE_TASK', entityId: created.id,
         entityName: created.title, actionType: 'CREATE', notes: note,
+        ...(approval ? { fieldChanges: JSON.stringify({ approvalStatus: 'APPROVED', assignedToId: approval.assignedToId }) } : {}),
       } })
       return created
     })
+    if ('duplicateOf' in task) return { created: false, duplicateOf: task.duplicateOf ?? null }
     return { created: true, task }
   } catch (error) {
     if (typeof error === 'object' && error !== null && 'code' in error && (error as { code: string }).code === 'P2002') return { created: false, duplicateOf: null }

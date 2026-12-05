@@ -57,12 +57,16 @@ router.get('/recommendations', requireAuth, adminOnly, async (_req, res) => {
 
 router.post('/recommendations', requireAuth, adminOnly, async (req, res) => {
   const body = req.body ?? {}
+  const { approve, assignedToId } = body
   if (!validRecommendation(body)) { res.status(400).json({ error: 'Invalid recommendation proposal' }); return }
   try {
-    const result = await createRecommendation(prisma, body, req.user!.id)
+    const direct = approve === true
+    if (direct && (typeof assignedToId !== 'string' || !/^[a-zA-Z0-9_-]{1,120}$/.test(assignedToId))) { res.status(400).json({ error: 'Select an eligible staff member' }); return }
+    const result = await createRecommendation(prisma, body, req.user!.id, direct ? 'Direct administrator approval and assignment; no automatic execution' : undefined, direct ? { assignedToId: assignedToId } : undefined)
     if (!result.created) { res.status(409).json({ error: 'An open review already exists', ...(result.duplicateOf ? { taskId: result.duplicateOf } : {}) }); return }
     res.status(201).json({ task: result.task })
-  } catch {
+  } catch (error) {
+    if (error instanceof Error && error.message === 'INVALID_ASSIGNEE') { res.status(400).json({ error: 'Eligible active staff member not found' }); return }
     res.status(500).json({ error: 'Unable to create recommendation' })
   }
 })

@@ -81,7 +81,7 @@ function ActionCard({ item, onSubmit, busy }: { item: ActionItem; onSubmit: (ite
             {!item.task && (
               <button type="button" disabled={busy} onClick={() => onSubmit(item)}
                 className="rounded-lg px-2.5 py-1 text-[11px] font-semibold text-white disabled:opacity-60" style={{ background: 'linear-gradient(135deg,#1A237E,#29ABE2)' }}>
-                Submit for approval
+                Approve & Assign
               </button>
             )}
           </div>
@@ -118,7 +118,7 @@ function ReviewQueue({ refreshKey, onChanged }: { refreshKey: number; onChanged:
   return (
     <div className="space-y-3">
       {error && <ErrorNote message={error} onRetry={() => void load()} />}
-      {open.length === 0 && <p className="text-xs text-gray-500">No open proposals. Submit an action to start the approval workflow.</p>}
+      {open.length === 0 && <p className="text-xs text-gray-500">No open recommendations. Approve and assign an action to get started.</p>}
       <ul className="space-y-2">
         {open.map(t => (
           <li key={t.id} className="rounded-xl border border-gray-100 p-3 text-xs dark:border-white/10">
@@ -164,6 +164,15 @@ export default function ActionCentreTab({ data, reload, initialFilter = 'ALL' }:
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState('')
   const [refreshKey, setRefreshKey] = useState(0)
+  const [selected, setSelected] = useState<ActionItem | null>(null)
+  const [assignees, setAssignees] = useState<Staff[]>([])
+  const [assignee, setAssignee] = useState('')
+  async function prepare(item: ActionItem) {
+    setBusy(true); setMessage('')
+    try { const result = await piFetch<{ users: Staff[] }>('/practice-intelligence-tasks/assignees'); setAssignees(result.users); setAssignee(''); setSelected(item) }
+    catch (e) { setMessage(e instanceof Error ? e.message : 'Unable to load staff') }
+    finally { setBusy(false) }
+  }
   const items = useMemo(() => data.actions.filter(a => filter === 'ALL' || a.type === filter), [data.actions, filter])
   const counts = useMemo(() => {
     const m: Record<string, number> = {}
@@ -177,9 +186,10 @@ export default function ActionCentreTab({ data, reload, initialFilter = 'ALL' }:
     try {
       const description = [item.detail, ...(item.candidates ?? []).map(c => `Candidate: ${c.patientName} — ${c.reason}`), ...item.links.map(l => `${l.label}: ${l.href}`)].join('\n').slice(0, 2000)
       await piFetch('/practice-intelligence-tasks/recommendations', {
-        method: 'POST', body: JSON.stringify({ evidenceKey: item.evidenceKey, title: item.title.slice(0, 200), description, proposedAction: item.type }),
+        method: 'POST', body: JSON.stringify({ evidenceKey: item.evidenceKey, title: item.title.slice(0, 200), description, proposedAction: item.type, approve: true, assignedToId: assignee }),
       })
-      setMessage('Submitted for approval. Nothing is sent or changed until staff act on it.')
+      setSelected(null)
+      setMessage('Approved and assigned. Nothing is sent or changed until staff act on it.')
       setRefreshKey(k => k + 1)
       reload()
     } catch (e) {
@@ -201,9 +211,23 @@ export default function ActionCentreTab({ data, reload, initialFilter = 'ALL' }:
 
       <div className="flex items-start gap-2 rounded-xl border border-cyan-100 bg-cyan-50/60 p-3 text-xs text-cyan-900 dark:border-cyan-500/20 dark:bg-cyan-500/5 dark:text-cyan-200">
         <ShieldCheck size={16} className="mt-0.5 shrink-0" aria-hidden />
-        <p>Staff approval is required. The Action Centre never sends messages, books, moves or cancels appointments by itself. Autonomous actions are switched off.</p>
+        <p>Administrators can approve and assign directly. The Action Centre never sends messages, books, moves or cancels appointments by itself. Autonomous actions are switched off.</p>
       </div>
 
+      {selected && <Panel title="Approve and assign recommendation">
+        <p className="text-sm font-semibold">{selected.title}</p>
+        <label className="mt-2 block text-xs">Assign to
+          <select value={assignee} onChange={e => setAssignee(e.target.value)} disabled={busy} className="mt-1 block w-full rounded-lg border bg-transparent p-2">
+            <option value="">Select staff member</option>
+            {assignees.map(s => <option key={s.id} value={s.id}>{s.firstName} {s.lastName} · {s.role.toLowerCase()}</option>)}
+          </select>
+        </label>
+        <p className="mt-2 text-xs">This assigns a task only. No patient contact or appointment change is performed.</p>
+        <div className="mt-3 flex gap-2">
+          <button type="button" disabled={busy || !assignee} onClick={() => void submit(selected)} className="rounded-lg bg-[#1A237E] px-3 py-2 text-xs font-semibold text-white disabled:opacity-50">Confirm approval & assignment</button>
+          <button type="button" disabled={busy} onClick={() => setSelected(null)} className="rounded-lg border px-3 py-2 text-xs">Cancel</button>
+        </div>
+      </Panel>}
       <div className="grid gap-4 xl:grid-cols-3">
         <div className="space-y-3 xl:col-span-2">
           <div className="flex flex-wrap gap-1.5" role="tablist" aria-label="Filter actions">
@@ -216,7 +240,7 @@ export default function ActionCentreTab({ data, reload, initialFilter = 'ALL' }:
           </div>
           {message && <p className="text-xs text-gray-600 dark:text-white/70" role="status">{message}</p>}
           {items.length === 0 ? <Panel><p className="text-xs text-gray-500">No actions of this type right now.</p></Panel> : (
-            <ul className="space-y-2.5">{items.map(item => <ActionCard key={item.evidenceKey} item={item} onSubmit={i => void submit(i)} busy={busy} />)}</ul>
+            <ul className="space-y-2.5">{items.map(item => <ActionCard key={item.evidenceKey} item={item} onSubmit={i => void prepare(i)} busy={busy} />)}</ul>
           )}
         </div>
         <Panel title="Approval and assignment" icon={ClipboardCheck} className="h-fit">
