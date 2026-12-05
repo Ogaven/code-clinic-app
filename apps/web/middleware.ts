@@ -64,6 +64,7 @@ const ROUTE_FEATURE: Array<[string, string]> = [
   ['/receptionist/crm',                                      'leads'],
   // Treatment follow-up also requires the permission its API enforces.
   ['/receptionist/crm/treatment-followup',                   'treatmentPipeline'],
+  ['/receptionist/crm/treatment-scheduling',                 'treatmentPipeline'],
   ['/receptionist/flow',                                     'liveFlow'],
   ['/receptionist/ai-suite/inbox',                           'aiSuiteInbox'],
   ['/receptionist/ai-suite/escalations',                     'aiSuiteInbox'],

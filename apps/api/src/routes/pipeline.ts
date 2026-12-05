@@ -1,3 +1,4 @@
+import { recordedAcceptances, treatmentBookingEligibility, treatmentBookingMetrics, treatmentSchedulingState, treatmentVisitSummary } from '../utils/treatment-booking'
 import { isPatientDecision } from '../utils/treatment-decision'
 import { Router } from 'express'
 import { requireAuth, type AuthUser } from '../middleware/auth'
@@ -159,6 +160,94 @@ function resolvePeriod(key: string, customStart?: string, customEnd?: string): {
   }
   return { start: null, end: null, label: 'All Time' }
 }
+
+// GET /pipeline/treatment/scheduling?days=30|90|365|all
+// Priority 2 worklist: procedures with a recorded acceptance (or a partial
+// acceptance awaiting scope clarification) that are still clinically active.
+// State is derived from appointments explicitly linked to the procedure, so a
+// cancelled, no-show or rescheduled-away visit returns it to the worklist and
+// an in-place reschedule keeps it scheduled. Read-only: nothing is booked,
+// messaged or backfilled here, and plans without a recorded decision (all
+// historical plans) never appear.
+router.get('/treatment/scheduling', requireAuth, async (req, res) => {
+  try {
+    if (!canAccessTreatmentCoordination(req.user!)) { res.status(403).json({ error: 'Access denied' }); return }
+    const doctorId = await authenticatedDoctorId(prisma, req.user!)
+    if (req.user!.role === 'DOCTOR' && !doctorId) { res.status(404).json({ error: 'Doctor record not found' }); return }
+    const daysParam = String(req.query.days ?? '90')
+    const days = daysParam === 'all' ? null : [30, 90, 365].includes(Number(daysParam)) ? Number(daysParam) : 90
+    const now = new Date()
+    const scope = doctorId ? { doctorId } : {}
+    const plans = await prisma.treatmentPlan.findMany({
+      where: { ...scope, patientDecision: { in: ['Accepted', 'Partially Accepted'] }, status: { in: ['Planned', 'In Progress'] } },
+      select: {
+        id: true, patientId: true, doctorId: true, serviceId: true, status: true, toothNumber: true,
+        patientDecision: true, decisionReason: true, clinicalReviewRequired: true, createdAt: true, followUpAt: true,
+        coordinatorId: true, nextAction: true, updatedAt: true,
+        patient: { select: { id: true, firstName: true, lastName: true, patientNumber: true, phone: true } },
+        doctor: { select: { id: true, user: { select: { firstName: true, lastName: true } } } },
+        appointments: { select: { id: true, status: true, startAt: true, endAt: true } },
+        coordinationEvents: { where: { eventType: { in: TREATMENT_REVIEW_ACTIVATION_EVENTS } }, select: { id: true }, take: 1 },
+      },
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+    })
+    const serviceIds = [...new Set(plans.map(p => p.serviceId).filter(Boolean))] as string[]
+    const services = serviceIds.length
+      ? await prisma.service.findMany({ where: { id: { in: serviceIds } }, select: { id: true, name: true, durationMins: true } })
+      : []
+    const serviceMap = new Map(services.map(s => [s.id, s]))
+    const cutoff = treatmentCurrentCaseStart(now)
+    const worklist = plans.map(({ coordinationEvents, appointments, doctor, ...plan }) => {
+      const historical = !plan.followUpAt && plan.createdAt < cutoff && coordinationEvents.length === 0
+      const state = treatmentSchedulingState(plan, historical, appointments, now)
+      const visits = treatmentVisitSummary(appointments, now)
+      const service = plan.serviceId ? serviceMap.get(plan.serviceId) : undefined
+      return {
+        ...plan,
+        treatmentName: service?.name ?? 'Treatment',
+        serviceDurationMins: service?.durationMins ?? null,
+        doctorName: doctor ? `Dr. ${doctor.user.firstName} ${doctor.user.lastName}` : null,
+        eligibility: treatmentBookingEligibility(plan, historical),
+        state,
+        attendedVisits: visits.attendedCount,
+        unrecordedVisits: visits.unrecordedCount,
+        nextVisit: visits.upcoming[0] ? { id: visits.upcoming[0].id, startAt: visits.upcoming[0].startAt, status: visits.upcoming[0].status } : null,
+        upcomingVisits: visits.upcoming.length,
+      }
+    })
+    const counts: Record<string, number> = {}
+    for (const item of worklist) counts[item.state] = (counts[item.state] ?? 0) + 1
+
+    const windowStart = days === null ? null : new Date(now.getTime() - days * 86_400_000)
+    const [decisionEvents, bookingEvents, linkedAppointments] = await Promise.all([
+      prisma.treatmentFollowUpEvent.findMany({
+        where: { eventType: { in: ['COORDINATION_UPDATED', 'CLINICAL_REVIEW_CLEARED'] }, ...(doctorId ? { treatmentPlan: { doctorId } } : {}) },
+        select: { treatmentPlanId: true, eventType: true, createdAt: true, previousValues: true, newValues: true },
+      }),
+      prisma.treatmentFollowUpEvent.findMany({
+        where: { eventType: 'TREATMENT_APPOINTMENT_BOOKED', ...(doctorId ? { treatmentPlan: { doctorId } } : {}) },
+        select: { treatmentPlanId: true, createdAt: true },
+      }),
+      prisma.appointment.findMany({
+        where: { treatmentPlanId: { not: null }, createdById: { not: null }, status: { not: 'IMPORTED' }, ...(doctorId ? { treatmentPlan: { doctorId } } : {}) },
+        select: { treatmentPlanId: true, createdAt: true },
+      }),
+    ])
+    const metrics = treatmentBookingMetrics({
+      acceptances: recordedAcceptances(decisionEvents),
+      bookings: [
+        ...bookingEvents.map(e => ({ treatmentPlanId: e.treatmentPlanId, at: e.createdAt })),
+        ...linkedAppointments.map(a => ({ treatmentPlanId: a.treatmentPlanId!, at: a.createdAt })),
+      ],
+      windowStart,
+      now,
+    })
+    res.json({ plans: worklist, counts, metrics: { ...metrics, windowDays: days } })
+  } catch (error) {
+    console.error('[Pipeline] scheduling worklist failed:', (error as Error)?.message)
+    res.status(500).json({ error: 'Unable to load treatment scheduling worklist' })
+  }
+})
 
 // GET /pipeline/treatment?period=today|week|month|all|custom&start=YYYY-MM-DD&end=YYYY-MM-DD
 // Returns treatment plans enriched with service name, doctor name, computed value,
