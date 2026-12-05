@@ -41,6 +41,7 @@ export const RELEASES: Array<{ version: string; date: string; notes: string[] }>
     'Event alerts: open dentist time, unconfirmed appointments, overlaps, production shortfall, goals achieved, patient feedback, overdue tasks and verified Practice Intelligence outcomes.',
     'Administrators with goal authority save Business Goals directly; delegated users still submit for approval.',
     'Sarah understands the page you are on and guides you step by step.',
+    'Treatment Scheduling: book accepted treatment onto the calendar, clarify partial acceptances, and see the 7-day booking rate and median time from acceptance to booking.',
   ] },
   { version: '2026.11', date: '2026-11-28', notes: ['Executive Practice Intelligence: daily briefing, Business Goals, Intelligence Impact and Ask Your Advisor.'] },
 ]
@@ -96,18 +97,47 @@ export const GUIDE: GuideEntry[] = [
     links: { ADMIN: [{ label: 'Clinical production', href: '/clinical-production' }], DOCTOR: [{ label: 'Live flow', href: '/doctor/flow' }, { label: 'My patients', href: '/doctor/patients' }] },
   },
   {
-    id: 'unscheduled', title: 'Patients waiting to schedule treatment', since: '2026.11', roles: ['ADMIN', 'RECEPTIONIST', 'DOCTOR'], live: 'unscheduled',
-    patterns: [/(waiting|ready|need).*(schedul|book)/i, /(unscheduled|unbooked).*(treatment|patients?)/i, /accepted treatment/i, /\bwhere\b.*(find|see).*patients.*(treatment|schedule)/i],
-    summary: 'Two lists are kept separate: patients who accepted treatment but have no appointment, and presented plans still awaiting the patient\'s decision.',
+    id: 'book-treatment', title: 'Book accepted treatment', since: '2026.12', roles: ['ADMIN', 'RECEPTIONIST', 'DOCTOR'],
+    patterns: [/book.*(treatment|next|additional|second|follow.?on) visit/i, /(partial(ly)? accept|clarify.*scope)/i, /treatment scheduling/i, /(treatment )?booking rate/i, /acceptance.*(to|and) book/i, /(time|days) (from|between) accept/i],
+    summary: 'Accepted procedures are booked from Treatment Scheduling onto the normal calendar. Only procedures the patient accepted, with any dentist review cleared, can be booked. A cancelled or missed visit returns the procedure to the list automatically.',
     steps: {
-      ADMIN: ['Open AI Practice Intelligence → Today → Smart Scheduling. Accepted, unbooked treatment is listed first, matched to open dentist time.', 'Plans awaiting a decision are in the Action Centre as follow-up suggestions.'],
-      RECEPTIONIST: ['Open CRM → Treatment follow-up to see patients with treatment to book.', 'Book them into open time from Appointments.'],
-      DOCTOR: ['Open Reports → Treatment pipeline to see your patients\' plans and their status.'],
+      default: [
+        'Open Treatment Scheduling and choose the "To book" tab.',
+        'Select "Book visit" (or "Book next visit" for a treatment that needs several visits). The patient and planned service are already filled in; choose the dentist, date and time, and confirm.',
+        'Partially accepted plans are under "Clarify scope": record whether the patient accepted this procedure, with a short note, before booking.',
+        'Booking another visit while one is already booked asks you to confirm it is an additional visit, so nobody double-books by accident.',
+        'The 7-day booking rate and median time from acceptance to booking use only recorded decisions and bookings. They show "—" until there is enough evidence.',
+      ],
+      DOCTOR: [
+        'Open Reports → Treatment pipeline → Treatment scheduling. You see your own patients only.',
+        'Select "Book visit" on an accepted procedure to book it in your diary.',
+        'Cases awaiting your clinical review must be cleared in Treatment follow-up before they can be booked.',
+      ],
     },
     links: {
-      ADMIN: [{ label: 'Smart Scheduling', href: pi('scheduling') }, { label: 'Action Centre', href: pi('actions') }],
-      RECEPTIONIST: [{ label: 'Treatment follow-up', href: '/receptionist/crm/treatment-followup' }],
-      DOCTOR: [{ label: 'Treatment pipeline', href: '/doctor/reports/treatment-pipeline' }],
+      ADMIN: [{ label: 'Treatment Scheduling', href: '/crm/treatment-scheduling' }],
+      RECEPTIONIST: [{ label: 'Treatment Scheduling', href: '/receptionist/crm/treatment-scheduling' }],
+      DOCTOR: [{ label: 'Treatment scheduling', href: '/doctor/reports/treatment-scheduling' }],
+    },
+    walkthrough: [
+      { selector: 'treatment-scheduling-metrics', title: 'Acceptance to booking', body: 'Booking rate and time to booking, from recorded events only.' },
+      { selector: 'treatment-scheduling-tabs', title: 'Worklist', body: '"To book" lists accepted procedures that still need a visit; "Clarify scope" holds partial acceptances.' },
+      { selector: 'treatment-scheduling-list', title: 'Book a visit', body: 'Select "Book visit" on a procedure to book it on the normal calendar.' },
+    ],
+  },
+  {
+    id: 'unscheduled', title: 'Patients waiting to schedule treatment', since: '2026.12', roles: ['ADMIN', 'RECEPTIONIST', 'DOCTOR'], live: 'unscheduled',
+    patterns: [/(waiting|ready|need).*(schedul|book)/i, /(unscheduled|unbooked).*(treatment|patients?)/i, /accepted treatment/i, /\bwhere\b.*(find|see).*patients.*(treatment|schedule)/i],
+    summary: 'Treatment Scheduling lists every procedure the patient has accepted that still needs a visit. Plans still awaiting the patient\'s decision stay in Treatment Follow-up.',
+    steps: {
+      ADMIN: ['Open CRM → Patient Engagement → Treatment Scheduling. The "To book" tab lists accepted procedures without a visit.', 'Select "Book visit" to book it on the normal calendar. AI Practice Intelligence → Smart Scheduling also matches accepted treatment to open dentist time.'],
+      RECEPTIONIST: ['Open Patient Engagement → Treatment Scheduling. The "To book" tab lists accepted procedures without a visit.', 'Select "Book visit" to book it on the normal calendar.'],
+      DOCTOR: ['Open Reports → Treatment pipeline → Treatment scheduling to see your patients\' accepted procedures and their visits.'],
+    },
+    links: {
+      ADMIN: [{ label: 'Treatment Scheduling', href: '/crm/treatment-scheduling' }, { label: 'Smart Scheduling', href: pi('scheduling') }],
+      RECEPTIONIST: [{ label: 'Treatment Scheduling', href: '/receptionist/crm/treatment-scheduling' }],
+      DOCTOR: [{ label: 'Treatment scheduling', href: '/doctor/reports/treatment-scheduling' }],
     },
   },
   {

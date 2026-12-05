@@ -200,7 +200,7 @@ export default function TreatmentSchedulingWorkspace({ patientHref, calendarHref
         </div>
       </div>
 
-      <section aria-label="Booking metrics" className="space-y-2">
+      <section aria-label="Booking metrics" data-sarah="treatment-scheduling-metrics" className="space-y-2">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="text-sm font-bold uppercase tracking-wide text-gray-500 dark:text-gray-400">Acceptance to booking</h2>
           <label className="flex items-center gap-2 text-xs text-gray-500 dark:text-gray-400">
@@ -227,7 +227,7 @@ export default function TreatmentSchedulingWorkspace({ patientHref, calendarHref
         </p>
       </section>
 
-      <div className="flex flex-wrap gap-2" role="tablist">
+      <div className="flex flex-wrap gap-2" role="tablist" data-sarah="treatment-scheduling-tabs">
         {VIEWS.map(v => (
           <button key={v.key} role="tab" aria-selected={view === v.key} onClick={() => setView(v.key)}
             className={`rounded-full px-3 py-1.5 text-sm font-semibold transition-colors ${view === v.key ? 'bg-clinic-navy text-white dark:bg-blue-600' : 'bg-gray-100 text-gray-700 hover:bg-gray-200 dark:bg-white/10 dark:text-gray-200'}`}>
@@ -258,7 +258,7 @@ export default function TreatmentSchedulingWorkspace({ patientHref, calendarHref
         </div>
       )}
 
-      <div className="overflow-x-auto rounded-xl border border-gray-200 bg-white dark:border-white/10 dark:bg-gray-900">
+      <div data-sarah="treatment-scheduling-list" className="overflow-x-auto rounded-xl border border-gray-200 bg-white dark:border-white/10 dark:bg-gray-900">
         <table className="min-w-full text-sm">
           <thead className="bg-gray-50 text-left text-xs font-semibold uppercase tracking-wide text-gray-500 dark:bg-white/5 dark:text-gray-400">
             <tr>

@@ -56,6 +56,10 @@ describe('Software guide reflects the deployed software', () => {
     ['How do I assign a recommended action?', 'ADMIN', 'assign-action'],
     ['Why are collections showing "Not recorded"?', 'ADMIN', 'collections-not-recorded'],
     ['How do I configure notifications?', 'DOCTOR', 'configure-notifications'],
+    ['How do I book the next visit for accepted treatment?', 'RECEPTIONIST', 'book-treatment'],
+    ['How do I clarify a partially accepted plan?', 'ADMIN', 'book-treatment'],
+    ['What is the treatment booking rate?', 'ADMIN', 'book-treatment'],
+    ['How do I book a treatment visit?', 'DOCTOR', 'book-treatment'],
     ["What's new?", 'RECEPTIONIST', 'whats-new'],
   ])('answers "%s" for %s', (q, role, id) => {
     expect(findGuide(q, role)?.entry.id).toBe(id)
@@ -67,6 +71,8 @@ describe('Software guide reflects the deployed software', () => {
     expect(findGuide('How do I change my production goals?', 'RECEPTIONIST')).toBeNull()
     expect(findGuide('Where can I find patients waiting to schedule treatment?', 'RECEPTIONIST')!.links.every(l => l.href.startsWith('/receptionist/'))).toBe(true)
     expect(findGuide('Where can I find patients waiting to schedule treatment?', 'DOCTOR')!.links.every(l => l.href.startsWith('/doctor/'))).toBe(true)
+    expect(findGuide('How do I book a treatment visit?', 'RECEPTIONIST')!.links.every(l => l.href.startsWith('/receptionist/'))).toBe(true)
+    expect(findGuide('How do I book a treatment visit?', 'ACCOUNTS')).toBeNull()
   })
 })
 
