@@ -169,7 +169,6 @@ jobs:
           schema_bridge 20260729000000_reconstruct_message_id ec74d74338e71a17a68ad83429d13e0ebc17aae6
           schema_bridge 20260729010000_reconstruct_patient_type 708bcb3e77331841973ea37455e47467631d98b1
           schema_bridge 20260815000000_reconstruct_message_status 38a5677d1850d23d9133e3ce4221ad1a9874365d
-          schema_bridge 20260915000000_reconstruct_delivery_failures 5dd3e9f76bec2b0c7285355f66e0ac02fbf4a17a
           pnpm --filter database exec prisma migrate deploy --schema "$work/schema.prisma"
           pnpm --filter database exec prisma migrate status --schema "$work/schema.prisma"
           pnpm --filter database exec prisma migrate diff --from-url "$DATABASE_URL" --to-schema-datamodel "$work/schema.prisma" --exit-code
