@@ -140,7 +140,7 @@ function briefingInput(over: Partial<BriefingInput>): BriefingInput {
     treatment: { presented: 0, accepted: 0, acceptanceRatePercent: null },
     attendance: { attended: 0, noShows: 0, ratePercent: null, unresolved: 0 },
     utilisationPercent: 70,
-    unscheduled: { acceptedCount: 8, acceptedUGX: 9_000_000, plannedCount: 4, plannedUGX: 2_000_000, onHoldCount: 1 },
+    unscheduled: { acceptedCount: 8, acceptedPatientCount: 6, acceptedUGX: 9_000_000, plannedCount: 4, plannedPatientCount: 3, plannedUGX: 2_000_000, onHoldCount: 1, totalPatientCount: 8 },
     noShowsNotRebooked: 0, newPatients: 0,
     satisfaction: { averageRating: null, responses: 0, lowRatings: 0 },
     collections: { recorded: false, collectedUGX: 0, invoicedUGX: 0, outstandingUGX: 0 },
@@ -155,7 +155,7 @@ describe('Executive briefing narrative', () => {
     const b = computeBriefing(briefingInput({ appointments }))
     expect(b.headline).toBe("Here's what's going on today!")
     expect(b.narrative[0]).toBe('You have 32 patients coming in today, with booked treatments worth UGX 6,200,000.')
-    expect(b.narrative).toContain('You still have 4 hours of dentist time available and 12 patients waiting to schedule treatment.')
+    expect(b.narrative).toContain('You still have 4 hours of dentist time available and 8 accepted treatment plans ready to schedule.')
     expect(b.hero).toMatchObject({ kind: 'production', valueUGX: 0, gapUGX: 7_500_000 })
     expect(b.narrative.join(' ')).not.toMatch(/below your daily goal/)
     expect(b.notes.join(' ')).toMatch(/standard service fees/)
@@ -282,7 +282,7 @@ describe('Briefing wording at the end of the day', () => {
     const b = computeBriefing(briefingInput({
       days: [{ day: '2026-12-01', availableMinutes: 960, normalMinutes: 960, freeMinutesRemaining: 0, unusedMinutes: 120, remainingShiftMinutes: 0 }],
     }))
-    expect(b.narrative.join(' ')).toMatch(/Today's clinical sessions have finished, and 12 patients are still waiting to schedule treatment\./)
+    expect(b.narrative.join(' ')).toMatch(/Today's clinic sessions have finished, and 8 accepted treatment plans are ready to schedule\./)
     expect(b.narrative.join(' ')).not.toMatch(/diary is full/)
   })
 })

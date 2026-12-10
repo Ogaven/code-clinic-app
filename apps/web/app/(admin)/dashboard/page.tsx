@@ -589,7 +589,7 @@ export default function DashboardPage() {
                 <p className="text-lg font-bold text-clinic-navy dark:text-white">
                   {clinicalProduction ? formatUGX(clinicalProduction.netClinicalProductionUGX) : 'Unavailable'}
                 </p>
-                <p className="text-xs text-gray-500">Approved clinical production</p>
+                <p className="text-xs text-gray-500">Completed Treatment Value</p>
               </div>
               <div className="rounded-xl border border-gray-100 bg-slate-50 p-4 dark:border-white/10 dark:bg-white/5">
                 <p className="text-lg font-bold text-gray-500">Not yet verified</p>

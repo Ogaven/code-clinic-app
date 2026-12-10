@@ -94,7 +94,7 @@ describe('getMobileNav — role-aware navigation + RBAC', () => {
     const patientEngagement = crmTab.sections[0].items.find(i => i.label === 'Patient Engagement')
     expect(patientEngagement).toBeDefined()
     expect(patientEngagement?.children?.[0].items.map(i => i.label)).toEqual(
-      ['Recall', 'Treatment Follow-up', 'Reactivation', 'Waitlist'],
+      ['Routine Check-ups', 'Treatment Follow-up', 'Reactivation', 'Waitlist'],
     )
   })
 

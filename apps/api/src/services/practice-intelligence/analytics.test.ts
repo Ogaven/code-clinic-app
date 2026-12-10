@@ -190,6 +190,8 @@ describe('forecasts', () => {
     expect(f.attendance.forecast!.high).toBeGreaterThanOrEqual(8)
     expect(f.attendance.backtest.length).toBeGreaterThan(0)
     expect(f.attendance.backtestMae).not.toBeNull()
+    expect(f.attendance.validationReliable).toBe(true)
+    expect(f.attendance.validationMessage).toMatch(/historical checks/i)
     expect(f.production.readiness.ready).toBe(false) // no approved production history
   })
 

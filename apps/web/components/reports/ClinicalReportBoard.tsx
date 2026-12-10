@@ -365,7 +365,7 @@ export default function ClinicalReportBoard({ patientBasePath = '/patients', bac
   ]
 
   const appointmentStats = STATS.filter(s => ['Total Scheduled', 'Appointments Attended', 'Confirmed', 'Pending', 'Cancelled', 'Rescheduled', 'No-Shows'].includes(s.label))
-  const patientStats = STATS.filter(s => ['New Patients', 'Active Patients', 'Review / Recall Visits'].includes(s.label))
+  const patientStats = STATS.filter(s => ['New Patients', 'Active Patients', 'Routine Check-up Visits'].includes(s.label))
 
   const weekEnd = weekStart ? addDays(weekStart, 6) : ''
 
@@ -525,7 +525,7 @@ export default function ClinicalReportBoard({ patientBasePath = '/patients', bac
               },
               {
                 title: 'Patient Statistics',
-                note: 'Patients Seen = New Patients + Active Patients. Review / Recall Visits counts attended appointments, not distinct patients; these visits are included in Appointments Attended.',
+                note: 'Patients Seen = New Patients + Active Patients. Routine Check-up Visits counts attended appointments, not distinct patients; these visits are included in Appointments Attended.',
                 stats: patientStats,
               },
             ].map(section => (
@@ -537,9 +537,9 @@ export default function ClinicalReportBoard({ patientBasePath = '/patients', bac
                 <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
                   {section.stats.map(({ label, value, color, Icon, status, tooltip }) => (
                     <div key={label}
-                      onClick={status ? () => setDrilldown({ label, status, color }) : data?.patientDrilldowns && ({ 'Patients Seen': 'seen', 'New Patients': 'new', 'Active Patients': 'active', 'Review / Recall Visits': 'reviews' } as Record<string, 'seen' | 'new' | 'active' | 'reviews'>)[label] ? () => setPatientDrilldown({ label, key: ({ 'Patients Seen': 'seen', 'New Patients': 'new', 'Active Patients': 'active', 'Review / Recall Visits': 'reviews' } as Record<string, 'seen' | 'new' | 'active' | 'reviews'>)[label], color }) : undefined}
+                      onClick={status ? () => setDrilldown({ label, status, color }) : data?.patientDrilldowns && ({ 'Patients Seen': 'seen', 'New Patients': 'new', 'Active Patients': 'active', 'Routine Check-up Visits': 'reviews' } as Record<string, 'seen' | 'new' | 'active' | 'reviews'>)[label] ? () => setPatientDrilldown({ label, key: ({ 'Patients Seen': 'seen', 'New Patients': 'new', 'Active Patients': 'active', 'Routine Check-up Visits': 'reviews' } as Record<string, 'seen' | 'new' | 'active' | 'reviews'>)[label], color }) : undefined}
                       title={tooltip ?? (status ? `View the ${value} appointment${value !== 1 ? 's' : ''} behind this number` : undefined)}
-                      className={`bg-white dark:bg-white/5 rounded-2xl border border-gray-100 dark:border-white/10 p-4 shadow-sm hover:shadow-md transition-shadow ${status || ['Patients Seen', 'New Patients', 'Active Patients', 'Review / Recall Visits'].includes(label) ? 'cursor-pointer hover:-translate-y-0.5 hover:border-gray-200 dark:hover:border-white/20' : ''}`}>
+                      className={`bg-white dark:bg-white/5 rounded-2xl border border-gray-100 dark:border-white/10 p-4 shadow-sm hover:shadow-md transition-shadow ${status || ['Patients Seen', 'New Patients', 'Active Patients', 'Routine Check-up Visits'].includes(label) ? 'cursor-pointer hover:-translate-y-0.5 hover:border-gray-200 dark:hover:border-white/20' : ''}`}>
                       <div className="flex items-start justify-between mb-2 gap-1">
                         <p className="text-[10px] font-bold uppercase tracking-wide text-gray-400 leading-tight">{label}</p>
                         <Icon size={13} style={{ color }} className="opacity-50 flex-shrink-0 mt-0.5" />

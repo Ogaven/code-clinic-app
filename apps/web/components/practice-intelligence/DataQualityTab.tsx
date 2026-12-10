@@ -2,12 +2,30 @@
 
 import { useEffect, useState } from 'react'
 import Link from 'next/link'
-import { AlertTriangle, CalendarCog, CalendarX2, CheckCircle2, ClipboardCheck, Layers, Plus, Receipt, Trash2 } from 'lucide-react'
+import { AlertTriangle, BookOpenCheck, CalendarCog, CalendarX2, CheckCircle2, ClipboardCheck, Layers, Plus, Receipt, Trash2 } from 'lucide-react'
 import type { DataQuality, ScheduleDay } from './types'
 import { Drawer, EvidenceList, Panel, Pill, compactUgx, piFetch, ugx } from './ui'
 import { ProductionQueue } from './ProductionTab'
 
 const DAY_NAMES = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday']
+
+const METRIC_GUIDE = [
+  ['Completed Treatment Value', 'Completed treatment records, including linked corrections and reversals', 'Sum of recorded completed treatment value for the selected Kampala dates', 'Procedures', 'Shown as incomplete when completed visits or older records still need review'],
+  ['Booked Treatment Value', 'Live appointments, linked treatment plans and service fees', 'Remaining plan value is shared across its remaining visits; otherwise the booked service fee is used', 'Appointments and treatment plans', 'Cancelled, moved, missed and imported appointments are excluded'],
+  ['Payments Received', 'Payment records', 'Sum of payments recorded in the selected Kampala dates', 'Payments', 'Unavailable when Code Clinic has no reliable payment records'],
+  ['Available Dentist Time', 'Dentist schedules, breaks, leave, blocks and clinic closures', 'Scheduled working minutes after subtracting unavailable time', 'Dentist minutes', 'Profile-only hours are flagged for confirmation'],
+  ['Booked Dentist Time', 'Live appointments inside available working hours', 'Unique overlapping booked intervals inside each dentist’s available time', 'Dentist minutes', 'Overlaps are never counted twice'],
+  ['Attendance', 'Appointments with attended or missed outcomes', 'Attended ÷ (attended + missed)', 'Appointments', 'Future and unresolved appointments are excluded'],
+  ['Patients seen', 'Attended appointments', 'Unique patient references with an attended visit in the selected dates', 'Patients', 'Multiple visits by one patient count once'],
+  ['New patient registrations', 'Patient profile creation date', 'Profiles created in the selected Kampala dates', 'Patients', 'Different from a patient’s first attended visit'],
+  ['First visits', 'Attended appointment history', 'Patients whose earliest attended appointment falls in the selected dates', 'Patients', 'Registration date is not used'],
+  ['Accepted treatments ready to book', 'Treatment plans marked In Progress', 'Plans with remaining value, no live future appointment and no future agreed follow-up date', 'Treatment plans and unique patients', 'Completed, declined and already-booked plans are excluded'],
+  ['Treatments awaiting a patient decision', 'Treatment plans marked Planned', 'Presented plans without acceptance, completion, decline or a live future appointment', 'Treatment plans and unique patients', 'Displayed separately from accepted treatments'],
+  ['Routine check-ups due', 'Recorded check-up interval and check-up status', 'Active patients marked due or overdue with no future live appointment', 'Patients', 'Patients without enough check-up information are a separate group'],
+  ['Patient source', 'Source selected during registration or captured by an integrated enquiry channel', 'New registrations grouped by recorded source', 'Patients', 'Missing sources are shown as Not recorded and never guessed'],
+  ['Recommendations completed', 'Practice Intelligence staff tasks', 'Tasks marked completed in the selected month', 'Tasks', 'Does not by itself claim a patient or financial outcome'],
+  ['Business Impact', 'Approved recommendations linked to later appointments, attendance and completed treatment records', 'Each downstream record is attributed once within the stated time window', 'Appointments, patients, minutes and procedures', 'Unrelated clinic activity and unlinked historical activity are excluded'],
+] as const
 
 function ScheduleDrawer({ doctor, onClose, onSaved }: { doctor: DataQuality['schedules']['items'][number] | null; onClose: () => void; onSaved: () => void }) {
   const [days, setDays] = useState<ScheduleDay[]>([])
@@ -75,8 +93,8 @@ export default function DataQualityTab({ data, reload }: { data: DataQuality; re
     { label: 'Dentist schedules confirmed', ok: needs.length === 0, detail: `${sched.length - needs.length} of ${sched.length}` },
     { label: 'No overlapping bookings', ok: data.overlaps.items.length === 0, detail: `${data.overlaps.totalMinutes} min overlapping` },
     { label: 'Every past appointment has an outcome', ok: data.unresolvedOutcomes.count === 0, detail: `${data.unresolvedOutcomes.count} unresolved` },
-    { label: 'Completed visits have production', ok: data.production.completedWithoutEntry.length === 0, detail: `${data.production.completedWithoutEntry.length} without an entry` },
-    { label: 'Collections recorded', ok: col.paymentsLast30Days > 0 || col.invoicesLast30Days === 0, detail: `${col.paymentsLast30Days} payments vs ${col.invoicesLast30Days} invoices` },
+    { label: 'Completed visits have treatment values', ok: data.production.completedWithoutEntry.length === 0, detail: `${data.production.completedWithoutEntry.length} missing a completed treatment record` },
+    { label: 'Payments received are recorded', ok: col.paymentsLast30Days > 0 || col.invoicesLast30Days === 0, detail: `${col.paymentsLast30Days} payments vs ${col.invoicesLast30Days} invoices` },
     { label: 'Valid appointment durations', ok: data.invalidDurations === 0, detail: `${data.invalidDurations} invalid` },
   ]
   return (
@@ -90,6 +108,16 @@ export default function DataQualityTab({ data, reload }: { data: DataQuality; re
             </li>
           ))}
         </ul>
+      </Panel>
+
+      <Panel title="How the business figures are calculated" icon={BookOpenCheck}>
+        <p className="mb-3 text-xs text-gray-600 dark:text-white/70">All reporting dates use Kampala time. The selected period and dentist filter apply unless the description explicitly says clinic-wide. Missing information is shown as unavailable or incomplete, never silently changed to zero.</p>
+        <div className="overflow-x-auto">
+          <table className="min-w-[980px] w-full text-left text-[11px]">
+            <thead><tr className="border-b border-gray-100 text-gray-500 dark:border-white/10"><th className="p-2">Figure</th><th className="p-2">Source</th><th className="p-2">Calculation</th><th className="p-2">What it counts</th><th className="p-2">Safeguards</th></tr></thead>
+            <tbody className="divide-y divide-gray-100 dark:divide-white/10">{METRIC_GUIDE.map(row => <tr key={row[0]}>{row.map((cell, i) => <td key={cell} className={i === 0 ? 'p-2 font-semibold text-gray-900 dark:text-white' : 'p-2 align-top text-gray-600 dark:text-white/70'}>{cell}</td>)}</tr>)}</tbody>
+          </table>
+        </div>
       </Panel>
 
       <Panel title="Dentist schedules" icon={CalendarCog}>
@@ -135,7 +163,7 @@ export default function DataQualityTab({ data, reload }: { data: DataQuality; re
           <p className="mb-3 text-xs text-gray-600 dark:text-white/70">{data.production.explanation}</p>
           <ProductionQueue items={data.production.completedWithoutEntry} onRecorded={reload} />
         </Panel>
-        <Panel title="Collections" icon={Receipt} actions={col.billingChangeRequired ? <Pill tone="bad">Billing decision needed</Pill> : null}>
+        <Panel title="Payments received" icon={Receipt} actions={col.billingChangeRequired ? <Pill tone="bad">Billing decision needed</Pill> : null}>
           <div className="mb-3 grid grid-cols-2 gap-2 text-center text-xs">
             <div className="rounded-xl bg-gray-50 p-2.5 dark:bg-white/5"><p className="text-gray-500">Invoiced · 30 days</p><p className="text-base font-bold">{compactUgx(col.invoicedLast30DaysUGX)}</p><p className="text-gray-500">{col.invoicesLast30Days} invoices</p></div>
             <div className="rounded-xl bg-gray-50 p-2.5 dark:bg-white/5"><p className="text-gray-500">Payments recorded · 30 days</p><p className="text-base font-bold">{ugx(col.collectedLast30DaysUGX)}</p><p className="text-gray-500">{col.paymentsLast30Days} payments · {col.paymentRecordsAllTime} ever</p></div>

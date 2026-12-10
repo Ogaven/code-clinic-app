@@ -239,7 +239,9 @@ export async function buildActionsPayload(doctorId: string | null, now: Date) {
       unscheduledTreatmentUGX: unscheduled.reduce((s, p) => s + p.value, 0),
       unscheduledTreatments: unscheduled.length,
       acceptedUnscheduled: unscheduledData.summary.acceptedCount,
+      acceptedUnscheduledPatients: unscheduledData.summary.acceptedPatientCount,
       acceptedUnscheduledUGX: unscheduledData.summary.acceptedUGX,
+      awaitingDecisionPatients: unscheduledData.summary.plannedPatientCount,
       onHoldUntilFollowUp: unscheduledData.summary.onHoldCount,
       activeWaitlist: waitlist.length,
       recallWithoutBooking: recall.length,
@@ -413,7 +415,7 @@ router.get('/data-quality', async (_req, res) => {
         collectedLast30DaysUGX: paymentAgg._sum.amountUGX ?? 0,
         paymentRecordsAllTime: paymentsAllTime,
         invoicesMarkedPaid: invoicesWithPaidStatus,
-        explanation: 'Collections are zero because no screen in the app records a payment. Live checkout asks for a payment method but the invoice API ignores it and saves the invoice as a draft. Payment rows can only arrive through QuickBooks sync, which is not connected. Billing has not been changed. A billing owner must decide how payments are captured.',
+        explanation: 'Payments Received is unavailable because no screen currently saves a payment record. Checkout asks for a payment method, but the invoice is saved as a draft. Payment rows can otherwise arrive through QuickBooks sync, which is not connected. Billing has not been changed. A billing owner must decide how payments are captured.',
         billingChangeRequired: true,
       },
       invalidDurations: Number(invalidDurations[0]?.count ?? 0),
@@ -693,7 +695,7 @@ router.get('/impact', async (req, res) => {
     res.json(await loadImpact(prisma, monthParam(req.query.month, now), now))
   } catch (error) {
     console.error('[PracticeIntelligence] impact failed:', error)
-    res.status(500).json({ error: 'Unable to measure intelligence impact' })
+    res.status(500).json({ error: 'Unable to measure Business Impact' })
   }
 })
 

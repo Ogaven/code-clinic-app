@@ -230,6 +230,6 @@ describe('Practice Intelligence API', () => {
     expect(r.status).toBe(200)
     expect(r.body.collectedUGX).toBeNull()
     expect(r.body.invoicedUGX).toBe(250000)
-    expect(r.body.collectionsExplanation).toMatch(/not shown rather than shown as zero/)
+    expect(r.body.collectionsExplanation).toMatch(/shown as unavailable instead of zero/)
   })
 })

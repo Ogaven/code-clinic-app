@@ -415,12 +415,12 @@ export function computePracticeOverview(input: PiInput) {
   if (completedVisits.length && netProduction === 0) {
     findings.push({
       key: 'production-not-recorded', category: 'production', severity: 'critical',
-      title: 'Completed visits without approved production',
-      detail: `${completedWithoutProduction.length} completed visits have no clinical production entry, so production goals cannot be measured.`,
-      metric: `${input.pendingProductionCount} pending approval`,
+      title: 'Completed visits missing treatment values',
+      detail: `${completedWithoutProduction.length} completed visits do not yet have a completed treatment record, so treatment-value goals cannot be measured reliably.`,
+      metric: `${input.pendingProductionCount} incomplete treatment records`,
       evidence: completedWithoutProduction.slice(0, MAX_EVIDENCE).map(a => apptEvidence(a)),
       evidenceCount: completedWithoutProduction.length,
-      action: { label: 'Record production', href: '#data-quality' },
+      action: { label: 'Review treatment records', href: '#data-quality' },
     })
   }
   const severityRank = { critical: 0, warning: 1, info: 2 }
