@@ -174,11 +174,18 @@ describe('mark an individual treatment completed', () => {
     }) })
     expect(prismaMock.auditLog.create).toHaveBeenCalledTimes(1)
   })
-  it('blocks a possibly overlapping existing entry before writing', async () => {
-    prismaMock.clinicalProductionEntry.findFirst.mockResolvedValue({ id: 'legacy-entry' })
-    expect((await complete()).status).toBe(409)
-    expect(prismaMock.treatmentPlan.update).not.toHaveBeenCalled()
+  it('completes clinical work covered by a linked manual entry without adding a second value', async () => {
+    prismaMock.clinicalProductionEntry.findFirst.mockResolvedValueOnce({ id: 'legacy-entry', sourceKey: 'manual-entry' })
+    expect((await complete()).status).toBe(200)
+    expect(prismaMock.treatmentPlan.update).toHaveBeenCalledTimes(1)
     expect(prismaMock.clinicalProductionEntry.create).not.toHaveBeenCalled()
+  })
+  it('records a pending candidate for same-day unidentified manual entries without blocking clinical completion', async () => {
+    prismaMock.clinicalProductionEntry.findFirst.mockResolvedValueOnce(null).mockResolvedValueOnce({ id: 'unlinked-entry' })
+    expect((await complete()).status).toBe(200)
+    expect(prismaMock.clinicalProductionEntry.create).toHaveBeenCalledWith({ data: expect.objectContaining({
+      approvalStatus: 'PENDING', approvedById: null, approvedAt: null,
+    }) })
   })
   it('does not add another entry on repeat completion', async () => {
     prismaMock.treatmentPlan.findFirst.mockResolvedValue({ ...existing, status: 'Completed' })

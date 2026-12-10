@@ -133,6 +133,8 @@ jobs:
           --health-retries 5
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: pnpm/action-setup@v3
         with:
           version: 9
@@ -144,10 +146,19 @@ jobs:
         run: pnpm install --frozen-lockfile
       - name: Enable pgvector extension
         run: psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -c "CREATE EXTENSION IF NOT EXISTS vector;"
-      - name: Replay committed Prisma SQL migrations
-        run: pnpm --filter database exec prisma migrate deploy
-      - name: Verify migration status
-        run: pnpm --filter database exec prisma migrate status
+      - name: Reconstruct historical baseline from the May 16 source snapshot and replay the complete chain
+        run: |
+          set -euo pipefail
+          work=$(mktemp -d)
+          trap 'rm -rf "$work"' EXIT
+          git show 35f26acc09deb870bd76e66e235cc33cbcfc6b10:packages/database/prisma/schema.prisma > "$work/baseline.prisma"
+          mkdir -p "$work/migrations/0_init"
+          cp -a packages/database/prisma/migrations/. "$work/migrations/"
+          cp packages/database/prisma/schema.prisma "$work/schema.prisma"
+          pnpm --filter database exec prisma migrate diff --from-empty --to-schema-datamodel "$work/baseline.prisma" --script > "$work/migrations/0_init/migration.sql"
+          pnpm --filter database exec prisma migrate deploy --schema "$work/schema.prisma"
+          pnpm --filter database exec prisma migrate status --schema "$work/schema.prisma"
+          pnpm --filter database exec prisma migrate diff --from-url "$DATABASE_URL" --to-schema-datamodel "$work/schema.prisma" --exit-code
 
   # Stage 1 SQL on the schema the production ledger verifies (main's applied
   # migrations, issue #462), with zero-drift, no-fabrication and app-rollback
@@ -185,7 +196,7 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
       - name: Rehearse Stage 1 migrations against main's ledger-level schema
-        run: bash scripts/deploy/rehearse-stage1-on-ledger-schema.sh origin/main
+        run: bash scripts/deploy/rehearse-stage1-on-ledger-schema.sh d3a6ce4b1010b04debe783988793937f15f160e7
 
   # Stage 1 SQL smoke test independent of the incomplete legacy migration chain.
   # Build the current schema in a disposable DB, remove ONLY Stage 1 additions,

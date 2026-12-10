@@ -177,6 +177,26 @@ router.post('/entries/:id/decision', requireAuth, adminOnly, async (req, res) =>
       if (!entry) return { status: 404, error: 'Entry not found' }
       if (entry.approvalStatus !== 'PENDING') return { status: 409, error: 'Entry already reviewed' }
       if (entry.recordedById === req.user!.id) return { status: 403, error: 'Recorder cannot approve or reject their own entry' }
+      if (entry.kind === 'DELIVERY' && parsed.data.decision === 'APPROVED' &&
+          entry.sourceKey?.startsWith('treatment-completed:')) {
+        const day = new Date(entry.deliveredAt.getTime() + 3 * 3600000).toISOString().slice(0, 10)
+        const start = new Date(day + 'T00:00:00+03:00')
+        const candidates = await tx.clinicalProductionEntry.findMany({
+          where: {
+            id: { not: entry.id }, patientId: entry.patientId, kind: 'DELIVERY',
+            approvalStatus: { in: ['APPROVED', 'PENDING'] },
+            treatmentPlanId: null, OR: [{ appointmentId: null }, { appointment: { treatmentPlanId: null } }],
+            deliveredAt: { gte: start, lt: new Date(start.getTime() + 86400000) },
+          },
+          select: { approvalStatus: true, amountUGX: true, corrections: {
+            where: { approvalStatus: 'APPROVED' }, select: { amountUGX: true },
+          } },
+        })
+        if (candidates.some(candidate => candidate.approvalStatus === 'PENDING' ||
+            candidate.amountUGX + candidate.corrections.reduce((sum, correction) => sum + correction.amountUGX, 0) !== 0)) {
+          return { status: 409, error: 'Review the unidentified manual treatment record first to avoid counting it twice.' }
+        }
+      }
       if (entry.kind !== 'DELIVERY' && parsed.data.decision === 'APPROVED') {
         const original = await tx.clinicalProductionEntry.findUnique({ where: { id: entry.originalEntryId! } })
         if (!original || original.approvalStatus !== 'APPROVED') {

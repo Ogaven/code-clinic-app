@@ -24,14 +24,35 @@ export async function recordCompletedTreatment(
         OR: [
           { treatmentPlanId: existing.id },
           { appointment: { treatmentPlanId: existing.id } },
-          // Only genuinely unidentified records require reconciliation. An appointment
-          // linked to a different procedure is not evidence of a duplicate.
-          { treatmentPlanId: null, OR: [{ appointmentId: null }, { appointment: { treatmentPlanId: null } }], deliveredAt: { gte: dayStart, lt: dayEnd } },
         ],
+      },
+      select: { id: true, sourceKey: true },
+    })
+    // A linked historical record is already the financial record for this
+    // procedure. Preserve its value and approval state; clinical completion
+    // must still be possible.
+    if (conflicting) {
+      if (conflicting.sourceKey === `treatment-completed:${existing.id}`) return null
+      const updated = await tx.treatmentPlan.update(update)
+      await tx.auditLog.create({ data: {
+        userId, action: 'UPDATE', resource: 'CLINICAL_PRODUCTION', resourceId: conflicting.id,
+        entityType: 'CLINICAL_PRODUCTION', entityId: conflicting.id, actionType: 'UPDATE', severity: 'INFO',
+        metadata: JSON.stringify({ treatmentPlanId: updated.id, doctorId, amountUGX: value,
+          source: 'TREATMENT_COMPLETION_EXISTING_RECORD_REVIEW' }),
+      } })
+      return updated
+    }
+    // Older entries are irrelevant unless explicitly linked above. A same-day
+    // unidentified entry could belong to this procedure, so record a pending
+    // candidate while allowing the clinical completion to proceed.
+    const ambiguous = await tx.clinicalProductionEntry.findFirst({
+      where: {
+        patientId: existing.patientId, kind: 'DELIVERY', approvalStatus: { in: ['APPROVED', 'PENDING'] },
+        treatmentPlanId: null, OR: [{ appointmentId: null }, { appointment: { treatmentPlanId: null } }],
+        deliveredAt: { gte: dayStart, lt: dayEnd },
       },
       select: { id: true },
     })
-    if (conflicting) return null
     const visits = await tx.appointment.findMany({
       where: { treatmentPlanId: existing.id, patientId: existing.patientId, doctorId,
         status: { in: ['COMPLETED', 'DEPARTED', 'SESSION_COMPLETE', 'READY_CHECKOUT'] },
@@ -45,9 +66,11 @@ export async function recordCompletedTreatment(
       appointmentId: visits.length === 1 ? visits[0].id : null,
       deliveredAt, amountUGX: value, kind: 'DELIVERY',
       sourceKey: `treatment-completed:${updated.id}`,
-      note: 'Automatically recorded from completed treatment by authorized clinician or administrator.',
-      recordedById: userId, approvalStatus: 'APPROVED',
-      approvedById: userId, approvedAt: deliveredAt,
+      note: ambiguous
+        ? 'Completed treatment requires reconciliation with a same-day unidentified manual record.'
+        : 'Automatically recorded from completed treatment by authorized clinician or administrator.',
+      recordedById: userId, approvalStatus: ambiguous ? 'PENDING' : 'APPROVED',
+      approvedById: ambiguous ? null : userId, approvedAt: ambiguous ? null : deliveredAt,
     } })
     await tx.auditLog.create({ data: {
       userId, action: 'CREATE', resource: 'CLINICAL_PRODUCTION', resourceId: entry.id,

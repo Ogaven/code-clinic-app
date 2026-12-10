@@ -63,22 +63,22 @@ export function evaluateRules(s: Snapshot, schedule: Schedule): Addressed[] {
     const above = b.production.approvedUGX - goal
     out.push({
       audience: 'MANAGEMENT', category: 'ACHIEVEMENTS', priority: 'NORMAL',
-      title: `${noun[0].toUpperCase()}${noun.slice(1)} production goal achieved`,
-      body: `Congratulations! Your team has delivered ${ugx(b.production.approvedUGX)} in approved production ${period === 'today' ? 'today' : `this ${period}`}${above > 0 ? `, ${ugx(above)} above` : ', exactly meeting'} the ${noun} goal of ${ugx(goal)}.`,
-      pushBody: `The ${noun} production goal has been achieved.`,
-      href: piHref('briefing', period), rule: `goal-achieved-${noun}`, scope: b.startDate, fingerprint: 'met',
-      context: { kind: 'event', period, why: 'Approved production is completed treatment confirmed by a second administrator, so this is a verified result.', facts: [{ label: 'Approved production', value: ugx(b.production.approvedUGX) }, { label: `${noun} goal`, value: ugx(goal) }], links: [{ label: 'Open the briefing', href: piHref('briefing', period) }] },
+      title: `${noun[0].toUpperCase()}${noun.slice(1)} treatment value goal ${above > 0 ? 'exceeded' : 'achieved'}`,
+      body: `Congratulations! Your team has delivered ${ugx(b.production.approvedUGX)} in completed treatments ${period === 'today' ? 'today' : `this ${period}`}${above > 0 ? `, ${ugx(above)} above` : ', exactly meeting'} the ${noun} goal of ${ugx(goal)}.`,
+      pushBody: `The ${noun} treatment value goal has been achieved.`,
+      href: piHref('briefing', period), rule: `goal-achieved-${noun}`, scope: b.startDate, fingerprint: above > 0 ? 'exceeded' : 'met',
+      context: { kind: 'event', period, why: 'The value comes from recorded completed treatments and reviewed corrections.', facts: [{ label: 'Value of completed treatments', value: ugx(b.production.approvedUGX) }, { label: `${noun} goal`, value: ugx(goal) }], links: [{ label: 'Open the briefing', href: piHref('briefing', period) }] },
     })
     out.push({
       audience: 'RECEPTION', category: 'ACHIEVEMENTS', priority: 'LOW',
-      title: `The ${noun} production goal has been achieved`, body: `Great teamwork! The clinic has reached its ${noun} production goal.`,
-      href: '/receptionist/dashboard', rule: `goal-achieved-${noun}`, scope: b.startDate, fingerprint: 'met',
+      title: `The ${noun} treatment value goal has been achieved`, body: `Great teamwork! The clinic has reached its ${noun} treatment value goal.`,
+      href: '/receptionist/dashboard', rule: `goal-achieved-${noun}`, scope: b.startDate, fingerprint: above > 0 ? 'exceeded' : 'met',
       context: { kind: 'event', period, facts: [], links: [] },
     })
     out.push({
       audience: 'DENTIST', category: 'ACHIEVEMENTS', priority: 'LOW',
-      title: `The ${noun} production goal has been achieved`, body: `Great teamwork! The clinic has reached its ${noun} production goal.`,
-      href: '/doctor/dashboard', rule: `goal-achieved-${noun}`, scope: b.startDate, fingerprint: 'met',
+      title: `The ${noun} treatment value goal has been achieved`, body: `Great teamwork! The clinic has reached its ${noun} treatment value goal.`,
+      href: '/doctor/dashboard', rule: `goal-achieved-${noun}`, scope: b.startDate, fingerprint: above > 0 ? 'exceeded' : 'met',
       context: { kind: 'event', period, facts: [], links: [] },
     })
   }
@@ -91,15 +91,15 @@ export function evaluateRules(s: Snapshot, schedule: Schedule): Addressed[] {
     if (gapPct >= th.shortfallPercent) {
       out.push({
         audience: 'MANAGEMENT', category: 'BUSINESS', priority: 'HIGH',
-        title: `Today is tracking ${gapPct}% below the production goal`,
-        body: `Approved production is ${ugx(t.production.approvedUGX)} and scheduled treatment still ahead is ${ugx(t.scheduled.aheadUGX)}, which would bring today to ${ugx(projected)}: ${ugx(goal - projected)} below the daily goal of ${ugx(goal)}.${t.capacity.freeMinutesRemaining >= 30 ? ` ${hoursText(t.capacity.freeMinutesRemaining)} of dentist time is still open.` : ''}${t.production.status === 'INCOMPLETE' ? ' Some completed visits are not recorded yet, so the real figure may be higher.' : ''}`,
-        pushBody: "Today's production is tracking below goal.",
+        title: `Today is tracking ${gapPct}% below the treatment value goal`,
+        body: `Value of completed treatments is ${ugx(t.production.approvedUGX)} and booked treatments still ahead is ${ugx(t.scheduled.aheadUGX)}, which would bring today to ${ugx(projected)}: ${ugx(goal - projected)} below the daily goal of ${ugx(goal)}.${t.capacity.freeMinutesRemaining >= 30 ? ` ${hoursText(t.capacity.freeMinutesRemaining)} of dentist time is still open.` : ''}${t.production.status === 'INCOMPLETE' ? ' Some completed visits are not recorded yet, so the real figure may be higher.' : ''}`,
+        pushBody: "Today's treatment value is tracking below goal.",
         href: piHref('briefing', 'today'), rule: 'shortfall-day', scope: t.startDate, fingerprint: String(Math.floor(gapPct / 10) * 10), cooldownHours: 4,
         context: {
           kind: 'event', period: 'today', why: 'There is still time today to fill open slots or bring forward accepted treatment.',
-          facts: [{ label: 'Approved production', value: ugx(t.production.approvedUGX) }, { label: 'Scheduled still ahead', value: ugx(t.scheduled.aheadUGX) }, { label: 'Projected', value: ugx(projected) }, { label: 'Daily goal', value: ugx(goal) }],
-          links: [{ label: 'Smart Scheduling', href: piHref('scheduling', 'today') }, { label: 'Clinical production', href: piHref('production', 'today') }],
-          nextSteps: ['Offer open time to patients with accepted treatment', 'Record production for completed visits'],
+          facts: [{ label: 'Value of completed treatments', value: ugx(t.production.approvedUGX) }, { label: 'Scheduled still ahead', value: ugx(t.scheduled.aheadUGX) }, { label: 'Projected', value: ugx(projected) }, { label: 'Daily goal', value: ugx(goal) }],
+          links: [{ label: 'Smart Scheduling', href: piHref('scheduling', 'today') }, { label: 'Treatment Performance', href: piHref('production', 'today') }],
+          nextSteps: ['Offer open time to patients with accepted treatment', 'Record treatment for completed visits'],
         },
       })
     }
@@ -156,7 +156,7 @@ export function evaluateRules(s: Snapshot, schedule: Schedule): Addressed[] {
     out.push({
       audience: 'MANAGEMENT', category: 'BUSINESS', priority: 'NORMAL',
       title: `Dentist capacity reduced ${when}`,
-      body: `${lost} of normal dentist time is unavailable ${when} because of absences or blocked time.${b.goal.operationalUGX !== null && b.goal.businessUGX ? ` Your capacity-adjusted goal is ${ugx(b.goal.operationalUGX)} instead of ${ugx(b.goal.businessUGX)}.` : ''}`,
+      body: `${lost} of normal dentist time is unavailable ${when} because of absences or blocked time.${b.goal.operationalUGX !== null && b.goal.businessUGX ? ` Your adjusted daily goal is ${ugx(b.goal.operationalUGX)} instead of ${ugx(b.goal.businessUGX)}.` : ''}`,
       href: piHref('dentists', when), rule: 'absence', scope: b.startDate, fingerprint: fp,
       context: { kind: 'event', period: when, facts: [{ label: 'Unavailable dentist time', value: lost }, { label: 'Available dentist time', value: hoursText(b.capacity.availableMinutes) }], links: [{ label: 'Dentist performance', href: piHref('dentists', when) }] },
     })
@@ -198,25 +198,25 @@ export function evaluateRules(s: Snapshot, schedule: Schedule): Addressed[] {
     })
   }
 
-  // ── Outstanding clinical production entries (from late afternoon) ───────
+  // ── Outstanding clinical treatment records (from late afternoon) ───────
   const yesterdayLike = t.sessionsOver || s.minuteOfDay >= 17 * 60
   if (yesterdayLike && t.production.completedVisitsWithoutEntry > 0) {
     const n = t.production.completedVisitsWithoutEntry
     out.push({
       audience: 'MANAGEMENT', category: 'TASKS', priority: 'NORMAL',
-      title: `${count(n, 'completed visit')} without production recorded`,
-      body: `${count(n, 'visit')} completed today ${n === 1 ? 'has' : 'have'} no clinical production entry yet. Until ${n === 1 ? 'it is' : 'they are'} recorded, today's production and goal progress are understated.`,
+      title: `${count(n, 'completed visit')} without treatment recorded`,
+      body: `${count(n, 'visit')} completed today ${n === 1 ? 'has' : 'have'} no completed treatment record yet. Until ${n === 1 ? 'it is' : 'they are'} recorded, today's production and goal progress are understated.`,
       href: piHref('production', 'today'), rule: 'production-missing', scope: t.startDate, fingerprint: String(n),
-      context: { kind: 'event', period: 'today', why: 'Missing entries are not the same as zero production.', facts: [{ label: 'Completed visits without an entry', value: String(n) }, { label: 'Entries awaiting approval', value: String(t.production.pendingCount) }], links: [{ label: 'Clinical production', href: piHref('production', 'today') }] },
+      context: { kind: 'event', period: 'today', why: 'Missing records mean the completed treatment value is incomplete.', facts: [{ label: 'Completed visits without an entry', value: String(n) }, { label: 'Entries awaiting approval', value: String(t.production.pendingCount) }], links: [{ label: 'Treatment Performance', href: piHref('production', 'today') }] },
     })
   }
   if (t.production.pendingCount > 0) {
     out.push({
       audience: 'MANAGEMENT', category: 'TASKS', priority: 'LOW',
-      title: `${count(t.production.pendingCount, 'production entry', 'production entries')} to approve`,
-      body: `${count(t.production.pendingCount, 'entry', 'entries')} worth ${ugx(t.production.pendingUGX)} ${t.production.pendingCount === 1 ? 'is' : 'are'} waiting for a second administrator's approval.`,
+      title: `${count(t.production.pendingCount, 'treatment record', 'treatment records')} to approve`,
+      body: `${count(t.production.pendingCount, 'entry', 'entries')} worth ${ugx(t.production.pendingUGX)} ${t.production.pendingCount === 1 ? 'is' : 'are'} waiting for review or reconciliation.`,
       href: piHref('production', 'today'), rule: 'production-pending', scope: t.startDate, fingerprint: String(t.production.pendingCount), cooldownHours: 6,
-      context: { kind: 'event', period: 'today', facts: [{ label: 'Awaiting approval', value: `${t.production.pendingCount} (${ugx(t.production.pendingUGX)})` }], links: [{ label: 'Clinical production', href: piHref('production', 'today') }] },
+      context: { kind: 'event', period: 'today', facts: [{ label: 'Awaiting approval', value: `${t.production.pendingCount} (${ugx(t.production.pendingUGX)})` }], links: [{ label: 'Treatment Performance', href: piHref('production', 'today') }] },
     })
   }
 
