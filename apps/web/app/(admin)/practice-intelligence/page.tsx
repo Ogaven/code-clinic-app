@@ -38,22 +38,22 @@ const GROUPS: Array<{ key: string; label: string; sections: Array<{ key: Section
   ] },
   { key: 'performance', label: 'Performance', sections: [
     { key: 'performance', label: 'Performance Board', icon: BarChart3 },
-    { key: 'dentists', label: 'Dentist Performance', icon: Award },
-    { key: 'production', label: 'Clinical Production', icon: Stethoscope },
-    { key: 'financial', label: 'Financial Intelligence', icon: Wallet },
+    { key: 'dentists', label: 'Team Performance', icon: Award },
+    { key: 'production', label: 'Treatment Performance', icon: Stethoscope },
+    { key: 'financial', label: 'Financial Performance', icon: Wallet },
   ] },
   { key: 'patients', label: 'Patients', sections: [
-    { key: 'growth', label: 'Growth & Retention', icon: UserPlus },
+    { key: 'growth', label: 'Growth Opportunities', icon: UserPlus },
     { key: 'experience', label: 'Patient Experience', icon: HeartHandshake },
   ] },
   { key: 'insights', label: 'Insights', sections: [
-    { key: 'forecasts', label: 'Forecasts & Insights', icon: BrainCircuit },
+    { key: 'forecasts', label: 'Business Outlook', icon: BrainCircuit },
     { key: 'impact', label: 'Intelligence Impact', icon: TrendingUp },
-    { key: 'advisor', label: 'Ask Your Advisor', icon: Bot },
+    { key: 'advisor', label: 'Ask Sarah', icon: Bot },
   ] },
   { key: 'setup', label: 'Setup', sections: [
     { key: 'goals', label: 'Business Goals', icon: Goal },
-    { key: 'data-quality', label: 'Data Quality', icon: ShieldCheck },
+    { key: 'data-quality', label: 'Records Needing Attention', icon: ShieldCheck },
   ] },
 ]
 const ALL_SECTIONS = GROUPS.flatMap(g => g.sections.map(s => ({ ...s, group: g.key })))
@@ -331,3 +331,4 @@ function LoadingGrid() {
     </div>
   )
 }
+

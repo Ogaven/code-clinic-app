@@ -168,6 +168,11 @@ jobs:
         run: |
           ssh "$DEPLOY_USER@$DEPLOY_HOST" "cd /var/www/codeclinic && node -" < scripts/ai-usage-readiness.cjs
 
+      - name: Read-only December 9 treatment reconciliation
+        continue-on-error: true
+        run: |
+          ssh "$DEPLOY_USER@$DEPLOY_HOST" "cd /var/www/codeclinic && node -" < scripts/practice-reconciliation-20261209.cjs
+
   deploy-web:
     needs: [classify, migrate-database]
     if: needs.migrate-database.result == 'success' && needs.classify.outputs.web_changed == 'true'
@@ -187,3 +192,4 @@ jobs:
           TARGET_SHA: ${{ needs.classify.outputs.target_sha }}
         run: |
           ssh "$DEPLOY_USER@$DEPLOY_HOST" "cd /var/www/codeclinic && bash scripts/deploy/remote-release-web.sh $TARGET_SHA"
+

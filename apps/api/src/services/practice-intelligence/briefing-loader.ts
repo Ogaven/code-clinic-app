@@ -110,7 +110,7 @@ export async function loadBriefing(db: Db, period: PeriodKey, now: Date, doctorI
     db.specialDay.findMany({ where: { date: { gte: new Date(range.startDate + 'T00:00:00.000Z'), lt: new Date(Date.parse(range.endDate + 'T00:00:00.000Z') + DAY) } }, select: { date: true, type: true, note: true } }),
     db.service.findMany({ select: { id: true, priceUGX: true } }),
     db.clinicalProductionEntry.aggregate({
-      where: { approvalStatus: 'PENDING', deliveredAt: { gte: start, lt: end }, ...(doctorId ? { appointment: { doctorId } } : {}) },
+      where: { approvalStatus: 'PENDING', deliveredAt: { gte: start, lt: end }, ...(doctorId ? { OR: [{ appointment: { doctorId } }, { appointmentId: null, treatmentPlan: { doctorId } }] } : {}) },
       _sum: { amountUGX: true }, _count: { _all: true },
     }),
     loadUnscheduledTreatment(db, now, doctorId),
@@ -228,3 +228,4 @@ export async function loadBriefing(db: Db, period: PeriodKey, now: Date, doctorI
     kampalaNow: kampalaDayOf(now),
   }
 }
+

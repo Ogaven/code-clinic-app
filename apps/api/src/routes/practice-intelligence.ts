@@ -110,14 +110,14 @@ async function buildForecastPayload(doctorId: string | null, now: Date) {
   const events = await loadStatusEvents(prisma, [...scopedHistory, ...context.upcoming].map(a => a.id), new Date(historyStart.getTime() - 30 * DAY))
   const production = await prisma.clinicalProductionEntry.findMany({
     where: { approvalStatus: 'APPROVED', deliveredAt: { gte: historyStart, lt: now } },
-    select: { deliveredAt: true, amountUGX: true, appointment: { select: { doctorId: true } } },
+    select: { deliveredAt: true, amountUGX: true, appointment: { select: { doctorId: true } }, treatmentPlan: { select: { doctorId: true } } },
   })
   const productionByWeek: number[] = []
   const attendedVisitsByWeek: number[] = []
   for (let w = 1; w <= 12; w++) {
     const from = now.getTime() - w * 7 * DAY
     const to = from + 7 * DAY
-    productionByWeek.push(production.filter(p => (!doctorId || p.appointment?.doctorId === doctorId) &&
+    productionByWeek.push(production.filter(p => (!doctorId || (p.appointment?.doctorId ?? p.treatmentPlan?.doctorId) === doctorId) &&
       p.deliveredAt.getTime() >= from && p.deliveredAt.getTime() < to).reduce((s, p) => s + p.amountUGX, 0))
     attendedVisitsByWeek.push(scopedHistory.filter(a => a.startAt.getTime() >= from && a.startAt.getTime() < to && isAttended(a.status, a.arrivedAt)).length)
   }
@@ -403,7 +403,7 @@ router.get('/data-quality', async (_req, res) => {
       production: {
         byStatus: Object.fromEntries(productionStatus.map(p => [p.approvalStatus, p._count._all])),
         completedWithoutEntry: overview.completedWithoutProduction,
-        explanation: 'Approved production is zero because the only way to record it was a form that needed typed patient and appointment IDs, with no link to completed visits. Completed visits are now listed here with a prefilled entry. Each entry still needs a second administrator’s approval.',
+        explanation: 'Completed treatment values come from recorded procedures. Older completed visits and pending entries may need review before the totals are complete.',
       },
       collections: {
         invoicesLast30Days: invoiced.reduce((s, g) => s + g._count._all, 0),
@@ -733,3 +733,4 @@ router.post('/advisor', async (req, res) => {
 })
 
 export default router
+

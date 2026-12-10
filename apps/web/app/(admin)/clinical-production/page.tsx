@@ -25,7 +25,7 @@ export default function ClinicalProductionApprovalsPage() {
 
   async function load() {
     const token = localStorage.getItem('cc_token')
-    if (!token) { setError('Sign in to view clinical production approvals.'); setLoading(false); return }
+    if (!token) { setError('Sign in to view completed treatment records.'); setLoading(false); return }
     try {
       const response = await fetch('/api-proxy/clinical-production/entries/pending', { headers: { Authorization: 'Bearer ' + token }, cache: 'no-store' })
       if (!response.ok) throw new Error('Unable to load pending entries (' + response.status + ')')
@@ -45,7 +45,7 @@ export default function ClinicalProductionApprovalsPage() {
   async function decide(entry: Entry, decision: 'APPROVED' | 'REJECTED') {
     const note = (notes[entry.id] || '').trim()
     if (note.length < 3) { setError('Enter a review reason of at least 3 characters.'); return }
-    if (!window.confirm((decision === 'APPROVED' ? 'Approve' : 'Reject') + ' this clinical production entry?')) return
+    if (!window.confirm((decision === 'APPROVED' ? 'Approve' : 'Reject') + ' this clinical treatment record?')) return
     setBusy(entry.id)
     setError('')
     setNotice('')
@@ -71,7 +71,7 @@ export default function ClinicalProductionApprovalsPage() {
       setError('Enter a patient reference, valid delivery time, UGX amount and treatment description.')
       return
     }
-    if (!window.confirm('Confirm that treatment was actually delivered? This creates a pending entry requiring another administrator’s approval.')) return
+    if (!window.confirm('Confirm that treatment was actually delivered? This records completed treatment value immediately.')) return
     const key = submissionKey || crypto.randomUUID()
     if (!submissionKey) setSubmissionKey(key)
     setSubmitting(true)
@@ -89,7 +89,7 @@ export default function ClinicalProductionApprovalsPage() {
       })
       const result = await response.json()
       if (!response.ok) throw new Error(result.error || 'Unable to submit treatment delivery')
-      setNotice('Treatment delivery submitted for independent approval.')
+      setNotice('Completed treatment recorded.')
       setAmountUGX('')
       setDeliveryNote('')
       setSubmissionKey(null)
@@ -99,9 +99,9 @@ export default function ClinicalProductionApprovalsPage() {
   }
 
   if (!authChecked) return <main className="p-6"><p>Checking administrator access…</p></main>
-  if (user?.role !== 'ADMIN') return <main className="p-6"><h1 className="text-xl font-bold">Clinical production approvals</h1><p className="mt-3 text-sm">Administrator access required.</p></main>
+  if (user?.role !== 'ADMIN') return <main className="p-6"><h1 className="text-xl font-bold">Completed Treatment Records</h1><p className="mt-3 text-sm">Administrator access required.</p></main>
   return <main className="mx-auto max-w-5xl space-y-5 p-4 md:p-8">
-    <div><Link href="/dashboard" className="text-sm text-cyan-700">← Dashboard</Link><h1 className="mt-2 text-2xl font-bold">Clinical production approvals</h1><p className="mt-1 text-sm text-gray-500">Review explicitly recorded treatment delivery and corrections. Recording an entry does not approve it.</p></div>
+    <div><Link href="/dashboard" className="text-sm text-cyan-700">← Dashboard</Link><h1 className="mt-2 text-2xl font-bold">Completed Treatment Records</h1><p className="mt-1 text-sm text-gray-500">Review explicitly recorded treatment delivery and corrections. New completed treatments are counted immediately. Corrections and older pending records still require review.</p></div>
     <form onSubmit={event => void submitDelivery(event)} className="space-y-3 rounded-xl border bg-white p-5 dark:bg-slate-900">
       <h2 className="text-lg font-semibold">Record completed treatment delivery</h2>
       <p className="text-sm text-gray-500">Use the patient and appointment references from the clinical record. Do not record invoices, bookings or unperformed treatments as delivered production.</p>
@@ -112,7 +112,7 @@ export default function ClinicalProductionApprovalsPage() {
         <label className="text-sm">Delivered value (UGX) *<input required type="number" min="1" max="2147483647" step="1" value={amountUGX} onChange={e => { setAmountUGX(e.target.value); setSubmissionKey(null) }} className="mt-1 w-full rounded-lg border p-2 dark:bg-slate-800" /></label>
       </div>
       <label className="block text-sm">Treatment delivered and supporting note *<textarea required minLength={3} maxLength={2000} rows={3} value={deliveryNote} onChange={e => { setDeliveryNote(e.target.value); setSubmissionKey(null) }} className="mt-1 w-full rounded-lg border p-2 dark:bg-slate-800" /></label>
-      <button type="submit" disabled={submitting} className="rounded-lg bg-cyan-700 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50">{submitting ? 'Submitting…' : 'Submit for approval'}</button>
+      <button type="submit" disabled={submitting} className="rounded-lg bg-cyan-700 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50">{submitting ? 'Submitting…' : 'Record completed treatment'}</button>
     </form>
     {error && <p role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-800">{error}</p>}
     {notice && <p role="status" className="rounded-lg bg-green-50 p-3 text-sm text-green-800">{notice}</p>}
@@ -124,3 +124,4 @@ export default function ClinicalProductionApprovalsPage() {
     {entries.length === 100 && <p className="text-sm text-amber-700">Showing the first 100 pending entries. Review these to load more.</p>}
   </main>
 }
+

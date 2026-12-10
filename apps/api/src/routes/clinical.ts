@@ -183,6 +183,7 @@ router.get('/patients/:id/treatment-plans', requireAuth, async (req, res) => {
 router.post('/patients/:id/treatment-plans', requireAuth, doctorOrAdmin, async (req, res) => {
   try {
     const { serviceId, toothNumber, quantity, costPerUnit, discount, notes, status } = req.body
+    if (status === 'Completed') return res.status(400).json({ error: 'Create the treatment first, then mark the performed treatment complete.' })
     const doctorId = req.user!.role === 'DOCTOR'
       ? await authenticatedDoctorId(prisma, req.user!)
       : (req.body.doctorId || null)
@@ -231,6 +232,7 @@ router.post('/patients/:id/treatment-plans', requireAuth, doctorOrAdmin, async (
 router.put('/patients/:id/treatment-plans/:planId', requireAuth, doctorOrAdmin, async (req, res) => {
   try {
     const doctorId = await authenticatedDoctorId(prisma, req.user!)
+    if (req.user!.role === 'DOCTOR' && !doctorId) return res.status(403).json({ error: 'Dentist record not found' })
     const existing = await prisma.treatmentPlan.findFirst({ where: { id: req.params.planId, patientId: req.params.id, ...(doctorId ? { doctorId } : {}) } })
     if (!existing) { res.status(404).json({ error: 'Treatment plan not found' }); return }
     const { serviceId, toothNumber, quantity, costPerUnit, discount, notes, status } = req.body
@@ -243,20 +245,83 @@ router.put('/patients/:id/treatment-plans/:planId', requireAuth, doctorOrAdmin, 
       existing.clinicalReviewRequired || existing.patientDecision === 'Declined' || existing.patientDecision === 'Deferred')) {
       res.status(409).json({ error: 'This treatment is not eligible for routine follow-up scheduling' }); return
     }
-    const plan = await prisma.treatmentPlan.update({
-      where: { id: req.params.planId, updatedAt: existing.updatedAt },
-      data: {
-        serviceId: serviceId || null,
-        toothNumber: toothNumber || null,
-        quantity: Number(quantity) || 1,
-        costPerUnit: Number(costPerUnit) || 0,
-        discount: Number(discount) || 0,
-        notes,
-        status,
-        ...followUpData,
-      },
-    })
-    if (status === 'Completed') {
+    const changes = {
+      serviceId: serviceId || null,
+      toothNumber: toothNumber || null,
+      quantity: Number(quantity) || 1,
+      costPerUnit: Number(costPerUnit) || 0,
+      discount: Number(discount) || 0,
+      notes,
+      status,
+      ...followUpData,
+    }
+    const nowCompleting = status === 'Completed' && existing.status !== 'Completed'
+    if (existing.status === 'Completed' && (
+      (status && status !== 'Completed') || changes.quantity !== existing.quantity ||
+      changes.costPerUnit !== existing.costPerUnit || changes.discount !== existing.discount ||
+      changes.serviceId !== existing.serviceId || changes.toothNumber !== existing.toothNumber
+    )) {
+      return res.status(409).json({ error: 'Completed treatment values must be corrected through Completed Treatment Records.' })
+    }
+    const update = { where: { id: req.params.planId, updatedAt: existing.updatedAt }, data: changes }
+    let plan
+    if (nowCompleting) {
+      const value = changes.quantity * changes.costPerUnit - changes.discount
+      if (!existing.doctorId || !Number.isSafeInteger(changes.quantity) || changes.quantity < 1 ||
+        !Number.isSafeInteger(changes.costPerUnit) || changes.costPerUnit < 1 ||
+        !Number.isSafeInteger(changes.discount) || changes.discount < 0 ||
+        !Number.isSafeInteger(value) || value <= 0 || value > 2147483647) {
+        return res.status(400).json({ error: 'Please confirm the treating dentist and agreed treatment price, quantity and discount before recording completion.' })
+      }
+      const deliveredAt = new Date()
+      const day = new Date(deliveredAt.getTime() + 3 * 3600000).toISOString().slice(0, 10)
+      const dayStart = new Date(day + 'T00:00:00+03:00')
+      const dayEnd = new Date(dayStart.getTime() + 86400000)
+      const result = await prisma.$transaction(async tx => {
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(726198, 42)`
+        const conflicting = await tx.clinicalProductionEntry.findFirst({
+          where: {
+            patientId: existing.patientId, kind: 'DELIVERY', approvalStatus: { in: ['APPROVED', 'PENDING'] },
+            OR: [
+              { treatmentPlanId: existing.id },
+              { appointment: { treatmentPlanId: existing.id } },
+              { treatmentPlanId: null, deliveredAt: { gte: dayStart, lt: dayEnd } },
+            ],
+          },
+          select: { id: true },
+        })
+        if (conflicting) return null
+        const visits = await tx.appointment.findMany({
+          where: { treatmentPlanId: existing.id, patientId: existing.patientId, doctorId: existing.doctorId,
+            status: { in: ['COMPLETED', 'DEPARTED', 'SESSION_COMPLETE', 'READY_CHECKOUT'] },
+            startAt: { gte: dayStart, lt: dayEnd } },
+          select: { id: true }, take: 2,
+        })
+        const updated = await tx.treatmentPlan.update(update)
+        const entry = await tx.clinicalProductionEntry.create({ data: {
+          patientId: updated.patientId,
+          treatmentPlanId: updated.id,
+          appointmentId: visits.length === 1 ? visits[0].id : null,
+          deliveredAt, amountUGX: value, kind: 'DELIVERY',
+          sourceKey: `treatment-completed:${updated.id}`,
+          note: 'Automatically recorded from completed treatment by authorized clinician or administrator.',
+          recordedById: req.user!.id, approvalStatus: 'APPROVED',
+          approvedById: req.user!.id, approvedAt: deliveredAt,
+        } })
+        await tx.auditLog.create({ data: {
+          userId: req.user!.id, action: 'CREATE', resource: 'CLINICAL_PRODUCTION', resourceId: entry.id,
+          entityType: 'CLINICAL_PRODUCTION', entityId: entry.id, actionType: 'CREATE', severity: 'INFO',
+          metadata: JSON.stringify({ treatmentPlanId: updated.id, doctorId: updated.doctorId,
+            amountUGX: value, source: 'TREATMENT_COMPLETION' }),
+        } })
+        return updated
+      })
+      if (!result) return res.status(409).json({ error: 'An existing treatment record may cover this treatment. Check Completed Treatment Records before completing it again.' })
+      plan = result
+    } else {
+      plan = await prisma.treatmentPlan.update(update)
+    }
+    if (nowCompleting) {
       await logActivity(req.params.id, req.user!.id, `${req.user!.firstName} ${req.user!.lastName}`, `Treatment completed: ${toothNumber || 'General'}`)
     }
     logAudit({ userId: req.user!.id, actionType: 'UPDATE', entityType: 'TREATMENT_PLAN', entityId: plan.id, entityName: `${toothNumber || 'General'} — patient ${req.params.id}`, notes: status, req })
@@ -1051,3 +1116,4 @@ router.get('/analytics/dashboard/trend', requireAuth, async (_req, res) => {
 })
 
 export default router
+

@@ -114,3 +114,4 @@ export default function ForecastTab({ forecast, overview, onNavigate }: { foreca
     </div>
   )
 }
+

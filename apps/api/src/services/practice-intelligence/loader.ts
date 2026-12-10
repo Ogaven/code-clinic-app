@@ -128,7 +128,7 @@ export async function loadOverviewInput(db: Db, args: { startDate: string; endDa
     }),
     db.clinicalProductionEntry.count({ where: { approvalStatus: 'PENDING' } }),
     db.clinicalProductionEntry.findMany({
-      where: { appointmentId: { not: null }, approvalStatus: { in: ['PENDING', 'APPROVED'] }, appointment: { startAt: { gte: start, lt: end } } },
+      where: { appointmentId: { not: null }, approvalStatus: 'APPROVED', appointment: { startAt: { gte: start, lt: end } } },
       select: { appointmentId: true },
     }),
     loadGoals(db),
@@ -163,3 +163,4 @@ export async function loadOverviewInput(db: Db, args: { startDate: string; endDa
     })),
   }
 }
+

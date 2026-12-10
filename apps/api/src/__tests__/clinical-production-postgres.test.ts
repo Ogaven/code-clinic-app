@@ -65,7 +65,7 @@ describe.skipIf(!isolatedUrl)('clinical production authenticated PostgreSQL inte
     await prisma.$disconnect()
   })
 
-  it('enforces real JWT, RBAC, independent approval, idempotency and approved-only summary', async () => {
+  it('enforces real JWT, RBAC, direct recording, idempotency and approved-only summary', async () => {
     expect((await fetch(base + '/entries/pending')).status).toBe(401)
     expect((await request('/entries/pending', ids.doctor, 'GET', undefined, 'DOCTOR')).status).toBe(403)
     const payload = record('first')
@@ -74,21 +74,19 @@ describe.skipIf(!isolatedUrl)('clinical production authenticated PostgreSQL inte
     const entry = (await created.json() as { entry: { id: string } }).entry
     expect((await request('/entries', ids.recorder, 'POST', payload)).status).toBe(200)
     expect((await request('/entries', ids.recorder, 'POST', { ...payload, amountUGX: 999 })).status).toBe(409)
-    expect((await decide(entry.id, ids.recorder)).status).toBe(403)
+    expect((await decide(entry.id, ids.recorder)).status).toBe(409)
     const pendingSummary = await request('/summary?startDate=2026-10-20&endDate=2026-10-20', ids.reviewer)
-    expect((await pendingSummary.json() as { netClinicalProductionUGX: number }).netClinicalProductionUGX).toBe(0)
-    expect((await decide(entry.id, ids.reviewer)).status).toBe(200)
+    expect((await pendingSummary.json() as { netClinicalProductionUGX: number }).netClinicalProductionUGX).toBe(100000)
     expect((await decide(entry.id, ids.reviewer)).status).toBe(409)
     const summary = await request('/summary?startDate=2026-10-20&endDate=2026-10-20', ids.reviewer)
     expect((await summary.json() as { netClinicalProductionUGX: number }).netClinicalProductionUGX).toBe(100000)
-    expect(await prisma.auditLog.count({ where: { resource: 'CLINICAL_PRODUCTION', resourceId: entry.id } })).toBe(2)
+    expect(await prisma.auditLog.count({ where: { resource: 'CLINICAL_PRODUCTION', resourceId: entry.id } })).toBe(1)
   })
 
   it('rejects excessive corrections and rolls back approval when audit persistence fails', async () => {
     const deliveryResponse = await request('/entries', ids.recorder, 'POST', record('correction-base'))
     expect(deliveryResponse.status).toBe(201)
     const delivery = (await deliveryResponse.json() as { entry: { id: string } }).entry
-    expect((await decide(delivery.id, ids.reviewer)).status).toBe(200)
     expect((await request('/entries', ids.recorder, 'POST', record('overdraw', -100001, 'ADJUSTMENT', delivery.id))).status).toBe(400)
     const correctionResponse = await request('/entries', ids.recorder, 'POST', record('correction', -20000, 'ADJUSTMENT', delivery.id))
     expect(correctionResponse.status).toBe(201)
@@ -96,7 +94,7 @@ describe.skipIf(!isolatedUrl)('clinical production authenticated PostgreSQL inte
     expect((await decide(correction.id, ids.reviewer)).status).toBe(200)
     const summary = await request('/summary?startDate=2026-10-20&endDate=2026-10-20', ids.reviewer)
     expect((await summary.json() as { netClinicalProductionUGX: number }).netClinicalProductionUGX).toBe(180000)
-    const pendingResponse = await request('/entries', ids.recorder, 'POST', record('audit-rollback', 5000))
+    const pendingResponse = await request('/entries', ids.recorder, 'POST', record('audit-rollback', 5000, 'ADJUSTMENT', delivery.id))
     expect(pendingResponse.status).toBe(201)
     const pending = (await pendingResponse.json() as { entry: { id: string } }).entry
     // A dedicated database trigger forces the audit INSERT to fail after the
@@ -128,3 +126,4 @@ describe.skipIf(!isolatedUrl)('clinical production authenticated PostgreSQL inte
     expect(await prisma.auditLog.count({ where: { resourceId: pending.id } })).toBe(2)
   })
 })
+

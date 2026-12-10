@@ -81,3 +81,4 @@ export default function CapacityTab({ data, onNavigate }: { data: Overview; onNa
     </div>
   )
 }
+
