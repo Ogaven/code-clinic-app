@@ -150,6 +150,8 @@ export function ExecutiveAnalytics({ data, onOpen }: { data: Briefing; onOpen: O
   const open = past ? b.capacity.unusedMinutes : b.capacity.freeMinutesRemaining
   const booked = Math.max(0, b.capacity.availableMinutes - b.capacity.unusedMinutes)
   const goal = b.goal.businessUGX
+  const incomplete = b.production.status === 'INCOMPLETE'
+  const sessionsFinished = period === 'today' && b.capacity.sessionsFinished
   const go = (s: string) => () => onOpen(s, period)
 
   const timeData = [
@@ -171,23 +173,23 @@ export function ExecutiveAnalytics({ data, onOpen }: { data: Briefing; onOpen: O
     <div className="space-y-4">
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-5">
         <KpiCard label="Value of completed treatments" icon={Stethoscope} gradient="from-emerald-400 to-teal-500" onClick={go('production')}
-          value={future || (b.production.status === 'INCOMPLETE' && b.production.approvedUGX === 0) ? '—' : compactUgx(b.production.approvedUGX)}
-          sub={future ? 'Not delivered yet' : goal ? `${b.goal.achievedPercent ?? 0}% of ${compactUgx(goal)} goal` : 'Completed and recorded'}
-          progress={future ? null : b.goal.achievedPercent} badge={future ? undefined : PRODUCTION_BADGE[b.production.status ?? '']} />
+          value={future ? '—' : incomplete ? 'Not confirmed' : compactUgx(b.production.approvedUGX)}
+          sub={future ? 'Not delivered yet' : incomplete ? `${b.production.completedVisitsWithoutEntry} incomplete treatment records` : goal ? `${b.goal.achievedPercent ?? 0}% of ${compactUgx(goal)} goal` : 'Completed and recorded'}
+          progress={future || incomplete ? null : b.goal.achievedPercent} badge={future ? undefined : PRODUCTION_BADGE[b.production.status ?? '']} />
         <KpiCard label="Value of booked treatments" icon={CalendarCheck} gradient="from-sky-400 to-blue-600" onClick={go('scheduling')}
           value={compactUgx(b.scheduled.totalUGX)} sub={<>Expected treatment value{b.scheduled.unpricedVisits ? ` · ${b.scheduled.unpricedVisits} unpriced` : ''}</>} />
         <KpiCard label="Goal outlook" icon={Target} gradient="from-indigo-500 to-violet-500" onClick={go('goals')}
-          value={goal ? `${b.goal.projectedPercent ?? 0}%` : '—'}
-          sub={goal ? <>Projected if every booked visit goes ahead ({compactUgx(b.goal.projectedUGX)} of {compactUgx(goal)})</> : 'Set a goal in Business Goals'}
-          progress={goal ? b.goal.projectedPercent : null} />
+          value={incomplete ? 'Not confirmed' : goal ? `${b.goal.projectedPercent ?? 0}%` : '—'}
+          sub={incomplete ? 'Goal comparison is paused until treatment records are complete' : goal ? <>Projected if every booked visit goes ahead ({compactUgx(b.goal.projectedUGX)} of {compactUgx(goal)})</> : 'Set a goal in Business Goals'}
+          progress={goal && !incomplete ? b.goal.projectedPercent : null} />
         <KpiCard label="Patients" icon={Users} gradient="from-cyan-400 to-sky-500" onClick={go('performance')}
           value={n(b.patients.booked)} sub={<>{n(appts)} {appts === 1 ? 'appointment' : 'appointments'} · {n(b.patients.newPatients)} new {b.patients.newPatients === 1 ? 'patient' : 'patients'}</>} />
         <KpiCard label="Attendance" icon={UserCheck} gradient="from-teal-400 to-emerald-500" onClick={go('performance')}
           value={b.attendance.ratePercent === null ? '—' : `${b.attendance.ratePercent}%`}
           sub={denominator ? <>{b.attendance.attended} attended of {denominator} resolved visits{b.attendance.unresolved ? ` · ${b.attendance.unresolved} awaiting outcome` : ''}</> : 'No visits resolved yet'}
           progress={b.attendance.ratePercent} />
-        <KpiCard label={past ? 'Unbooked dentist time' : 'Open dentist time'} icon={Clock} gradient="from-amber-400 to-orange-500" onClick={go('scheduling')}
-          value={hrs(open)} sub={b.capacity.utilisationPercent !== null ? <>{b.capacity.utilisationPercent}% of {hrs(b.capacity.availableMinutes)} available is booked</> : 'No schedule data'} />
+        <KpiCard label={sessionsFinished ? 'Clinic sessions' : past ? 'Unbooked dentist time' : 'Open dentist time'} icon={Clock} gradient="from-amber-400 to-orange-500" onClick={go('scheduling')}
+          value={sessionsFinished ? 'Finished' : hrs(open)} sub={b.capacity.utilisationPercent !== null ? sessionsFinished ? <>{b.capacity.utilisationPercent}% of available dentist time was booked · {hrs(b.capacity.unusedMinutes)} was unbooked</> : <>{b.capacity.utilisationPercent}% of {hrs(b.capacity.availableMinutes)} available is booked</> : 'No schedule data'} />
         <KpiCard label="Ready to schedule" icon={CalendarClock} gradient="from-green-400 to-emerald-600" onClick={go('scheduling')}
           value={n(b.unscheduled.acceptedCount)} sub={<>{n(b.unscheduled.acceptedPatientCount)} unique patients · {compactUgx(b.unscheduled.acceptedUGX)}</>} />
         <KpiCard label="Awaiting decision" icon={Hourglass} gradient="from-violet-500 to-fuchsia-500" onClick={go('actions')}
@@ -202,7 +204,12 @@ export function ExecutiveAnalytics({ data, onOpen }: { data: Briefing; onOpen: O
 
       <div className="grid gap-4 xl:grid-cols-3">
         <ChartCard title="Progress towards the goal" icon={Gauge} className="xl:col-span-2" action={<button type="button" onClick={go('goals')} className="text-xs font-semibold text-cyan-700 dark:text-cyan-300">Business Goals →</button>}>
-          {goal ? (
+          {goal && incomplete ? (
+            <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-100">
+              <p className="font-bold">Goal progress is not confirmed yet</p>
+              <p className="mt-1 text-xs">{b.production.completedVisitsWithoutEntry} completed visits still need treatment recorded. The recorded value is shown for reference, but Code Clinic will not declare a shortfall or missed goal until those records are complete.</p>
+            </div>
+          ) : goal ? (
             <div className="space-y-4">
               <Segmented parts={[
                 { label: 'Value of completed treatments', value: b.production.approvedUGX, className: 'bg-gradient-to-r from-emerald-400 to-teal-500' },

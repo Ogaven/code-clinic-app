@@ -39,13 +39,14 @@ type Card = { key: string; label: string; value: string; sub: string; icon: Luci
 
 function buildCards(b: Briefing): Card[] {
   const future = b.timeframe === 'future'
+  const incomplete = b.production.status === 'INCOMPLETE'
   const prodPct = b.goal.achievedPercent
   return [
     {
       key: 'production', label: 'Completed treatment value', icon: Stethoscope, accent: 'from-emerald-300 to-teal-400', section: 'production',
-      value: future ? '—' : shortUgx(b.production.approvedUGX),
-      sub: future ? 'Not delivered yet' : b.goal.businessUGX ? `${prodPct ?? 0}% of ${shortUgx(b.goal.businessUGX)} goal` : 'Completed and approved',
-      progress: future ? null : prodPct,
+      value: future ? '—' : incomplete ? 'Not confirmed' : shortUgx(b.production.approvedUGX),
+      sub: future ? 'Not delivered yet' : incomplete ? `${b.production.completedVisitsWithoutEntry} incomplete treatment records` : b.goal.businessUGX ? `${prodPct ?? 0}% of ${shortUgx(b.goal.businessUGX)} goal` : 'Completed and recorded',
+      progress: future || incomplete ? null : prodPct,
     },
     {
       key: 'scheduled', label: 'Scheduled treatment', icon: CalendarCheck, accent: 'from-sky-300 to-cyan-400', section: 'scheduling',
@@ -53,9 +54,9 @@ function buildCards(b: Briefing): Card[] {
       sub: `${b.patients.booked} ${b.patients.booked === 1 ? 'patient' : 'patients'} booked`,
     },
     {
-      key: 'open-time', label: b.timeframe === 'past' ? 'Unbooked time' : 'Open dentist time', icon: Clock, accent: 'from-amber-300 to-orange-400', section: 'scheduling',
-      value: hrs(b.timeframe === 'past' ? b.capacity.unusedMinutes : b.capacity.freeMinutesRemaining),
-      sub: b.capacity.utilisationPercent !== null ? `${b.capacity.utilisationPercent}% of time booked` : 'No schedule data',
+      key: 'open-time', label: b.capacity.sessionsFinished ? 'Clinic sessions' : b.timeframe === 'past' ? 'Unbooked time' : 'Open dentist time', icon: Clock, accent: 'from-amber-300 to-orange-400', section: 'scheduling',
+      value: b.capacity.sessionsFinished ? 'Finished' : hrs(b.timeframe === 'past' ? b.capacity.unusedMinutes : b.capacity.freeMinutesRemaining),
+      sub: b.capacity.utilisationPercent !== null ? `${b.capacity.utilisationPercent}% of available dentist time ${b.capacity.sessionsFinished ? 'was' : 'is'} booked` : 'No schedule data',
     },
     {
       key: 'unscheduled', label: 'Waiting to schedule', icon: CalendarClock, accent: 'from-fuchsia-300 to-violet-400', section: 'scheduling',

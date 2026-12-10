@@ -15,6 +15,11 @@ const STAGES: Array<[string, string]> = [
   ['SEATED', 'Seated'], ['COMPLETED', 'Completed'], ['CHECKED_OUT', 'Checked out'],
 ]
 
+const FINDING_CATEGORY: Record<Finding['category'], string> = {
+  capacity: 'Dentist time', attendance: 'Patient attendance', production: 'Completed treatments',
+  treatment: 'Treatment plans', scheduling: 'Appointments', data: 'Record quality',
+}
+
 export function FindingsList({ findings, onOpen, limit }: { findings: Finding[]; onOpen: (f: Finding) => void; limit?: number }) {
   const shown = limit ? findings.slice(0, limit) : findings
   if (!shown.length) return <p className="text-xs text-gray-500">No issues were detected from the recorded data in this period.</p>
@@ -42,7 +47,7 @@ export function FindingsList({ findings, onOpen, limit }: { findings: Finding[];
 
 export function FindingDrawer({ finding, onClose, onNavigate }: { finding: Finding | null; onClose: () => void; onNavigate: (hash: string) => void }) {
   return (
-    <Drawer open={Boolean(finding)} title={finding?.title ?? ''} subtitle={finding ? `${finding.metric} · ${finding.category}` : ''} onClose={onClose}>
+    <Drawer open={Boolean(finding)} title={finding?.title ?? ''} subtitle={finding ? `${finding.metric} · ${FINDING_CATEGORY[finding.category]}` : ''} onClose={onClose}>
       {finding && (
         <div className="space-y-4">
           <p className="text-sm text-gray-700 dark:text-white/80">{finding.detail}</p>
