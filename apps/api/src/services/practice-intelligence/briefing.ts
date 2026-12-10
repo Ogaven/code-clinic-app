@@ -389,6 +389,7 @@ export function computeBriefing(input: BriefingInput) {
       freeMinutesRemaining: freeRemaining,
       unusedMinutes: unused,
       lostToAbsenceMinutes: lostToAbsence,
+      sessionsFinished: sessionsOver,
       utilisationPercent: input.utilisationPercent,
       targetPercent: input.targets.capacityUtilisationPercent,
     },

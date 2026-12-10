@@ -140,7 +140,7 @@ export type Briefing = {
   patients: { booked: number; appointments?: number; ahead: number; appointmentsAhead?: number; attended: number; noShows: number; unconfirmed: number; newPatients: number }
   /** denominator = attended + missed (resolved visits). */
   attendance: { attended: number; noShows: number; ratePercent: number | null; unresolved: number; denominator?: number; targetPercent: number | null }
-  capacity: { availableMinutes: number; normalMinutes: number; freeMinutesRemaining: number; unusedMinutes: number; lostToAbsenceMinutes: number; utilisationPercent: number | null; targetPercent: number | null }
+  capacity: { availableMinutes: number; normalMinutes: number; freeMinutesRemaining: number; unusedMinutes: number; lostToAbsenceMinutes: number; sessionsFinished: boolean; utilisationPercent: number | null; targetPercent: number | null }
   treatment: { presented: number; accepted: number; acceptanceRatePercent: number | null; targetPercent: number | null }
   unscheduled: { acceptedCount: number; acceptedPatientCount: number; acceptedUGX: number; plannedCount: number; plannedPatientCount: number; plannedUGX: number; onHoldCount: number; totalCount: number; totalPatientCount: number; totalUGX: number }
   satisfaction: { averageRating: number | null; responses: number; lowRatings: number; targetRating: number | null }

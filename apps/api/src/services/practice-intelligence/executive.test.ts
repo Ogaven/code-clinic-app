@@ -154,6 +154,7 @@ describe('Executive briefing narrative', () => {
     const appointments = Array.from({ length: 32 }, (_, i) => appt({ patientId: `p${i}`, servicePriceUGX: i < 31 ? 200_000 : 0, startAt: new Date('2026-12-01T10:00:00Z'), endAt: new Date('2026-12-01T10:30:00Z') }))
     const b = computeBriefing(briefingInput({ appointments }))
     expect(b.headline).toBe("Here's what's going on today!")
+    expect(b.capacity.sessionsFinished).toBe(false)
     expect(b.narrative[0]).toBe('You have 32 patients coming in today, with booked treatments worth UGX 6,200,000.')
     expect(b.narrative).toContain('You still have 4 hours of dentist time available and 8 accepted treatment plans ready to schedule.')
     expect(b.hero).toMatchObject({ kind: 'production', valueUGX: 0, gapUGX: 7_500_000 })
@@ -283,6 +284,7 @@ describe('Briefing wording at the end of the day', () => {
       days: [{ day: '2026-12-01', availableMinutes: 960, normalMinutes: 960, freeMinutesRemaining: 0, unusedMinutes: 120, remainingShiftMinutes: 0 }],
     }))
     expect(b.narrative.join(' ')).toMatch(/Today's clinic sessions have finished, and 8 accepted treatment plans are ready to schedule\./)
+    expect(b.capacity.sessionsFinished).toBe(true)
     expect(b.narrative.join(' ')).not.toMatch(/diary is full/)
   })
 })

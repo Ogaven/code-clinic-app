@@ -66,7 +66,7 @@ export function BriefingTab({ period, onPeriodChange, onOpen }: { period: Briefi
           <ul className="grid gap-2 md:grid-cols-3">
             {data.topFindings.map(f => (
               <li key={f.key} className="rounded-xl border border-gray-100 p-3 text-xs dark:border-white/10">
-                <Pill tone={f.severity === 'critical' ? 'bad' : f.severity === 'warning' ? 'warn' : 'default'}>{f.category}</Pill>
+                <Pill tone={f.severity === 'critical' ? 'bad' : f.severity === 'warning' ? 'warn' : 'default'}>{{ capacity: 'Dentist time', attendance: 'Attendance', production: 'Completed treatments', treatment: 'Treatment plans', scheduling: 'Appointments', data: 'Record quality' }[f.category]}</Pill>
                 <p className="mt-1.5 font-semibold text-gray-900 dark:text-white">{f.title}</p>
                 <p className="text-gray-500 dark:text-white/60">{f.metric} · {f.records} records</p>
               </li>

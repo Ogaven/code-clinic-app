@@ -294,9 +294,9 @@ export function computePracticeOverview(input: PiInput) {
     if (util < 0.7 && emptiest.length) {
       findings.push({
         key: 'unfilled-time', category: 'capacity', severity: util < 0.5 ? 'critical' : 'warning',
-        title: 'Unfilled clinical time',
+        title: 'Available dentist time',
         detail: `${Math.round(unusedMinutes / 60)} of ${Math.round(availableMinutes / 60)} available dentist hours had no booking. The emptiest days are listed.`,
-        metric: `${Math.round(util * 100)}% occupied`,
+        metric: `${Math.round(util * 100)}% booked`,
         evidence: emptiest.map(([day, v]) => ({ kind: 'day', id: day, label: `${day}: ${Math.round(v.free / 60 * 10) / 10} h free`, href: `/scheduling?date=${day}` })),
         evidenceCount: emptiest.length,
         action: { label: 'Open Action Centre', href: '#actions' },
