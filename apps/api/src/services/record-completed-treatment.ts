@@ -24,7 +24,9 @@ export async function recordCompletedTreatment(
         OR: [
           { treatmentPlanId: existing.id },
           { appointment: { treatmentPlanId: existing.id } },
-          { treatmentPlanId: null, deliveredAt: { gte: dayStart, lt: dayEnd } },
+          // Only genuinely unidentified records require reconciliation. An appointment
+          // linked to a different procedure is not evidence of a duplicate.
+          { treatmentPlanId: null, OR: [{ appointmentId: null }, { appointment: { treatmentPlanId: null } }], deliveredAt: { gte: dayStart, lt: dayEnd } },
         ],
       },
       select: { id: true },
