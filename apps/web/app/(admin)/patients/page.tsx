@@ -82,7 +82,7 @@ export default function PatientsPage() {
   const token    = typeof window !== 'undefined' ? localStorage.getItem('cc_token') : null
   const authH    = { Authorization: `Bearer ${token}` }
   const userRole = typeof window !== 'undefined' ? (JSON.parse(localStorage.getItem('cc_user') || '{}').role || '') : ''
-  const canDelete = userRole !== 'DOCTOR'
+  const canDelete = false // Permanent deletion is disabled to preserve patient history.
 
   const [patients,         setPatients]         = useState<Patient[]>([])
   const [loading,          setLoading]          = useState(true)

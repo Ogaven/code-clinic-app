@@ -104,6 +104,7 @@ const patientRow = {
 const prismaMock = {
   patient: {
     findFirst: vi.fn().mockResolvedValue(patientRow),
+    findMany: vi.fn().mockResolvedValue([{ ...patientRow, isActive: true }]),
   },
 }
 

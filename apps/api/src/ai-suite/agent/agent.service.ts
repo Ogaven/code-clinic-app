@@ -1,3 +1,4 @@
+import { uniqueActivePatientForPhone } from '../../utils/patient-integrity'
 import { recordLocalReply, trackProviderUsage } from '../../lib/track-provider-usage'
 import { isRoutineAvailabilityQuestion, isRoutineServiceQuestion, matchLocalCourtesyReply, readSarahRouting, type AiRoutingSettings } from './live-provider-routing'
 import { resolveWorkloadRoute } from './ai-workload-routing'
@@ -552,10 +553,7 @@ async function buildContext(
 
   // Run all independent queries in parallel
   const [patient, dbMessages, menu, kbResults] = await Promise.all([
-    prisma.patient.findFirst({
-      where: { phone: from },
-      select: { id: true, firstName: true, lastName: true, phone: true, email: true, createdAt: true },
-    }),
+    uniqueActivePatientForPhone(prisma, from),
     prisma.aiMessage.findMany({
       where: { conversationId },
       orderBy: { createdAt: 'desc' },
@@ -1075,7 +1073,7 @@ async function handleIdleBookIntent(
   }
 
   // RESCHEDULE or CANCEL — need to find their upcoming appointment
-  const patient = await prisma.patient.findFirst({ where: { phone: from } })
+  const patient = await uniqueActivePatientForPhone(prisma, from)
   if (!patient) {
     return `I don't have any upcoming appointments on record for this number. Would you like to book a new one instead? 😊`
   }
@@ -1337,7 +1335,7 @@ async function handleAwaitingSlotConfirmation(
       return formatConfirmation(updated)
     } else {
       // New booking — look up patient by phone
-      const patient = await prisma.patient.findFirst({ where: { phone: from } })
+      const patient = await uniqueActivePatientForPhone(prisma, from)
       const appt    = await createAppointment(
         patient?.id ?? null,
         slot.doctorId,
@@ -1507,10 +1505,7 @@ async function alertStaffOfConcern(params: {
     if (lastAlert && (!lastResolution || lastAlert.createdAt > lastResolution.createdAt)) return
 
     // Resolve patient name from DB; fall back to phone number
-    const patient = await prisma.patient.findFirst({
-      where: { phone: { in: phoneVariants(params.patientPhone) } },
-      select: { id: true, firstName: true, lastName: true },
-    })
+    const patient = await uniqueActivePatientForPhone(prisma, params.patientPhone)
     const patientName = patient ? `${patient.firstName} ${patient.lastName}` : params.patientPhone
 
     const contextLine = params.serviceName
@@ -2419,7 +2414,7 @@ async function executeV2Tool(
           })
         }
         const normalizedFrom = normalizePhone(from)
-        const patient = await prisma.patient.findFirst({ where: { phone: { in: phoneVariants(from) } } })
+        const patient = await uniqueActivePatientForPhone(prisma, from)
         const patientFirstName = toolInput.patientFirstName as string | undefined
         // Fallback: if no explicit name and no existing patient, use waDisplayName from the conversation
         let resolvedFirstName = patientFirstName

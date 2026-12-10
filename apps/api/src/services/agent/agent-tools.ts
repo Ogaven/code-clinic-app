@@ -1,3 +1,5 @@
+import { patientPhoneCandidates, samePatientName, lockPatientPhone, uniqueActivePatientForPhone, validPatientDob } from '../../utils/patient-integrity'
+import { normalizePhone } from '../../utils/phone'
 import { searchKnowledge } from '../knowledge/rag'
 import nodemailer from 'nodemailer'
 import { prisma } from '../../lib/prisma'
@@ -94,8 +96,10 @@ export interface ToolContext {
 // ── TOOL HANDLERS ──────────────────────────────────────────────
 
 async function handle_get_patient_by_phone(input: { phone_number: string }) {
+  const matches = await patientPhoneCandidates(prisma, input.phone_number)
+  if (matches.length !== 1 || !matches[0].isActive) return { found: false, requires_staff_verification: matches.length > 0 }
   const patient = await prisma.patient.findFirst({
-    where: { phone: { in: phoneVariants(input.phone_number) } },
+    where: { id: matches[0].id },
     include: {
       invoices: { where: { status: { in: ['UNPAID', 'PARTIAL', 'OVERDUE'] } } },
       appointments: {
@@ -377,7 +381,7 @@ async function handle_get_services(ctx: ToolContext) {
   // Look up whether this patient has an active sponsor with negotiated rates
   let sponsorRates: Record<string, number> = {}
   if (ctx.phoneNumber) {
-    const patient = await prisma.patient.findFirst({ where: { phone: ctx.phoneNumber }, select: { id: true } })
+    const patient = await uniqueActivePatientForPhone(prisma, ctx.phoneNumber)
     if (patient) {
       const now = new Date()
       const sponsorLink = await prisma.patientSponsor.findFirst({
@@ -709,21 +713,26 @@ async function handle_create_patient(input: {
   const firstName = parts[0]
   const lastName = parts.slice(1).join(' ') || 'Unknown'
 
-  const existing = await prisma.patient.findFirst({ where: { phone: input.phone } })
-  if (existing) return { success: true, patient_id: existing.id, message: 'Patient already exists', is_new: false }
-
-  const patient = await prisma.patient.create({
-    data: {
-      firstName,
-      lastName,
-      phone: input.phone,
-      email: input.email,
-      dob: input.date_of_birth ? new Date(input.date_of_birth) : undefined,
-      isActive: true,
-    },
+  if (input.date_of_birth && !validPatientDob(input.date_of_birth)) return { success: false, message: 'A valid date of birth is required.' }
+  const phone = normalizePhone(input.phone)
+  const result = await prisma.$transaction(async tx => {
+    await lockPatientPhone(tx, phone)
+    const candidates = await patientPhoneCandidates(tx, phone)
+    if (candidates.length) {
+      if (candidates.length === 1 && candidates[0].isActive && samePatientName(candidates[0], { firstName, lastName })) {
+        return { patient: candidates[0], created: false }
+      }
+      return null
+    }
+    const patient = await tx.patient.create({
+      data: { firstName, lastName, phone, email: input.email, dob: input.date_of_birth ? new Date(input.date_of_birth) : undefined, isActive: true },
+    })
+    return { patient, created: true }
   })
+  if (!result) return { success: false, message: 'Staff must verify patient identity before registration.' }
+  const patient = result.patient
 
-  return { success: true, patient_id: patient.id, message: 'New patient profile created', is_new: true }
+  return { success: true, patient_id: patient.id, message: result.created ? 'New patient profile created' : 'Patient already exists', is_new: result.created }
 }
 
 async function handle_escalate_to_human(
@@ -732,7 +741,7 @@ async function handle_escalate_to_human(
   transcript?: string,
   whatsappThread?: any[]
 ) {
-  const patient = await prisma.patient.findFirst({ where: { phone: ctx.phoneNumber } })
+  const patient = await uniqueActivePatientForPhone(prisma, ctx.phoneNumber)
 
   // Dedup: an agentic tool-call loop can retry a transient failure and call
   // this tool twice for the same underlying concern. If this phone number

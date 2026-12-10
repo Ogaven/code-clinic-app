@@ -118,18 +118,14 @@ describe('submitWalkInIntake', () => {
     expect(patients[0].dob?.toISOString().slice(0, 10)).toBe('2015-04-10')
     expect(patients[0].address).toBeUndefined()
 
-    const result = await submitWalkInIntake(prisma, {
+    await expect(submitWalkInIntake(prisma, {
       phone: '0772000003', firstName: 'Grace', lastName: 'Auma',
-      dob: '2016-01-01', // conflicts with stored 2015-04-10
-      address: 'Ntinda',  // currently empty — safe to fill in
-    })
-
-    expect(result.outcome).toBe('CREATED')
-    expect(patients).toHaveLength(2)
+      dob: '2016-01-01', address: 'Ntinda',
+    })).rejects.toThrow('PATIENT_IDENTITY_REVIEW')
+    expect(patients).toHaveLength(1)
     expect(patients[0].dob?.toISOString().slice(0, 10)).toBe('2015-04-10')
     expect(patients[0].address).toBeUndefined()
-    expect(result.patient.dob?.toISOString().slice(0, 10)).toBe('2016-01-01')
-    expect(result.patient.address).toBe('Ntinda')
+
   })
 
   // Milestone: URGENT HOTFIX — Walk-in Intake. email/referralSource were

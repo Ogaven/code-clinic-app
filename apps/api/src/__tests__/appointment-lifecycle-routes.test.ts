@@ -43,6 +43,7 @@ vi.mock('../lib/prisma', () => {
           return withRelations(row)
         }),
       },
+      patient: { findUnique: vi.fn(async () => ({ isActive: true })) },
       service: { findUnique: vi.fn(async () => ({ id: 'svc', name: 'Synthetic Cleaning', durationMins: 30, priceUGX: 0 })) },
       blockedTime: { findFirst: vi.fn(async () => null) },
       appSetting: { findUnique: vi.fn(async ({ where }: any) => (db.settings.has(where.key) ? { value: db.settings.get(where.key) } : null)) },

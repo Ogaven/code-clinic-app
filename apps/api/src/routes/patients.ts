@@ -1,3 +1,4 @@
+import { demographicFields, validPatientDob, samePatientName, lockPatientPhone, patientPhoneCandidates, auditPatientChange } from '../utils/patient-integrity'
 import { Router } from 'express'
 import { z } from 'zod'
 import { requireAuth } from '../middleware/auth'
@@ -17,9 +18,9 @@ import { authenticatedDoctorId, requireDoctorPatientAccess } from '../lib/doctor
 import { submitWalkInIntake } from '../services/previsit-intake.service'
 
 const createPatientSchema = z.object({
-  firstName:          z.string().min(1),
-  lastName:           z.string().min(1),
-  phone:              z.string().min(1),
+  firstName:          z.string().trim().min(1),
+  lastName:           z.string().trim().min(1),
+  phone:              z.string().trim().min(1),
   email:              z.string().email().optional().or(z.literal('')),
   gender:             z.enum(['MALE', 'FEMALE', 'OTHER']).optional(), // OTHER kept for backward compat
   dob:                z.string().optional().or(z.literal('')),
@@ -37,11 +38,15 @@ const createPatientSchema = z.object({
   status:             z.enum(['NEW_LEAD','UPCOMING','ACTIVE','DUE_RECALL','LAPSED','DORMANT','BALANCE_OWING']).optional(),
 })
 
-const updatePatientSchema = createPatientSchema.partial().extend({
+const updatePatientSchema = createPatientSchema.omit({ consentBotComms: true, importSource: true }).partial().extend({
+  isActive: z.boolean().optional(),
+  expectedUpdatedAt: z.string().datetime().optional(),
+  confirmedClearFields: z.array(z.enum(demographicFields)).optional(),
+  gender: z.enum(['MALE', 'FEMALE', 'OTHER', '']).optional(),
   guardianId:   z.string().nullable().optional(),
   isMinor:      z.boolean().optional(),
   relationship: z.string().nullable().optional(),
-})
+}).strict()
 
 function parseCSVLine(line: string): string[] {
   const result: string[] = []
@@ -62,75 +67,36 @@ const MONTH_MAP: Record<string, string> = {
 }
 
 export function parseDob(raw: string): Date | null {
-  const s = raw?.trim()
-  if (!s) return null
-
-  // Excel serial date (4-5 digit number, e.g. 32831 = 1989-11-06)
-  if (/^\d{4,5}$/.test(s)) {
-    const serial = parseInt(s, 10)
-    // Excel epoch: Dec 30 1899 (accounts for Excel's 1900 leap year bug)
-    const d = new Date(Date.UTC(1899, 11, 30) + serial * 86400000)
-    if (!isNaN(d.getTime()) && d.getFullYear() > 1900 && d.getFullYear() < 2100) return d
+  const value = raw?.trim()
+  if (!value) return null
+  const calendar = (year: string, month: string, day: string) => {
+    const iso = `${year}-${month.padStart(2, '0')}-${day.padStart(2, '0')}`
+    return validPatientDob(iso) ? new Date(iso + 'T00:00:00.000Z') : null
   }
-
-  // YYYY-MM-DD
-  if (/^\d{4}-\d{1,2}-\d{1,2}$/.test(s)) {
-    const d = new Date(s)
-    if (!isNaN(d.getTime())) return d
+  if (/^\d{4,5}$/.test(value)) {
+    const date = new Date(Date.UTC(1899, 11, 30) + Number(value) * 86400000)
+    return validPatientDob(date.toISOString().slice(0,10)) ? date : null
   }
-
-  // DD-MM-YYYY
-  if (/^\d{1,2}-\d{1,2}-\d{4}$/.test(s)) {
-    const [day, mon, yr] = s.split('-')
-    const d = new Date(`${yr}-${mon.padStart(2,'0')}-${day.padStart(2,'0')}`)
-    if (!isNaN(d.getTime())) return d
+  let parts = value.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/)
+  if (parts) return calendar(parts[1], parts[2], parts[3])
+  parts = value.match(/^(\d{1,2})-(\d{1,2})-(\d{4})$/)
+  if (parts) return calendar(parts[3], parts[2], parts[1])
+  parts = value.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/)
+  if (parts) {
+    const [, first, second, year] = parts
+    if (Number(first) <= 12 && Number(second) <= 12 && Number(first) !== Number(second)) return null
+    return Number(second) > 12 ? calendar(year, first, second) : calendar(year, second, first)
   }
-
-  // MM/DD/YYYY or DD/MM/YYYY — prefer DD/MM for Uganda; if first part > 12 it must be the day
-  if (/^\d{1,2}\/\d{1,2}\/\d{4}$/.test(s)) {
-    const [a, b, yr] = s.split('/')
-    const ai = parseInt(a), bi = parseInt(b)
-    if (ai > 12) {
-      // a must be day → DD/MM/YYYY
-      const d = new Date(`${yr}-${b.padStart(2,'0')}-${a.padStart(2,'0')}`)
-      if (!isNaN(d.getTime())) return d
-    }
-    // Try MM/DD/YYYY (US)
-    const us = new Date(`${yr}-${a.padStart(2,'0')}-${b.padStart(2,'0')}`)
-    if (!isNaN(us.getTime()) && ai <= 12 && bi <= 31) return us
-    // Try DD/MM/YYYY (Uganda)
-    const ug = new Date(`${yr}-${b.padStart(2,'0')}-${a.padStart(2,'0')}`)
-    if (!isNaN(ug.getTime())) return ug
+  parts = value.match(/^([A-Za-z]{3,9})\s+(\d{1,2}),?\s+(\d{4})$/)
+  if (parts) {
+    const month = MONTH_MAP[parts[1].toLowerCase().slice(0,3)]
+    return month ? calendar(parts[3], month, parts[2]) : null
   }
-
-  // "Month DD, YYYY" or "Month DD YYYY"
-  const mdy = s.match(/^([A-Za-z]{3,9})\s+(\d{1,2}),?\s+(\d{4})$/)
-  if (mdy) {
-    const mo = MONTH_MAP[mdy[1].toLowerCase().substring(0, 3)]
-    if (mo) {
-      const d = new Date(`${mdy[3]}-${mo}-${mdy[2].padStart(2,'0')}`)
-      if (!isNaN(d.getTime())) return d
-    }
+  parts = value.match(/^(\d{1,2})\s+([A-Za-z]{3,9})\s+(\d{4})$/)
+  if (parts) {
+    const month = MONTH_MAP[parts[2].toLowerCase().slice(0,3)]
+    return month ? calendar(parts[3], month, parts[1]) : null
   }
-
-  // Last resort: native parse (handles many locale-specific formats, e.g.
-  // "15 June 1990"). V8's legacy non-ISO parser interprets a bare date-only
-  // string as LOCAL midnight in the process's timezone — and main.ts pins
-  // process.env.TZ to Africa/Kampala (UTC+3) — so d.getTime() here is really
-  // "1990-06-15 00:00 Kampala", whose UTC instant is 1990-06-14T21:00:00Z.
-  // Every other branch above stores dob as UTC midnight of the intended
-  // calendar date, so returning `d` as-is would silently roll this one
-  // format's dob back a day (exactly the birthday-off-by-one bug class).
-  // Fix: read the calendar date back out via LOCAL getters (which correctly
-  // reflect the Kampala-local date V8 just parsed), then re-anchor it as UTC
-  // midnight of that same calendar date, matching every other branch's
-  // storage convention.
-  const d = new Date(s)
-  if (!isNaN(d.getTime())) {
-    const normalized = new Date(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()))
-    if (normalized.getUTCFullYear() > 1900 && normalized.getUTCFullYear() < 2100) return normalized
-  }
-
   return null
 }
 
@@ -282,9 +248,13 @@ router.post('/', requireAuth, clinicalStaff, validate(createPatientSchema), audi
     if (!firstName || !lastName || !phone) {
       res.status(400).json({ error: 'firstName, lastName and phone are required' }); return
     }
+    if (dob && !validPatientDob(dob)) { res.status(400).json({ error: 'Enter a valid past date of birth (YYYY-MM-DD)' }); return }
     const medHistory = Array.isArray(medicalHistory) ? medicalHistory.join(', ') : (medicalHistory ?? undefined)
     const patient = await prisma.$transaction(async (tx) => {
-      return createPatientWithBotConsent(tx, {
+      await lockPatientPhone(tx, phone)
+      const candidates = await patientPhoneCandidates(tx, phone)
+      if (candidates.some(candidate => samePatientName(candidate, { firstName, lastName }))) return null
+      const created = await createPatientWithBotConsent(tx, {
         firstName, lastName, phone: normalizePhone(phone),
         email:             email             || undefined,
         gender:            gender            || undefined,
@@ -300,9 +270,10 @@ router.post('/', requireAuth, clinicalStaff, validate(createPatientSchema), audi
         patientType:       patientType       || 'NEW',
         ...(importSource ? { importSource, status: 'ACTIVE' as any } : {}),
       }, consentBotComms)
+      await auditPatientChange(tx, req.user!.id, created.id, 'CREATE', demographicFields.filter(field => req.body[field] != null && req.body[field] !== ''))
+      return created
     })
-    // Audit after the patient and initial consent transaction commits.
-    logAudit({ userId: req.user!.id, actionType: 'CREATE', entityType: 'PATIENT', entityId: patient.id, entityName: `${patient.firstName} ${patient.lastName}`, req })
+    if (!patient) { res.status(409).json({ error: 'A patient with this name and contact already exists. Search and verify the existing patient before registering again.' }); return }
     res.status(201).json({ ...patient, patientId: formatPatientId(patient.patientNumber), accountBalance: Number(patient.accountBalance) })
   } catch { res.status(500).json({ error: 'Failed to create patient' }) }
 })
@@ -334,6 +305,7 @@ router.post('/import-csv', requireAuth, async (req, res) => {
         if (r.gender?.toLowerCase().startsWith('m')) genderEnum = 'MALE'
         if (r.gender?.toLowerCase().startsWith('f')) genderEnum = 'FEMALE'
         const dobDate = r.dob ? parseDob(r.dob) ?? undefined : undefined
+        if (r.dob && !dobDate) { skipped++; errors.push(`Row ${i + 1}: invalid or ambiguous date of birth; use YYYY-MM-DD`); continue }
 
         // Routed through the same advisory-lock-guarded find-or-create used by
         // the QR walk-in intake, so a concurrent QR submit and CSV import for
@@ -447,6 +419,7 @@ router.post('/import-sheet', requireAuth, async (req, res) => {
 
         // parseDob returns null for invalid dates — never skip a row for bad DOB
         const dobDate = parseDob(dob) ?? undefined
+        if (dob && !dobDate) { skipped++; errors.push(`Row ${i}: invalid or ambiguous date of birth; use YYYY-MM-DD`); continue }
 
         // Same advisory-lock-guarded find-or-create as the QR walk-in intake
         // and CSV import — prevents a concurrent QR submit / CSV import for
@@ -477,43 +450,9 @@ router.post('/import-sheet', requireAuth, async (req, res) => {
 
 // POST /patients/bulk-delete — admin + receptionist only
 router.post('/bulk-delete', requireAuth, adminAndReceptionist, async (req, res) => {
-  try {
-    const { patientIds } = req.body
-    if (!Array.isArray(patientIds) || patientIds.length === 0) {
-      res.status(400).json({ error: 'patientIds array required' }); return
-    }
-    const ids: string[] = patientIds
-    let deleted = 0
-    await prisma.$transaction(async (tx) => {
-      // Null out optional patient FKs
-      await tx.nurtureLog.updateMany({ where: { patientId: { in: ids } }, data: { patientId: null } })
-      await tx.agentLog.updateMany({ where: { patientId: { in: ids } }, data: { patientId: null } })
-      await tx.agentMemory.deleteMany({ where: { patientId: { in: ids } } })
-      await tx.aiConversation.updateMany({ where: { patientId: { in: ids } }, data: { patientId: null } })
-      // Required FKs — delete first
-      await tx.aiScheduledMessage.deleteMany({ where: { patientId: { in: ids } } })
-      await tx.outboundQueue.deleteMany({ where: { patientId: { in: ids } } })
-      // Appointments and their dependents
-      const apptIds = (await tx.appointment.findMany({ where: { patientId: { in: ids } }, select: { id: true } })).map(a => a.id)
-      if (apptIds.length > 0) {
-        await tx.patientFeedback.deleteMany({ where: { appointmentId: { in: apptIds } } })
-        await tx.invoice.updateMany({ where: { appointmentId: { in: apptIds } }, data: { appointmentId: null } })
-      }
-      await tx.patientFeedback.deleteMany({ where: { patientId: { in: ids } } })
-      await tx.appointment.deleteMany({ where: { patientId: { in: ids } } })
-      // Invoices and payments
-      await tx.payment.deleteMany({ where: { patientId: { in: ids } } })
-      await tx.invoice.deleteMany({ where: { patientId: { in: ids } } })
-      await tx.patientSponsor.deleteMany({ where: { patientId: { in: ids } } })
-      // Patient rows (TreatmentPlan/Note/DentalChart/PatientDocument/PatientActivity have onDelete:Cascade)
-      const result = await tx.patient.deleteMany({ where: { id: { in: ids } } })
-      deleted = result.count
-    })
-    res.json({ deleted })
-  } catch (e: any) {
-    console.error('[patients] bulk-delete error:', e)
-    res.status(500).json({ error: e.message })
-  }
+  // Legacy destructive action is disabled. Each patient can be deactivated
+  // explicitly on their profile without deleting clinical or financial records.
+  res.status(409).json({ error: 'Permanent bulk deletion is disabled. Deactivate verified patient records individually.' })
 })
 
 // GET /patients/referral-stats — MUST be before /:id to avoid Express matching as param
@@ -815,148 +754,173 @@ router.get('/activity/batch', requireAuth, async (req, res) => {
 })
 
 // PATCH /patients/:id — clinical staff only
-router.patch('/:id', requireAuth, clinicalStaff, validate(updatePatientSchema), auditLog('patients'), async (req, res) => {
+router.patch('/:id', requireAuth, clinicalStaff, validate(updatePatientSchema), async (req, res) => {
   try {
-    const {
-      firstName, lastName, phone, email, gender, dob, address, district, isActive,
-      nextOfKinName, nextOfKinPhone, nextOfKinRelation, allergies, medicalHistory,
-      referralSource, status, guardianId, isMinor, relationship, patientType,
-    } = req.body
-    // Prevent a patient from being their own guardian
-    if (guardianId !== undefined && guardianId === req.params.id) {
+    const { expectedUpdatedAt, confirmedClearFields = [], ...requested } = req.body
+    if (requested.guardianId === req.params.id) {
       res.status(400).json({ error: 'A patient cannot be their own guardian' }); return
     }
-    const patient = await prisma.patient.update({
-      where: { id: req.params.id },
-      data: {
-        firstName, lastName, phone: phone ? normalizePhone(phone) : phone, email, gender,
-        dob: dob ? new Date(dob) : undefined,
-        address, district, isActive,
-        nextOfKinName, nextOfKinPhone, nextOfKinRelation,
-        allergies, medicalHistory,
-        referralSource: referralSource || null,
-        ...(patientType !== undefined ? { patientType: patientType || null } : {}),
-        ...(status ? { status: status as any } : {}),
-        ...(guardianId !== undefined ? { guardianId: guardianId || null } : {}),
-        ...(isMinor !== undefined ? { isMinor } : {}),
-        ...(relationship !== undefined ? { relationship: relationship || null } : {}),
-      },
+    if (requested.dob && !validPatientDob(requested.dob)) {
+      res.status(400).json({ error: 'Enter a valid past date of birth (YYYY-MM-DD)' }); return
+    }
+    const result = await prisma.$transaction(async tx => {
+      const before = await tx.patient.findUnique({ where: { id: req.params.id } })
+      if (!before) return { status: 404, error: 'Patient not found' }
+      if (expectedUpdatedAt && expectedUpdatedAt !== before.updatedAt.toISOString()) {
+        return { status: 409, error: 'This profile changed since it was opened. Reopen it and review your edits.' }
+      }
+      const data: Record<string, unknown> = {}
+      for (const [key, raw] of Object.entries(requested)) {
+        const old = (before as unknown as Record<string, unknown>)[key]
+        let value: unknown = typeof raw === 'string' ? raw.trim() : raw
+        if (key === 'medicalHistory' && Array.isArray(value)) value = value.join(', ').trim()
+        if (key === 'phone' && value) value = normalizePhone(value as string)
+        if (key === 'dob' && value) value = new Date(value as string)
+        const demographic = demographicFields.includes(key as typeof demographicFields[number])
+        if (demographic && value === '') {
+          if (['firstName','lastName','phone'].includes(key)) return { status: 400, error: 'Name and phone cannot be empty' }
+          if (old == null || old === '') continue
+          if (!confirmedClearFields.includes(key)) return { status: 400, error: `Confirm removal of ${key} before saving` }
+          value = null
+        }
+        if (key === 'guardianId' || key === 'relationship') value = value || null
+        if (value instanceof Date && old instanceof Date ? value.getTime() === old.getTime() : value === old) continue
+        data[key] = value
+      }
+      const fields = Object.keys(data)
+      if (fields.some(field => demographicFields.includes(field as typeof demographicFields[number])) && !expectedUpdatedAt) {
+        return { status: 409, error: 'Reload the patient profile before changing personal information' }
+      }
+      if (requested.isActive === true && await tx.auditLog.findFirst({ where: { resource: 'PATIENT', resourceId: before.id, action: 'MERGE_SOURCE' }, select: { id: true } })) {
+        return { status: 409, error: 'This duplicate was archived during a merge. Contact an administrator to review the merge history.' }
+      }
+      if (fields.some(field => ['firstName', 'lastName', 'phone'].includes(field))) {
+        const nextPhone = (data.phone as string | undefined) ?? before.phone
+        await lockPatientPhone(tx, nextPhone)
+        const matches = await patientPhoneCandidates(tx, nextPhone)
+        const nextName = { firstName: (data.firstName as string | undefined) ?? before.firstName, lastName: (data.lastName as string | undefined) ?? before.lastName }
+        if (matches.some(candidate => candidate.id !== before.id && samePatientName(candidate, nextName))) {
+          return { status: 409, error: 'This identity matches another patient. Review for duplicates before changing name or contact.' }
+        }
+      }
+      if (!fields.length) return { status: 200, patient: before }
+      const changed = await tx.patient.updateMany({ where: { id: before.id, updatedAt: before.updatedAt }, data: { ...data, updatedAt: new Date(Math.max(Date.now(), before.updatedAt.getTime() + 1)) } })
+      if (changed.count !== 1) return { status: 409, error: 'Patient information changed during saving. Review and retry.' }
+      await auditPatientChange(tx, req.user!.id, before.id, 'UPDATE', fields)
+      return { status: 200, patient: await tx.patient.findUniqueOrThrow({ where: { id: before.id } }) }
     })
-    logAudit({ userId: req.user!.id, actionType: 'UPDATE', entityType: 'PATIENT', entityId: patient.id, entityName: `${patient.firstName} ${patient.lastName}`, req })
-    res.json({ ...patient, patientId: formatPatientId(patient.patientNumber), accountBalance: Number(patient.accountBalance) })
+    if (!result.patient) { res.status(result.status).json({ error: result.error }); return }
+    const patient = result.patient
+    res.json({ ...patient, medicalNotesEncrypted: req.user!.role === 'RECEPTIONIST' ? null : patient.medicalNotesEncrypted, patientId: formatPatientId(patient.patientNumber), accountBalance: Number(patient.accountBalance) })
   } catch { res.status(500).json({ error: 'Failed to update patient' }) }
 })
 
 // DELETE /patients/:id — admin + receptionist only
-router.delete('/:id', requireAuth, adminAndReceptionist, auditLog('patients'), async (req, res) => {
-  try {
-    const id = req.params.id
-    const patientForAudit = await prisma.patient.findUnique({ where: { id }, select: { firstName: true, lastName: true } })
-    // Safety check — refuse deletion if patient has appointments or treatment records
-    const [apptCount, planCount] = await Promise.all([
-      prisma.appointment.count({ where: { patientId: id } }),
-      prisma.treatmentPlan.count({ where: { patientId: id } }),
-    ])
-    if (apptCount > 0 || planCount > 0) {
-      res.status(409).json({
-        error: `Cannot delete — patient has ${apptCount} appointment(s) and ${planCount} treatment record(s). Deactivate instead.`,
-      }); return
-    }
-    await prisma.$transaction(async (tx) => {
-      // Null out optional patient FKs
-      await tx.nurtureLog.updateMany({ where: { patientId: id }, data: { patientId: null } })
-      await tx.agentLog.updateMany({ where: { patientId: id }, data: { patientId: null } })
-      await tx.agentMemory.deleteMany({ where: { patientId: id } })
-      await tx.aiConversation.updateMany({ where: { patientId: id }, data: { patientId: null } })
-      // Required FKs — delete first
-      await tx.aiScheduledMessage.deleteMany({ where: { patientId: id } })
-      await tx.outboundQueue.deleteMany({ where: { patientId: id } })
-      // Appointments and their dependents
-      const apptIds = (await tx.appointment.findMany({ where: { patientId: id }, select: { id: true } })).map(a => a.id)
-      if (apptIds.length > 0) {
-        await tx.patientFeedback.deleteMany({ where: { appointmentId: { in: apptIds } } })
-        await tx.invoice.updateMany({ where: { appointmentId: { in: apptIds } }, data: { appointmentId: null } })
-      }
-      await tx.patientFeedback.deleteMany({ where: { patientId: id } })
-      await tx.appointment.deleteMany({ where: { patientId: id } })
-      // Invoices and payments
-      await tx.payment.deleteMany({ where: { patientId: id } })
-      await tx.invoice.deleteMany({ where: { patientId: id } })
-      await tx.patientSponsor.deleteMany({ where: { patientId: id } })
-      // Patient row (TreatmentPlan/Note/DentalChart/PatientDocument/PatientActivity have onDelete:Cascade)
-      await tx.patient.delete({ where: { id } })
-    })
-    logAudit({ userId: req.user!.id, actionType: 'DELETE', entityType: 'PATIENT', entityId: id, entityName: patientForAudit ? `${patientForAudit.firstName} ${patientForAudit.lastName}` : id, severity: 'WARNING', req })
-    res.json({ deleted: true })
-  } catch (e: any) {
-    console.error('[patients] delete error:', e)
-    res.status(500).json({ error: 'Failed to delete patient' })
-  }
+router.delete('/:id', requireAuth, adminAndReceptionist, async (_req, res) => {
+  res.status(409).json({ error: 'Permanent patient deletion is disabled. Use Deactivate to preserve the patient history.' })
 })
 
 // POST /patients/:id/merge — admin + receptionist
-router.post('/:id/merge', requireAuth, adminAndReceptionist, async (req, res) => {
+router.post('/:id/merge', requireAuth, adminOnly, async (req, res) => {
   try {
     const targetId = req.params.id
-    const { sourceId } = req.body
-    if (!sourceId || sourceId === targetId) {
-      res.status(400).json({ error: 'Invalid source patient' }); return
+    const { sourceId, confirmedSamePatient, targetUpdatedAt, sourceUpdatedAt } = req.body
+    if (typeof sourceId !== 'string' || sourceId === targetId || confirmedSamePatient !== true) {
+      res.status(400).json({ error: 'Select a different patient and explicitly confirm the identity' }); return
     }
-    const [target, source] = await Promise.all([
-      prisma.patient.findUnique({ where: { id: targetId } }),
-      prisma.patient.findUnique({ where: { id: sourceId } }),
-    ])
-    if (!target || !source) {
-      res.status(404).json({ error: 'Patient not found' }); return
-    }
-
-    await prisma.$transaction(async (tx) => {
-      // Re-parent all clinical records to target
-      await tx.appointment.updateMany({ where: { patientId: sourceId }, data: { patientId: targetId } })
-      await tx.invoice.updateMany({ where: { patientId: sourceId }, data: { patientId: targetId } })
-      await tx.payment.updateMany({ where: { patientId: sourceId }, data: { patientId: targetId } })
-      await tx.patientFeedback.updateMany({ where: { patientId: sourceId }, data: { patientId: targetId } })
-      await tx.treatmentPlan.updateMany({ where: { patientId: sourceId }, data: { patientId: targetId } })
-      await tx.treatmentNote.updateMany({ where: { patientId: sourceId }, data: { patientId: targetId } })
-      await tx.patientDocument.updateMany({ where: { patientId: sourceId }, data: { patientId: targetId } })
-      await tx.patientActivity.updateMany({ where: { patientId: sourceId }, data: { patientId: targetId } })
-
-      // Null out agent/AI logs (not clinically attributed)
-      await tx.nurtureLog.updateMany({ where: { patientId: sourceId }, data: { patientId: null } })
-      await tx.agentLog.updateMany({ where: { patientId: sourceId }, data: { patientId: null } })
-      await tx.aiConversation.updateMany({ where: { patientId: sourceId }, data: { patientId: null } })
-
-      // Delete non-re-parentable records
-      await tx.agentMemory.deleteMany({ where: { patientId: sourceId } })
-      await tx.aiScheduledMessage.deleteMany({ where: { patientId: sourceId } })
-      await tx.outboundQueue.deleteMany({ where: { patientId: sourceId } })
-
-      // Handle DentalChart unique constraint — keep target's if it exists
-      const sourceDental = await tx.dentalChart.findUnique({ where: { patientId: sourceId } })
-      if (sourceDental) {
-        const targetDental = await tx.dentalChart.findUnique({ where: { patientId: targetId } })
-        if (!targetDental) {
-          await tx.dentalChart.update({ where: { patientId: sourceId }, data: { patientId: targetId } })
-        } else {
-          await tx.dentalChart.delete({ where: { patientId: sourceId } })
+    const result = await prisma.$transaction(async tx => {
+      const [target, source] = await Promise.all([
+        tx.patient.findUnique({ where: { id: targetId } }),
+        tx.patient.findUnique({ where: { id: sourceId } }),
+      ])
+      if (!target || !source) return { status: 404, error: 'Patient not found' }
+      if (!target.isActive || !source.isActive || target.updatedAt.toISOString() !== targetUpdatedAt || source.updatedAt.toISOString() !== sourceUpdatedAt) {
+        return { status: 409, error: 'Both records must be active and freshly reviewed before merging' }
+      }
+      if (!samePatientName(target, source) || !target.dob || !source.dob || target.dob.getTime() !== source.dob.getTime() ||
+        normalizePhone(target.phone) !== normalizePhone(source.phone)) {
+        return { status: 409, error: 'Names, date of birth and contact must corroborate the same identity before merging' }
+      }
+      // Preserve record IDs and all original values. Relations that can be
+      // safely transferred are moved atomically; conflicts and active
+      // automation or immutable production ledgers require manual reconciliation.
+      const dependencies = await tx.patient.findUniqueOrThrow({ where: { id: sourceId }, select: {
+        _count: { select: {
+          nurtureLogs: true, agentLogs: true, agentMemory: true, outboundQueue: true,
+          aiConversations: true, aiScheduledMessages: true, patientSponsors: true,
+          botMessageLogs: true, sequenceEnrollments: true, scheduledTouches: true,
+          callEvents: true, waitlistNotifications: true, reviewRequestLogs: true,
+          waitlistEntries: true, clinicalProductionEntries: true, dependents: true, crmReferrals: true,
+        } }, dentalChart: { select: { id: true } }, collectionsCase: { select: { id: true } },
+      } })
+      if (Object.values(dependencies._count).some(count => count > 0) || dependencies.collectionsCase ||
+          source.accountBalance !== 0 || source.guardianId || source.familyAccountId || source.crmReferredByPatientId ||
+          source.medicalNotesEncrypted || source.avatarR2Key) {
+        return { status: 409, error: 'This duplicate has dependencies or balances requiring clinical reconciliation before merging.' }
+      }
+      if (dependencies.dentalChart && await tx.dentalChart.findUnique({ where: { patientId: targetId }, select: { id: true } })) {
+        return { status: 409, error: 'Both records contain dental charts. A dentist must reconcile them first.' }
+      }
+      const [legacyConsents, channelConsents] = await Promise.all([
+        tx.patientConsent.findMany({ where: { patientId: { in: [sourceId, targetId] } }, orderBy: [{ grantedAt: 'desc' }, { id: 'desc' }] }),
+        tx.consentLog.findMany({ where: { patientId: { in: [sourceId, targetId] } }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }] }),
+      ])
+      const latestLegacy = (id: string) => {
+        const decisions = new Map<string, boolean>()
+        for (const row of legacyConsents) if (row.patientId === id && !decisions.has(row.consentType)) decisions.set(row.consentType, row.granted && !row.revokedAt)
+        return decisions
+      }
+      const latestChannel = (id: string) => {
+        const decisions = new Map<string, string>()
+        for (const row of channelConsents) if (row.patientId === id && !decisions.has(row.channel)) decisions.set(row.channel, row.status)
+        return decisions
+      }
+      const conflicts = <T,>(a: Map<string,T>, b: Map<string,T>) => [...a].some(([key, value]) => b.has(key) && b.get(key) !== value)
+      const effectiveWhatsApp = (id: string) => latestChannel(id).has('WHATSAPP') ? latestChannel(id).get('WHATSAPP') === 'OPT_IN' : latestLegacy(id).get('BOT_COMMUNICATION')
+      const sourceWhatsApp = effectiveWhatsApp(sourceId), targetWhatsApp = effectiveWhatsApp(targetId)
+      if ((sourceWhatsApp !== undefined && targetWhatsApp !== undefined && sourceWhatsApp !== targetWhatsApp) || conflicts(latestLegacy(sourceId), latestLegacy(targetId)) || conflicts(latestChannel(sourceId), latestChannel(targetId))) {
+        return { status: 409, error: 'Consent histories disagree. Verify patient preferences and reconcile before merging.' }
+      }
+      const data: Record<string, unknown> = {}
+      const blocked: string[] = []
+      for (const field of demographicFields) {
+        const a = target[field], b = source[field]
+        if (a == null || a === '') { if (b != null && b !== '') data[field] = b }
+        else if (b != null && b !== '' && (a instanceof Date && b instanceof Date ? a.getTime() !== b.getTime() : a !== b)) {
+          if (!['firstName','lastName','phone'].includes(field)) blocked.push(field)
         }
       }
-
-      // Merge text fields — append source's into target's if target doesn't have them
-      const mergedAllergies = [target.allergies, source.allergies].filter(Boolean).join('; ') || null
-      const mergedHistory = [target.medicalHistory, source.medicalHistory].filter(Boolean).join('\n\n---\n\n') || null
-      await tx.patient.update({
-        where: { id: targetId },
-        data: { allergies: mergedAllergies, medicalHistory: mergedHistory },
-      })
-
-      // Delete source patient (PatientDocument/Activity already re-parented above)
-      await tx.patient.delete({ where: { id: sourceId } })
-    })
-
-    res.json({ merged: true, targetId })
-  } catch (e: any) {
-    console.error('[patients] merge error:', e)
+      if (blocked.length) return { status: 409, error: 'Resolve conflicting patient fields before merging: ' + blocked.join(', ') }
+      const archived = await tx.patient.updateMany({ where: { id: sourceId, updatedAt: source.updatedAt, isActive: true }, data: { isActive: false } })
+      if (archived.count !== 1) throw new Error('PATIENT_CHANGED')
+      const updated = await tx.patient.updateMany({ where: { id: targetId, updatedAt: target.updatedAt, isActive: true }, data: { ...data, updatedAt: new Date() } })
+      if (updated.count !== 1) throw new Error('PATIENT_CHANGED')
+      const move = { where: { patientId: sourceId }, data: { patientId: targetId } }
+      // Every supported record retains its own ID and timestamps; patient links
+      // are the sole transferred values. Existing appointment/invoice relations
+      // still reference the same record IDs after the transfer.
+      await tx.appointment.updateMany(move)
+      await tx.invoice.updateMany(move)
+      await tx.payment.updateMany(move)
+      await tx.patientFeedback.updateMany(move)
+      await tx.treatmentPlan.updateMany(move)
+      await tx.treatmentNote.updateMany(move)
+      await tx.patientDocument.updateMany(move)
+      await tx.patientActivity.updateMany(move)
+      await tx.patientRecareCall.updateMany(move)
+      await tx.dentalChart.updateMany(move)
+      await tx.patientConsent.updateMany(move)
+      await tx.consentLog.updateMany(move)
+      await auditPatientChange(tx, req.user!.id, sourceId, 'MERGE_SOURCE', ['isActive'], targetId)
+      await auditPatientChange(tx, req.user!.id, targetId, 'MERGE_TARGET', Object.keys(data), sourceId)
+      return { status: 200 }
+    }, { isolationLevel: 'Serializable' })
+    if (result.status !== 200) { res.status(result.status).json({ error: result.error }); return }
+    res.json({ merged: true, targetId, archivedSourceId: sourceId })
+  } catch (error) {
+    if ((error as {code?: string})?.code === 'P2034' || (error instanceof Error && error.message === 'PATIENT_CHANGED')) {
+      res.status(409).json({ error: 'Patient records changed. Review both profiles again.' }); return
+    }
     res.status(500).json({ error: 'Failed to merge patients' })
   }
 })
