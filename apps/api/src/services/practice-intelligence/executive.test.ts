@@ -178,6 +178,16 @@ describe('Executive briefing narrative', () => {
     expect(b.mood).toBe('good')
   })
 
+  it('does not declare a goal gap when a partial value exists but treatment records are incomplete', () => {
+    const b = computeBriefing(briefingInput({
+      production: { approvedUGX: 480_000, pendingCount: 0, pendingUGX: 0, completedVisitsWithoutEntry: 37 },
+    }))
+    expect(b.production.status).toBe('INCOMPLETE')
+    expect(b.narrative.join(' ')).toMatch(/UGX 480,000 is recorded so far/)
+    expect(b.narrative.join(' ')).toMatch(/cannot be confirmed until the missing records are completed/)
+    expect(b.narrative.join(' ')).not.toMatch(/remaining to reach the goal|short of your goal|goal has been missed/i)
+  })
+
   it('does not present scheduled value as production when nothing has been approved', () => {
     const now = new Date('2026-12-02T09:00:00Z')
     const b = computeBriefing(briefingInput({
