@@ -177,6 +177,7 @@ function OverviewTab({ patient, onRefresh, token }: { patient: any; onRefresh: (
   const [editing, setEditing]         = useState(false)
   const [form, setForm]               = useState<any>({})
   const [saving, setSaving]           = useState(false)
+  const [saveError, setSaveError] = useState('')
   const [toggling, setToggling]       = useState(false)
   const API = '/api-proxy'
 
@@ -214,16 +215,23 @@ function OverviewTab({ patient, onRefresh, token }: { patient: any; onRefresh: (
   }, [patient])
 
   async function save() {
+    setSaveError('')
     setSaving(true)
     const token = localStorage.getItem('cc_token')
     try {
-      await fetch(`${API}/patients/${patient.id}`, {
+      const response = await fetch(`${API}/patients/${patient.id}`, {
         method: 'PATCH',
         headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
         body: JSON.stringify(form),
       })
+      if (!response.ok) {
+        setSaveError('Changes were not saved. Check the entered details and try again.')
+        return
+      }
       onRefresh()
       setEditing(false)
+    } catch {
+      setSaveError('Could not confirm that changes were saved. Please try again.')
     } finally { setSaving(false) }
   }
 
@@ -390,6 +398,7 @@ function OverviewTab({ patient, onRefresh, token }: { patient: any; onRefresh: (
               <label className="text-xs font-bold text-gray-500 dark:text-white/40 mb-1 block">Notes</label>
               <textarea rows={2} value={form.notes} onChange={e => setForm((f: any) => ({...f, notes: e.target.value}))} className={cn(inputCls, 'resize-none')} placeholder="General patient notes..." />
             </div>
+            {saveError && <p role="alert" className="text-sm text-red-600">{saveError}</p>}
             <button onClick={save} disabled={saving}
               className="flex items-center gap-2 px-5 py-2.5 rounded-xl text-sm font-black text-white disabled:opacity-60"
               style={{ background: 'linear-gradient(135deg,#1A237E,#29ABE2)' }}>
