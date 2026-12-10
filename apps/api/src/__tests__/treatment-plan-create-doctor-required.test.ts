@@ -14,7 +14,16 @@ process.env.OPENAI_API_KEY ??= 'test-key-not-real'
 
 const { prismaMock, authenticatedDoctorId } = vi.hoisted(() => ({
   prismaMock: {
-    treatmentPlan: { create: vi.fn(async ({ data }: any) => ({ id: 'plan-1', ...data })) },
+    treatmentPlan: {
+      create: vi.fn(async ({ data }: any) => ({ id: 'plan-1', ...data })),
+      findFirst: vi.fn(),
+      update: vi.fn(),
+    },
+    clinicalProductionEntry: { findFirst: vi.fn(), create: vi.fn() },
+    appointment: { findMany: vi.fn() },
+    auditLog: { create: vi.fn() },
+    $transaction: vi.fn(),
+    $executeRaw: vi.fn(),
     patientActivity: { create: vi.fn().mockResolvedValue(undefined) },
     doctor: { findUnique: vi.fn().mockResolvedValue(null) },
   },
@@ -133,5 +142,47 @@ describe('POST /clinical/patients/:id/treatment-plans — doctor ownership', () 
 
     expect(res.status).toBe(400)
     expect(prismaMock.treatmentPlan.create).not.toHaveBeenCalled()
+  })
+})
+
+
+describe('mark an individual treatment completed', () => {
+  const existing = { id: 'plan-1', patientId: 'patient-1', doctorId: 'doctor-self', status: 'In Progress',
+    quantity: 2, costPerUnit: 500000, discount: 100000, serviceId: 'service-1', toothNumber: '24', updatedAt: new Date() }
+  beforeEach(() => {
+    currentUser = { id: 'doc-user-1', role: 'DOCTOR', firstName: 'Steven', lastName: 'K' }
+    authenticatedDoctorId.mockResolvedValue('doctor-self')
+    prismaMock.treatmentPlan.findFirst.mockResolvedValue(existing)
+    prismaMock.treatmentPlan.update.mockResolvedValue({ ...existing, status: 'Completed' })
+    prismaMock.$transaction.mockImplementation(async fn => fn(prismaMock))
+    prismaMock.clinicalProductionEntry.findFirst.mockResolvedValue(null)
+    prismaMock.appointment.findMany.mockResolvedValue([])
+    prismaMock.clinicalProductionEntry.create.mockResolvedValue({ id: 'entry-1' })
+    prismaMock.auditLog.create.mockResolvedValue({})
+  })
+  function complete() {
+    return fetch(`${origin}/patients/patient-1/treatment-plans/plan-1`, {
+      method: 'PUT', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...existing, status: 'Completed' }),
+    })
+  }
+  it('records the net agreed amount once, without an appointment or second approval', async () => {
+    expect((await complete()).status).toBe(200)
+    expect(prismaMock.clinicalProductionEntry.create).toHaveBeenCalledWith({ data: expect.objectContaining({
+      treatmentPlanId: 'plan-1', appointmentId: null, amountUGX: 900000,
+      approvalStatus: 'APPROVED', recordedById: 'doc-user-1', sourceKey: 'treatment-completed:plan-1',
+    }) })
+    expect(prismaMock.auditLog.create).toHaveBeenCalledTimes(1)
+  })
+  it('blocks a possibly overlapping existing entry before writing', async () => {
+    prismaMock.clinicalProductionEntry.findFirst.mockResolvedValue({ id: 'legacy-entry' })
+    expect((await complete()).status).toBe(409)
+    expect(prismaMock.treatmentPlan.update).not.toHaveBeenCalled()
+    expect(prismaMock.clinicalProductionEntry.create).not.toHaveBeenCalled()
+  })
+  it('does not add another entry on repeat completion', async () => {
+    prismaMock.treatmentPlan.findFirst.mockResolvedValue({ ...existing, status: 'Completed' })
+    expect((await complete()).status).toBe(200)
+    expect(prismaMock.clinicalProductionEntry.create).not.toHaveBeenCalled()
   })
 })
