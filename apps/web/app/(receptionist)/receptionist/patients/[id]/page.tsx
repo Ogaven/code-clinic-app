@@ -1,5 +1,7 @@
 'use client'
 
+import { buildPatientProfileUpdate, patientSaveError } from '@/components/patients/patient-profile-save'
+
 import { useEffect, useState, useCallback } from 'react'
 import { useParams, useRouter, useSearchParams } from 'next/navigation'
 import { useRef } from 'react'
@@ -178,6 +180,8 @@ function OverviewTab({ patient, onRefresh, token }: { patient: any; onRefresh: (
   const [form, setForm]               = useState<any>({})
   const [saving, setSaving]           = useState(false)
   const [saveError, setSaveError] = useState('')
+  const [profileBaseline, setProfileBaseline] = useState<Record<string, unknown>>({})
+  const [profileVersion, setProfileVersion] = useState('')
   const [toggling, setToggling]       = useState(false)
   const API = '/api-proxy'
 
@@ -185,22 +189,24 @@ function OverviewTab({ patient, onRefresh, token }: { patient: any; onRefresh: (
     setToggling(true)
     const token = localStorage.getItem('cc_token')
     try {
-      await fetch(`${API}/patients/${patient.id}`, {
+      const response = await fetch(`${API}/patients/${patient.id}`, {
         method: 'PATCH',
         headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
         body: JSON.stringify({ isActive: !patient.isActive }),
       })
+      if (!response.ok) { setSaveError(await patientSaveError(response)); return }
       onRefresh()
-    } finally { setToggling(false) }
+    } catch { setSaveError('Could not confirm the patient status was updated.') } finally { setToggling(false) }
   }
 
   useEffect(() => {
-    setForm({
+    if (editing) return
+    const initial = {
       firstName:        toProperCase(patient.firstName        || ''),
       lastName:         toProperCase(patient.lastName         || ''),
       phone:            patient.phone            || '',
       email:            patient.email            || '',
-      gender:           patient.gender           || 'FEMALE',
+      gender:           patient.gender           || '',
       dob:              patient.dob ? patient.dob.slice(0, 10) : '',
       address:          patient.address          || '',
       district:         patient.district         || '',
@@ -210,22 +216,26 @@ function OverviewTab({ patient, onRefresh, token }: { patient: any; onRefresh: (
       allergies:        patient.allergies        || '',
       medicalHistory:   patient.medicalHistory   || '',
       referralSource:   patient.referralSource   || '',
-      notes:            patient.notes            || '',
-    })
-  }, [patient])
+    }
+    setForm(initial)
+    setProfileBaseline(initial)
+    setProfileVersion(patient.updatedAt || '')
+  }, [patient, editing])
 
   async function save() {
     setSaveError('')
     setSaving(true)
     const token = localStorage.getItem('cc_token')
     try {
+      const changes = buildPatientProfileUpdate(profileBaseline, form, profileVersion)
+      if (!changes) return
       const response = await fetch(`${API}/patients/${patient.id}`, {
         method: 'PATCH',
         headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify(form),
+        body: JSON.stringify(changes),
       })
       if (!response.ok) {
-        setSaveError('Changes were not saved. Check the entered details and try again.')
+        setSaveError(await patientSaveError(response))
         return
       }
       onRefresh()
@@ -257,6 +267,7 @@ function OverviewTab({ patient, onRefresh, token }: { patient: any; onRefresh: (
 
   return (
     <div className="space-y-4">
+      {saveError && <p role="alert" className="text-sm text-red-600">{saveError}</p>}
       <Card className="p-5">
         <div className="flex items-center justify-between mb-4">
           <div className="flex items-center gap-2">
@@ -307,6 +318,7 @@ function OverviewTab({ patient, onRefresh, token }: { patient: any; onRefresh: (
               <div>
                 <label className="text-xs font-bold text-gray-500 dark:text-white/40 mb-1 block">Gender</label>
                 <select value={form.gender} onChange={e => setForm((f: any) => ({...f, gender: e.target.value}))} className={inputCls}>
+                  <option value="">Not recorded</option>
                   <option value="FEMALE" className="dark:bg-gray-800">Female</option>
                   <option value="MALE" className="dark:bg-gray-800">Male</option>
                 </select>
@@ -394,11 +406,8 @@ function OverviewTab({ patient, onRefresh, token }: { patient: any; onRefresh: (
                 )
               })()}
             </div>
-            <div>
-              <label className="text-xs font-bold text-gray-500 dark:text-white/40 mb-1 block">Notes</label>
-              <textarea rows={2} value={form.notes} onChange={e => setForm((f: any) => ({...f, notes: e.target.value}))} className={cn(inputCls, 'resize-none')} placeholder="General patient notes..." />
-            </div>
-            {saveError && <p role="alert" className="text-sm text-red-600">{saveError}</p>}
+
+
             <button onClick={save} disabled={saving}
               className="flex items-center gap-2 px-5 py-2.5 rounded-xl text-sm font-black text-white disabled:opacity-60"
               style={{ background: 'linear-gradient(135deg,#1A237E,#29ABE2)' }}>
@@ -1647,12 +1656,7 @@ ${notesHtml || '<p class="empty">No notes recorded for this patient.</p>'}
             className="flex items-center gap-1.5 px-2.5 sm:px-3 py-2 rounded-xl text-sm font-semibold text-gray-600 dark:text-white/70 border border-gray-200 dark:border-white/10 hover:bg-gray-50 dark:hover:bg-white/5 transition-all flex-shrink-0">
             <Printer size={14} /> <span className="hidden sm:inline">Print</span>
           </button>
-          <button
-            onClick={() => { setMergeOpen(true); setMergeSearch(''); setMergeResults([]); setMergeSource(null); setMergeError('') }}
-            aria-label="Merge patient"
-            className="flex items-center gap-1.5 px-2.5 sm:px-3 py-2 rounded-xl text-sm font-semibold text-amber-700 dark:text-amber-400 border border-amber-200 dark:border-amber-800/40 hover:bg-amber-50 dark:hover:bg-amber-900/20 transition-all flex-shrink-0">
-            <span className="sm:hidden">Merge</span><span className="hidden sm:inline">Merge…</span>
-          </button>
+
           {/* Quick action: book appointment */}
           <button
             onClick={() => router.push('/receptionist/appointments')}

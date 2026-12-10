@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const { prismaMock, linkOnBooking } = vi.hoisted(() => ({
   prismaMock: {
-    patient: { findFirst: vi.fn() },
+    patient: { findFirst: vi.fn(), findUnique: vi.fn() },
     service: { findUnique: vi.fn() },
     appointment: { findFirst: vi.fn(), create: vi.fn() },
   },
@@ -17,7 +17,7 @@ import { createAppointment } from '../ai-suite/booking/booking.service'
 
 beforeEach(() => {
   vi.clearAllMocks()
-  prismaMock.patient.findFirst.mockResolvedValue({ id: 'patient-1', phone: '+256700000000' })
+  prismaMock.patient.findUnique.mockResolvedValue({ id: 'patient-1', phone: '+256700000000', isActive: true })
   prismaMock.service.findUnique.mockResolvedValue({ id: 'service-1', durationMins: 30 })
   prismaMock.appointment.findFirst.mockResolvedValue(null)
   prismaMock.appointment.create.mockResolvedValue({

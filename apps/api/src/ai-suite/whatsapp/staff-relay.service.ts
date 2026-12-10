@@ -1,3 +1,4 @@
+import { uniqueActivePatientForPhone } from '../../utils/patient-integrity'
 import { completeHostedText, EmptyProviderReply } from '../agent/hosted-text'
 import { findSoonestAvailableSlot, createAppointment } from '../booking/booking.service'
 import { clearBookingState } from '../booking/booking.state'
@@ -100,9 +101,7 @@ export async function handleStaffReply(
       return 'NO_SLOTS'
     }
 
-    const patient = await prisma.patient.findFirst({
-      where: { phone: { in: phoneVariants(patientPhone) } },
-    })
+    const patient = await uniqueActivePatientForPhone(prisma, patientPhone)
 
     await createAppointment(patient?.id ?? null, slot.doctorId, slot.serviceId, slot.startAt, patientPhone)
     clearBookingState(patientPhone)

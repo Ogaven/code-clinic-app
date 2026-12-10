@@ -1,3 +1,4 @@
+import { patientPhoneCandidates, samePatientName } from '../utils/patient-integrity'
 import { Router } from 'express'
 import { z } from 'zod'
 import type { PrismaClient } from '@prisma/client'
@@ -315,6 +316,9 @@ router.post('/appointments', requireAuth, clinicalStaff, validate(createApptSche
     doctorId = await authenticatedDoctorId(prisma, req.user!)
     if (!doctorId) { res.status(404).json({ error: 'Doctor record not found' }); return }
   }
+
+  const linkedPatient = await prisma.patient.findUnique({ where: { id: patientId }, select: { isActive: true } })
+  if (!linkedPatient?.isActive) { res.status(409).json({ error: 'Select an active verified patient before booking' }); return }
 
   const service = await prisma.service.findUnique({ where: { id: serviceId } })
   if (!service) { res.status(404).json({ error: 'Service not found' }); return }
@@ -1176,23 +1180,20 @@ router.post('/import-appointments', requireAuth, adminAndReceptionist, upload.si
         // ── Patient ──────────────────────────────────────────────────────────
         // Try the canonical format variants first; CSV data from third-party import
         // sources can be malformed, so fall back to a last-9-digits suffix match.
-        const phoneDigits = phone.replace(/\D/g, '').slice(-9)
         let patientCreated = false
-        let patient = phone
-          ? await prisma.patient.findFirst({ where: { phone: { in: phoneVariants(phone) } } })
-          : null
-        if (!patient && phoneDigits.length >= 7) {
-          patient = await prisma.patient.findFirst({ where: { phone: { endsWith: phoneDigits } } })
+        const candidates = phone ? await patientPhoneCandidates(prisma, phone) : []
+        const parts = patientName.split(' ')
+        const identity = { firstName: parts[0] || '', lastName: parts.slice(1).join(' ') || '' }
+        const matching = candidates.filter(candidate => candidate.isActive && samePatientName(candidate, identity))
+        if (candidates.length && matching.length !== 1) {
+          result.error = 'Patient identity requires manual review before importing this appointment'
+          results.push(result); failed++; continue
         }
-        if (!patient && patientName) {
-          const nameParts  = patientName.split(' ')
-          const firstName  = nameParts[0] ?? ''
-          const lastName   = nameParts.slice(1).join(' ') || '.'
-          patient = await prisma.patient.findFirst({
-            where: { firstName: { equals: firstName, mode: 'insensitive' },
-                     lastName:  { equals: lastName,  mode: 'insensitive' } },
-          })
+        if (!phone || !identity.firstName || !identity.lastName) {
+          result.error = 'A full name and contact are required to identify the patient'
+          results.push(result); failed++; continue
         }
+        let patient = matching[0] ?? null
         if (!patient) {
           const parts = patientName ? patientName.split(' ') : []
           patient = await prisma.patient.create({

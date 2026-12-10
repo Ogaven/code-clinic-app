@@ -28,6 +28,7 @@ vi.mock('../lib/prisma', () => ({
   prisma: {
     patient: {
       findFirst: vi.fn(async () => null),
+      findMany: vi.fn(async () => []),
     },
     escalation: {
       create: vi.fn(async ({ data }: any) => {

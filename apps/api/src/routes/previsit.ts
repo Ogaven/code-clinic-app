@@ -210,6 +210,9 @@ router.post('/submit', async (req, res) => {
 
     res.json({ success: true, patientId: patient.id, outcome, conflicts })
   } catch (e: any) {
+    if (e.message === 'PATIENT_IDENTITY_REVIEW') {
+      res.status(409).json({ error: 'Please contact reception to verify the patient details before submitting.' }); return
+    }
     console.error('[PreVisit] Submit error:', e.message)
     res.status(500).json({ error: e.message?.startsWith('Walk-in intake was saved') ? e.message : 'Failed to save pre-visit form. Please try again or contact reception.' })
   }

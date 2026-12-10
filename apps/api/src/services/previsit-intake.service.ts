@@ -117,6 +117,12 @@ export async function submitWalkInIntake(
         ? matching[0]
         : null
 
+    if (!existing && matching.length > 0) {
+      throw new Error('PATIENT_IDENTITY_REVIEW')
+    }
+    if (existing?.isActive === false) {
+      throw new Error('PATIENT_IDENTITY_REVIEW')
+    }
     if (!existing) {
       const created = await tx.patient.create({
         data: {

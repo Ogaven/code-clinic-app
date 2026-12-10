@@ -15,7 +15,7 @@ vi.setConfig({ testTimeout: 20000 })
 
 const { prismaMock, recordConsent } = vi.hoisted(() => ({
   prismaMock: {
-    patient:        { findFirst: vi.fn() },
+    patient:        { findFirst: vi.fn(), findMany: vi.fn() },
     patientConsent: { create: vi.fn(), findFirst: vi.fn().mockResolvedValue(null) },
     consentLog:     { findFirst: vi.fn().mockResolvedValue(null) },
   },
@@ -37,7 +37,7 @@ beforeEach(() => {
 
 describe('WhatsApp STOP/START also logs to ConsentLog (not just legacy PatientConsent)', () => {
   it('STOP writes PatientConsent(granted:false) AND ConsentLog(WHATSAPP, OPT_OUT, INBOUND_KEYWORD)', async () => {
-    prismaMock.patient.findFirst.mockResolvedValue({ id: 'p-1' })
+    prismaMock.patient.findMany.mockResolvedValue([{ id: 'p-1', isActive: true }])
     await processInbound('256700000001', 'STOP', 'wamid-1')
 
     expect(prismaMock.patientConsent.create).toHaveBeenCalledWith({
@@ -49,7 +49,7 @@ describe('WhatsApp STOP/START also logs to ConsentLog (not just legacy PatientCo
   })
 
   it('START writes PatientConsent(granted:true) AND ConsentLog(WHATSAPP, OPT_IN, INBOUND_KEYWORD)', async () => {
-    prismaMock.patient.findFirst.mockResolvedValue({ id: 'p-2' })
+    prismaMock.patient.findMany.mockResolvedValue([{ id: 'p-2', isActive: true }])
     await processInbound('256700000002', 'start', 'wamid-2')
 
     expect(prismaMock.patientConsent.create).toHaveBeenCalledWith({
@@ -61,7 +61,7 @@ describe('WhatsApp STOP/START also logs to ConsentLog (not just legacy PatientCo
   })
 
   it('writes nothing when no patient record matches the phone number', async () => {
-    prismaMock.patient.findFirst.mockResolvedValue(null)
+    prismaMock.patient.findMany.mockResolvedValue([])
     await processInbound('256700000003', 'STOP', 'wamid-3')
 
     expect(prismaMock.patientConsent.create).not.toHaveBeenCalled()

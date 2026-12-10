@@ -1,5 +1,7 @@
 'use client'
 
+import { buildPatientProfileUpdate, patientSaveError } from '@/components/patients/patient-profile-save'
+
 import { useEffect, useState, useRef, useCallback } from 'react'
 import { useParams, useRouter, useSearchParams } from 'next/navigation'
 import {
@@ -1625,6 +1627,9 @@ export default function PatientProfilePage() {
   const [editOpen, setEditOpen] = useState(false)
   const [editForm, setEditForm] = useState<any>({})
   const [isSavingEdit, setIsSavingEdit] = useState(false)
+  const [profileBaseline, setProfileBaseline] = useState<Record<string, unknown>>({})
+  const [profileVersion, setProfileVersion] = useState('')
+  const [profileSaveError, setProfileSaveError] = useState('')
   const [toggling, setToggling] = useState(false)
 
   const handlePrint = async (mode: 'print' | 'download' | 'share' = 'print') => {
@@ -1789,12 +1794,14 @@ ${notesHtml || '<p class="empty">No notes recorded for this patient.</p>'}
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
         body: JSON.stringify({ isActive: !patient.isActive }),
       })
-      if (res.ok) setPatient((p: any) => ({ ...p, isActive: !p.isActive }))
-    } finally { setToggling(false) }
+      if (res.ok) { const updated = await res.json(); setPatient((p: any) => ({ ...p, ...updated })) }
+      else window.alert(await patientSaveError(res))
+    } catch { window.alert('Could not confirm patient status change.') } finally { setToggling(false) }
   }
 
   function openEdit() {
-    setEditForm({
+    setProfileSaveError('')
+    const initial = {
       firstName: patient.firstName || '',
       lastName: patient.lastName || '',
       phone: patient.phone || '',
@@ -1807,24 +1814,32 @@ ${notesHtml || '<p class="empty">No notes recorded for this patient.</p>'}
       nextOfKinPhone: patient.nextOfKinPhone || '',
       nextOfKinRelation: patient.nextOfKinRelation || '',
       referralSource: patient.referralSource || '',
-    })
+    }
+    setEditForm(initial)
+    setProfileBaseline(initial)
+    setProfileVersion(patient.updatedAt || '')
     setEditOpen(true)
   }
 
   async function saveEdit() {
     if (!editForm.firstName || !editForm.lastName || !editForm.phone) return
+    setProfileSaveError('')
     setIsSavingEdit(true)
     try {
+      const changes = buildPatientProfileUpdate(profileBaseline, editForm, profileVersion)
+      if (!changes) return
       const res = await fetch(`/api-proxy/patients/${id}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-        body: JSON.stringify(editForm),
+        body: JSON.stringify(changes),
       })
       if (res.ok) {
         const updated = await res.json()
         setPatient((p: any) => ({ ...p, ...updated }))
         setEditOpen(false)
-      }
+      } else { setProfileSaveError(await patientSaveError(res)) }
+    } catch (error) {
+      setProfileSaveError(error instanceof Error ? error.message : 'Could not confirm that changes were saved.')
     } finally {
       setIsSavingEdit(false)
     }
@@ -2102,6 +2117,7 @@ ${notesHtml || '<p class="empty">No notes recorded for this patient.</p>'}
               <button onClick={() => setEditOpen(false)} className="px-4 py-2 text-sm font-medium text-slate-600 dark:text-slate-300 hover:text-slate-800 transition-colors">
                 Cancel
               </button>
+              {profileSaveError && <p role="alert" className="text-sm text-red-600">{profileSaveError}</p>}
               <button onClick={saveEdit} disabled={isSavingEdit || !editForm.firstName || !editForm.lastName || !editForm.phone}
                 className="px-5 py-2 text-sm font-bold text-white bg-blue-600 rounded-xl hover:bg-blue-700 disabled:bg-slate-300 disabled:cursor-not-allowed transition-colors flex items-center gap-2">
                 {isSavingEdit ? <><Loader2 size={14} className="animate-spin" /> Saving...</> : <><Save size={14} /> Save Changes</>}

@@ -1,5 +1,7 @@
 'use client'
 
+import { buildPatientProfileUpdate, patientSaveError } from '@/components/patients/patient-profile-save'
+
 import { useEffect, useState, useRef, useCallback } from 'react'
 import { useParams, useRouter, useSearchParams } from 'next/navigation'
 import {
@@ -1917,6 +1919,9 @@ export default function PatientProfilePage() {
   const [editOpen, setEditOpen] = useState(false)
   const [editForm, setEditForm] = useState<any>({})
   const [isSavingEdit, setIsSavingEdit] = useState(false)
+  const [profileBaseline, setProfileBaseline] = useState<Record<string, unknown>>({})
+  const [profileVersion, setProfileVersion] = useState('')
+  const [profileSaveError, setProfileSaveError] = useState('')
   const [toggling, setToggling] = useState(false)
   const [deletePatientOpen, setDeletePatientOpen] = useState(false)
   const [deletingPatient,   setDeletingPatient]   = useState(false)
@@ -2090,8 +2095,9 @@ ${notesHtml || '<p class="empty">No notes recorded for this patient.</p>'}
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
         body: JSON.stringify({ isActive: !patient.isActive }),
       })
-      if (res.ok) setPatient((p: any) => ({ ...p, isActive: !p.isActive }))
-    } finally { setToggling(false) }
+      if (res.ok) { const updated = await res.json(); setPatient((p: any) => ({ ...p, ...updated })) }
+      else window.alert(await patientSaveError(res))
+    } catch { window.alert('Could not confirm patient status change.') } finally { setToggling(false) }
   }
 
   async function handleDeletePatient() {
@@ -2099,8 +2105,9 @@ ${notesHtml || '<p class="empty">No notes recorded for this patient.</p>'}
     setDeletePatientError('')
     try {
       const res = await fetch(`/api-proxy/patients/${id}`, {
-        method: 'DELETE',
-        headers: { Authorization: `Bearer ${token}` },
+        method: 'PATCH',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ isActive: false }),
       })
       const data = await res.json()
       if (res.ok) {
@@ -2126,13 +2133,14 @@ ${notesHtml || '<p class="empty">No notes recorded for this patient.</p>'}
 
   async function handleMergePatient() {
     if (!mergeSource) return
+    if (!window.confirm('Confirm both records belong to the same patient after reviewing their full name, date of birth and contact. Only duplicates with no linked records can be archived.')) return
     setMergingPatient(true)
     setMergeError('')
     try {
       const res = await fetch(`/api-proxy/patients/${id}/merge`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-        body: JSON.stringify({ sourceId: mergeSource.id }),
+        body: JSON.stringify({ sourceId: mergeSource.id, confirmedSamePatient: true, sourceUpdatedAt: mergeSource.updatedAt, targetUpdatedAt: patient.updatedAt }),
       })
       const data = await res.json()
       if (res.ok) {
@@ -2147,7 +2155,8 @@ ${notesHtml || '<p class="empty">No notes recorded for this patient.</p>'}
   }
 
   function openEdit() {
-    setEditForm({
+    setProfileSaveError('')
+    const initial = {
       firstName: toProperCase(patient.firstName || ''),
       lastName: toProperCase(patient.lastName || ''),
       phone: patient.phone || '',
@@ -2160,24 +2169,32 @@ ${notesHtml || '<p class="empty">No notes recorded for this patient.</p>'}
       nextOfKinPhone: patient.nextOfKinPhone || '',
       nextOfKinRelation: patient.nextOfKinRelation || '',
       referralSource: patient.referralSource || '',
-    })
+    }
+    setEditForm(initial)
+    setProfileBaseline(initial)
+    setProfileVersion(patient.updatedAt || '')
     setEditOpen(true)
   }
 
   async function saveEdit() {
     if (!editForm.firstName || !editForm.lastName || !editForm.phone) return
+    setProfileSaveError('')
     setIsSavingEdit(true)
     try {
+      const changes = buildPatientProfileUpdate(profileBaseline, editForm, profileVersion)
+      if (!changes) return
       const res = await fetch(`/api-proxy/patients/${id}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-        body: JSON.stringify(editForm),
+        body: JSON.stringify(changes),
       })
       if (res.ok) {
         const updated = await res.json()
         setPatient((p: any) => ({ ...p, ...updated }))
         setEditOpen(false)
-      }
+      } else { setProfileSaveError(await patientSaveError(res)) }
+    } catch (error) {
+      setProfileSaveError(error instanceof Error ? error.message : 'Could not confirm that changes were saved.')
     } finally {
       setIsSavingEdit(false)
     }
@@ -2296,7 +2313,7 @@ ${notesHtml || '<p class="empty">No notes recorded for this patient.</p>'}
                     <button
                       onClick={() => { setDeletePatientOpen(true); setDeletePatientError('') }}
                       className="text-xs font-bold px-3 py-1.5 rounded-lg transition-colors text-red-700 hover:bg-red-100 dark:hover:bg-red-900/30 border border-red-200 dark:border-red-800/40">
-                      Delete Patient
+                      Deactivate Patient
                     </button>
                   )}
                 </div>
@@ -2486,6 +2503,7 @@ ${notesHtml || '<p class="empty">No notes recorded for this patient.</p>'}
               <button onClick={() => setEditOpen(false)} className="px-4 py-2 text-sm font-medium text-slate-600 dark:text-slate-300 hover:text-slate-800 transition-colors">
                 Cancel
               </button>
+              {profileSaveError && <p role="alert" className="text-sm text-red-600">{profileSaveError}</p>}
               <button onClick={saveEdit} disabled={isSavingEdit || !editForm.firstName || !editForm.lastName || !editForm.phone}
                 className="px-5 py-2 text-sm font-bold text-white bg-blue-600 rounded-xl hover:bg-blue-700 disabled:bg-slate-300 disabled:cursor-not-allowed transition-colors flex items-center gap-2">
                 {isSavingEdit ? <><Loader2 size={14} className="animate-spin" /> Saving...</> : <><Save size={14} /> Save Changes</>}
@@ -2495,22 +2513,22 @@ ${notesHtml || '<p class="empty">No notes recorded for this patient.</p>'}
         </div>
       )}
 
-      {/* Delete Patient Confirmation Dialog */}
+      {/* Deactivate Patient Confirmation Dialog */}
       {deletePatientOpen && (
         <>
           <div className="fixed inset-0 bg-black/50 z-50" onClick={() => !deletingPatient && setDeletePatientOpen(false)} />
           <div className="fixed inset-0 flex items-center justify-center z-50 p-4 pointer-events-none">
             <div className="pointer-events-auto w-full max-w-sm bg-white dark:bg-[#0f1729] rounded-2xl shadow-2xl border border-gray-100 dark:border-white/10 p-6 space-y-4">
-              <h3 className="text-base font-black text-red-700 dark:text-red-400">Permanently Delete Patient?</h3>
+              <h3 className="text-base font-black text-red-700 dark:text-red-400">Deactivate patient instead?</h3>
               <p className="text-sm text-gray-500 dark:text-white/60">
-                This will permanently delete{' '}
+                Deactivate{' '}
                 <span className="font-semibold text-gray-700 dark:text-white/80">
                   {patient?.firstName} {patient?.lastName}
                 </span>{' '}
-                and all their records. This cannot be undone.
+                and preserve all their records.
               </p>
               <p className="text-xs text-amber-600 dark:text-amber-400 font-medium">
-                Only patients with no appointments and no treatment records can be deleted. Use Deactivate for all others.
+                The patient record and clinical history will be retained.
               </p>
               {deletePatientError && (
                 <p className="text-xs text-red-600 dark:text-red-400 bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800/30 rounded-xl px-3 py-2">
@@ -2523,7 +2541,7 @@ ${notesHtml || '<p class="empty">No notes recorded for this patient.</p>'}
                   disabled={deletingPatient}
                   className="flex-1 py-2.5 text-sm font-bold text-white bg-red-600 hover:bg-red-700 rounded-xl transition-colors disabled:opacity-60 flex items-center justify-center gap-2">
                   {deletingPatient ? <Loader2 size={14} className="animate-spin" /> : null}
-                  {deletingPatient ? 'Deleting…' : 'Yes, Delete Permanently'}
+                  {deletingPatient ? 'Deleting…' : 'Deactivate'}
                 </button>
                 <button
                   onClick={() => setDeletePatientOpen(false)}
@@ -2547,7 +2565,7 @@ ${notesHtml || '<p class="empty">No notes recorded for this patient.</p>'}
               <p className="text-sm text-gray-500 dark:text-white/60">
                 Search for the <span className="font-semibold">duplicate</span> patient to merge into{' '}
                 <span className="font-semibold text-gray-700 dark:text-white/80">{patient?.firstName} {patient?.lastName}</span>.
-                The duplicate will be deleted and all their records moved here.
+                Only empty, confirmed duplicate records can be archived. Linked clinical, financial or consent records require administrator reconciliation.
               </p>
 
               {!mergeSource ? (
@@ -2579,7 +2597,7 @@ ${notesHtml || '<p class="empty">No notes recorded for this patient.</p>'}
                 </div>
               ) : (
                 <div className="bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800/40 rounded-xl px-4 py-3 space-y-1">
-                  <p className="text-xs font-semibold text-amber-700 dark:text-amber-400 uppercase tracking-wide">Will be deleted:</p>
+                  <p className="text-xs font-semibold text-amber-700 dark:text-amber-400 uppercase tracking-wide">Will be archived:</p>
                   <p className="text-sm font-bold text-gray-800 dark:text-white">{mergeSource.firstName} {mergeSource.lastName}</p>
                   <p className="text-xs text-gray-500 dark:text-white/50">{mergeSource.phone}{mergeSource.patientId ? ` · ${mergeSource.patientId}` : ''}</p>
                   <button onClick={() => setMergeSource(null)} className="text-xs text-amber-600 dark:text-amber-400 underline mt-1">Change</button>
@@ -2598,7 +2616,7 @@ ${notesHtml || '<p class="empty">No notes recorded for this patient.</p>'}
                   disabled={!mergeSource || mergingPatient}
                   className="flex-1 py-2.5 text-sm font-bold text-white bg-amber-600 hover:bg-amber-700 rounded-xl transition-colors disabled:opacity-40 disabled:cursor-not-allowed flex items-center justify-center gap-2">
                   {mergingPatient ? <Loader2 size={14} className="animate-spin" /> : null}
-                  {mergingPatient ? 'Merging…' : 'Merge & Delete Duplicate'}
+                  {mergingPatient ? 'Merging…' : 'Merge & Archive Duplicate'}
                 </button>
                 <button
                   onClick={() => setMergeOpen(false)}
