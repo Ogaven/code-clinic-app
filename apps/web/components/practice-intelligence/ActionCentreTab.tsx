@@ -14,7 +14,7 @@ const TYPE_META: Record<ActionItem['type'], { label: string; icon: typeof Calend
   SCHEDULE_TREATMENT: { label: 'Schedule treatment', icon: Stethoscope },
   SEND_REMINDER: { label: 'Confirm appointment', icon: BellRing },
   RESCHEDULE_APPOINTMENT: { label: 'Reschedule', icon: Repeat },
-  RECALL_PATIENT: { label: 'Recall', icon: UserRoundSearch },
+  RECALL_PATIENT: { label: 'Routine check-up', icon: UserRoundSearch },
   REBOOK_PATIENT: { label: 'Rebook missed', icon: CalendarX },
 }
 
@@ -118,7 +118,7 @@ function ReviewQueue({ refreshKey, onChanged }: { refreshKey: number; onChanged:
   return (
     <div className="space-y-3">
       {error && <ErrorNote message={error} onRetry={() => void load()} />}
-      {open.length === 0 && <p className="text-xs text-gray-500">No open recommendations. Approve and assign an action to get started.</p>}
+      {open.length === 0 && <p className="text-xs text-gray-500">No open recommendations. Assign an action to a team member to get started.</p>}
       <ul className="space-y-2">
         {open.map(t => (
           <li key={t.id} className="rounded-xl border border-gray-100 p-3 text-xs dark:border-white/10">
@@ -189,7 +189,7 @@ export default function ActionCentreTab({ data, reload, initialFilter = 'ALL' }:
         method: 'POST', body: JSON.stringify({ evidenceKey: item.evidenceKey, title: item.title.slice(0, 200), description, proposedAction: item.type, approve: true, assignedToId: assignee }),
       })
       setSelected(null)
-      setMessage('Approved and assigned. Nothing is sent or changed until staff act on it.')
+      setMessage('Assigned. Nothing is sent or changed until staff act on it.')
       setRefreshKey(k => k + 1)
       reload()
     } catch (e) {
@@ -200,21 +200,25 @@ export default function ActionCentreTab({ data, reload, initialFilter = 'ALL' }:
   const s = data.summary
   return (
     <div className="space-y-4">
+      <section className="rounded-2xl border border-cyan-100 bg-gradient-to-r from-cyan-50 to-indigo-50 p-4 text-sm text-slate-700 dark:border-cyan-500/20 dark:from-cyan-500/10 dark:to-indigo-500/10 dark:text-slate-200">
+        <h2 className="font-bold text-slate-900 dark:text-white">Turn business opportunities into clear staff tasks</h2>
+        <p className="mt-1">Action Centre explains what needs attention, why it matters and which patient or appointment supports it. Management assigns the work; authorized staff still contact patients and make booking changes through the normal clinic workflow. Completion and measurable results appear in Business Impact.</p>
+      </section>
       <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
         <Kpi label="Open slots · 7 days" value={`${s.openSlots}`} sub={`${hours(s.openMinutes)} free`} icon={CalendarClock} />
-        <Kpi label="Patients waiting to schedule treatment" value={compactUgx(s.unscheduledTreatmentUGX)} sub={`${s.unscheduledTreatments} plans`} icon={Stethoscope} />
+        <Kpi label="Treatment plans needing a next step" value={compactUgx(s.unscheduledTreatmentUGX)} sub={`${s.acceptedUnscheduled ?? 0} accepted plans for ${s.acceptedUnscheduledPatients ?? 0} patients · ${s.unscheduledTreatments - (s.acceptedUnscheduled ?? 0)} plans awaiting decisions for ${s.awaitingDecisionPatients ?? 0} patients`} icon={Stethoscope} />
         <Kpi label="Active waitlist" value={`${s.activeWaitlist}`} icon={ListTodo} />
-        <Kpi label="Recall due, not booked" value={`${s.recallWithoutBooking}`} icon={UserRoundSearch} />
+        <Kpi label="Check-ups due, not booked" value={`${s.recallWithoutBooking}`} icon={UserRoundSearch} />
         <Kpi label="Reminders to confirm" value={`${counts.SEND_REMINDER ?? 0}`} sub="Next 48 hours" icon={BellRing} />
         <Kpi label="To reschedule" value={`${counts.RESCHEDULE_APPOINTMENT ?? 0}`} icon={Repeat} tone={(counts.RESCHEDULE_APPOINTMENT ?? 0) ? 'warn' : 'default'} />
       </div>
 
       <div className="flex items-start gap-2 rounded-xl border border-cyan-100 bg-cyan-50/60 p-3 text-xs text-cyan-900 dark:border-cyan-500/20 dark:bg-cyan-500/5 dark:text-cyan-200">
         <ShieldCheck size={16} className="mt-0.5 shrink-0" aria-hidden />
-        <p>Administrators can approve and assign directly. The Action Centre never sends messages, books, moves or cancels appointments by itself. Autonomous actions are switched off.</p>
+        <p>Assigning a recommendation creates a staff task only. It does not contact a patient or create, move or cancel an appointment. Those actions stay with authorized clinic staff.</p>
       </div>
 
-      {selected && <Panel title="Approve and assign recommendation">
+      {selected && <Panel title="Assign recommendation">
         <p className="text-sm font-semibold">{selected.title}</p>
         <label className="mt-2 block text-xs">Assign to
           <select value={assignee} onChange={e => setAssignee(e.target.value)} disabled={busy} className="mt-1 block w-full rounded-lg border bg-transparent p-2">
@@ -224,7 +228,7 @@ export default function ActionCentreTab({ data, reload, initialFilter = 'ALL' }:
         </label>
         <p className="mt-2 text-xs">This assigns a task only. No patient contact or appointment change is performed.</p>
         <div className="mt-3 flex gap-2">
-          <button type="button" disabled={busy || !assignee} onClick={() => void submit(selected)} className="rounded-lg bg-[#1A237E] px-3 py-2 text-xs font-semibold text-white disabled:opacity-50">Confirm approval & assignment</button>
+          <button type="button" disabled={busy || !assignee} onClick={() => void submit(selected)} className="rounded-lg bg-[#1A237E] px-3 py-2 text-xs font-semibold text-white disabled:opacity-50">Assign task</button>
           <button type="button" disabled={busy} onClick={() => setSelected(null)} className="rounded-lg border px-3 py-2 text-xs">Cancel</button>
         </div>
       </Panel>}
@@ -243,7 +247,7 @@ export default function ActionCentreTab({ data, reload, initialFilter = 'ALL' }:
             <ul className="space-y-2.5">{items.map(item => <ActionCard key={item.evidenceKey} item={item} onSubmit={i => void prepare(i)} busy={busy} />)}</ul>
           )}
         </div>
-        <Panel title="Approval and assignment" icon={ClipboardCheck} className="h-fit">
+        <Panel title="Assigned work and outcomes" icon={ClipboardCheck} className="h-fit">
           <ReviewQueue refreshKey={refreshKey} onChanged={reload} />
         </Panel>
       </div>

@@ -56,7 +56,7 @@ export function periodFor(intent: AdvisorIntent, question: string): PeriodKey {
 export const SUGGESTED_QUESTIONS = [
   'How did we perform yesterday?',
   "Are we on track to achieve this month's goal?",
-  'Why are we below our production target?',
+  'Why are we below our completed treatment value goal?',
   "How can we make better use of our dentists' time?",
   'Which opportunities should our team focus on today?',
   'What value has Practice Intelligence delivered this month?',
@@ -150,7 +150,7 @@ export function answerDeterministic(intent: AdvisorIntent, ctx: {
       else answer.push(`Completed treatment value is ${ugxText(b.production.approvedUGX)} against a goal of ${ugxText(b.goal.businessUGX)}. These factors are associated with the gap. They are evidence-backed associations, not proven causes:`)
       const factors: string[] = []
       if (b.production.completedVisitsWithoutEntry > 0) factors.push(`${b.production.completedVisitsWithoutEntry} completed visits have no treatment records, so delivered work is missing from the figures.`)
-      if (b.production.pendingCount > 0) factors.push(`${b.production.pendingCount} treatment records (${ugxText(b.production.pendingUGX)}) are waiting for approval.`)
+        if (b.production.pendingCount > 0) factors.push(`${b.production.pendingCount} older treatment records (${ugxText(b.production.pendingUGX)}) still need review.`)
       if (b.capacity.utilisationPercent !== null && b.capacity.utilisationPercent < 75) factors.push(`Only ${b.capacity.utilisationPercent}% of available dentist time was booked.`)
       if (b.capacity.lostToAbsenceMinutes >= 120) factors.push(`${h(b.capacity.lostToAbsenceMinutes)} of normal dentist time was unavailable (absences, blocked time or closures).`)
       if (b.attendance.noShows > 0) factors.push(`${b.attendance.noShows} patients missed appointments.`)
@@ -225,10 +225,10 @@ export function answerDeterministic(intent: AdvisorIntent, ctx: {
         `This month, ${i.activity.recommendationsCreated} recommendations were raised, ${i.activity.approved} approved and ${i.activity.completed} completed.`,
         `Directly linked outcomes: ${a.treatmentsBooked} unscheduled treatments booked, ${a.slotsFilled} open slots filled (${a.hoursFilled} h), ${a.patientsReactivated} patients reactivated, ${a.appointmentsRecovered} missed or at-risk appointments recovered, and ${a.remindedAttended} reminded patients who attended.`,
         `Approved treatment value delivered after these recommendations: ${ugxText(a.deliveredValueUGX)}.`,
-        a.collectedUGX === null ? 'Collections cannot be linked yet because payments are not recorded in Code Clinic.' : `Payments collected on those visits: ${ugxText(a.collectedUGX)}.`,
+        a.collectedUGX === null ? 'Payments received cannot be linked yet because payment records are not captured in Code Clinic.' : `Payments received for those visits: ${ugxText(a.collectedUGX)}.`,
         `Open recommendations carry ${ugxText(i.potential.openRecommendationValueUGX)} of potential treatment value. This is not earned revenue.`,
       ]
-      return { intent, period, answer, figures: [{ label: 'Delivered value (approved)', value: ugxText(a.deliveredValueUGX) }, { label: 'Hours filled', value: `${a.hoursFilled} h` }], links: [{ label: 'Intelligence Impact', section: 'impact', period: 'month' }], basis: 'CLINIC_RECORDS' }
+      return { intent, period, answer, figures: [{ label: 'Completed Treatment Value', value: ugxText(a.deliveredValueUGX) }, { label: 'Available dentist time filled', value: `${a.hoursFilled} h` }], links: [{ label: 'Business Impact', section: 'impact', period: 'month' }], basis: 'CLINIC_RECORDS' }
     }
     default:
       return null

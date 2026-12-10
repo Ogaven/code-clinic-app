@@ -22,7 +22,7 @@ interface NavGroup { label?: string; items: NavItem[] }
 const PATIENTS_SUB: NavItem[] = [
   { label: 'Patient Directory', href: '/patients', icon: Users },
   { label: 'Walk-in QR', href: '/patients/walk-in', icon: ClipboardList },
-  { label: 'Recall Worklist', href: '/crm/recall', icon: CalendarClock },
+  { label: 'Check-up Worklist', href: '/crm/recall', icon: CalendarClock },
   { label: 'Recare Calls Tracker', href: '/patients/recare', icon: PhoneCall },
 ]
 

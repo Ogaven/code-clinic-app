@@ -140,23 +140,36 @@ export function computeForecasts(input: {
   }
   const backtestMae = backtest.length ? backtest.reduce((s, b) => s + Math.abs(b.predicted - b.actual), 0) / backtest.length : null
   const backtestCoverage = backtest.length ? backtest.filter(b => b.actual >= b.low && b.actual <= b.high).length / backtest.length : null
+  const meanActual = backtest.length ? backtest.reduce((s, b) => s + b.actual, 0) / backtest.length : 0
+  // A forecast that fails its own historical check must not be presented as a
+  // dependable business number. Same-week bookings are a known source of
+  // error because the historical test uses only bookings known at each week's
+  // start, matching what management would actually have known then.
+  const validationReliable = backtest.length >= 3 && backtestMae !== null && backtestCoverage !== null &&
+    backtestMae <= Math.max(15, meanActual * 0.3) && backtestCoverage >= 0.5
+  const validationMessage = !backtest.length
+    ? 'There are not enough completed weeks to test this forecast.'
+    : validationReliable
+      ? 'Recent historical checks are within the reliability limits.'
+      : `This forecast is not reliable enough for planning yet. Across ${backtest.length} completed weeks it missed by ${Math.round(backtestMae ?? 0)} visits on average, and the displayed range contained the actual result ${Math.round((backtestCoverage ?? 0) * 100)}% of the time.`
 
   const attendance = attendanceReadiness.ready ? (() => {
     const p = predictWeek(bookedFeatures, history, walkInsPerWeek)
     return {
       expected: Math.round(p.expected), low: Math.round(p.low), high: Math.round(p.high),
       bookedAppointments: nextWeek.length, historicalShowRatePercent: Math.round(p.showRate * 1000) / 10,
-      method: 'Sum of each booking’s historical show probability (grouped by confirmation and prior no-shows) plus average weekly walk-ins; 80% range from binomial and walk-in variance.',
+      method: 'Expected attendance from appointments already booked, recent attendance for similar bookings, and the recent weekly average for walk-ins. The range shows uncertainty; it is not a promise.',
     }
   })() : null
 
-  // ── Expected clinical production ─────────────────────────────────────────
+  // ── Expected completed treatment value ───────────────────────────────────
   const productionWeeks = input.productionByWeek.filter(v => v !== 0).length
   const productionVisits = input.attendedVisitsByWeek.reduce((s, v) => s + v, 0)
   const productionReadiness = readiness([
-    ['Weeks with approved clinical production', productionWeeks, READINESS.productionWeeks],
+    ['Weeks with completed treatment values', productionWeeks, READINESS.productionWeeks],
     ['Attended visits in the same weeks', productionVisits, READINESS.productionVisits],
     ['Attendance forecast available', attendance ? 1 : 0, 1],
+    ['Attendance forecast passed historical checks', validationReliable ? 1 : 0, 1],
   ])
   const production = productionReadiness.ready && attendance ? (() => {
     const perVisit = input.productionByWeek.map((v, i) => input.attendedVisitsByWeek[i] > 0 ? v / input.attendedVisitsByWeek[i] : null)
@@ -168,7 +181,7 @@ export function computeForecasts(input: {
       lowUGX: Math.max(0, Math.round((mean - Z80 * sd) * attendance.low)),
       highUGX: Math.round((mean + Z80 * sd) * attendance.high),
       perVisitUGX: Math.round(mean),
-      method: 'Expected attendance × historical approved production per attended visit.',
+      method: 'Expected attendance multiplied by the recent average completed treatment value per attended visit.',
     }
   })() : null
 
@@ -233,12 +246,12 @@ export function computeForecasts(input: {
 
   return {
     generatedAt: input.now.toISOString(),
-    attendance: { readiness: attendanceReadiness, forecast: attendance, backtest, backtestMae, backtestCoveragePercent: backtestCoverage === null ? null : Math.round(backtestCoverage * 100) },
+    attendance: { readiness: attendanceReadiness, forecast: attendance, backtest, backtestMae, backtestCoveragePercent: backtestCoverage === null ? null : Math.round(backtestCoverage * 100), validationReliable, validationMessage },
     production: { readiness: productionReadiness, forecast: production },
     noShowRisk: { readiness: noShowReadiness, items: noShowRisks, overallRatePercent: Math.round(overall * 1000) / 10 },
     overrunRisk: { readiness: overrunReadiness, items: overrunRisks },
     gaps: {
-      method: 'Known free time in the next 14 days: effective dentist schedules minus breaks, blocked time and live bookings. This is calculated, not predicted.',
+      method: 'Known available dentist time in the next 14 days after subtracting breaks, blocked time and current appointments. This is calculated from the diary, not predicted.',
       totalMinutes: input.gaps.reduce((s, g) => s + g.minutes, 0),
       items: input.gaps.slice(0, 60),
     },

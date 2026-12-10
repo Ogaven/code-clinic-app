@@ -35,6 +35,7 @@ export function CompactBriefingCard({ data, period, loading, onPeriodChange, onR
   const [more, setMore] = useState(false)
   const pct = data?.hero.percentOfGoal ?? null
   const gap = data?.hero.gapUGX ?? null
+  const treatmentValueIncomplete = data?.hero.kind === 'production' && data.production.status === 'INCOMPLETE'
   return (
     <section aria-label="Briefing" className="pi-hero relative overflow-hidden rounded-3xl p-4 text-white shadow-[0_14px_40px_-22px_rgba(7,15,51,0.8)] ring-1 ring-white/10 sm:p-5">
       <div className="pointer-events-none absolute -right-16 -top-20 h-52 w-52 rounded-full bg-cyan-300/20 blur-3xl" aria-hidden />
@@ -64,13 +65,13 @@ export function CompactBriefingCard({ data, period, loading, onPeriodChange, onR
           </div>
           <div className="rounded-2xl bg-white/[0.08] p-3 ring-1 ring-white/15">
             <p className="text-[10.5px] font-bold uppercase tracking-[0.12em] text-cyan-200">{data.hero.label}</p>
-            <p className="mt-0.5 text-[26px] font-black leading-none tabular-nums"><span className="mr-1 text-sm font-bold text-white/70">UGX</span>{data.hero.kind === 'production' && data.production.status === 'INCOMPLETE' && data.hero.valueUGX === 0 ? 'Unavailable' : n(Math.round(data.hero.valueUGX))}</p>
-            {data.hero.goalUGX && !(data.hero.kind === 'production' && data.production.status === 'INCOMPLETE' && data.hero.valueUGX === 0) ? (
+            <p className="mt-0.5 text-[26px] font-black leading-none tabular-nums">{treatmentValueIncomplete ? 'Not confirmed' : <><span className="mr-1 text-sm font-bold text-white/70">UGX</span>{n(Math.round(data.hero.valueUGX))}</>}</p>
+            {data.hero.goalUGX && !treatmentValueIncomplete ? (
               <>
                 <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-white/15"><div className={cn('h-full rounded-full', (pct ?? 0) >= 100 ? 'bg-gradient-to-r from-emerald-300 to-lime-300' : 'bg-gradient-to-r from-cyan-300 to-sky-200')} style={{ width: `${Math.min(100, Math.max(2, pct ?? 0))}%` }} /></div>
                 <p className="mt-1 flex justify-between text-[11px] text-white/80"><span>{pct ?? 0}% of {ugx(data.hero.goalUGX)}</span><span className={cn('font-semibold', gap !== null && gap > 0 ? 'text-amber-200' : 'text-emerald-200')}>{gap === null ? '' : gap > 0 ? `${compactUgx(gap)} ${data.hero.kind === 'scheduled' ? 'more to book' : 'to go'}` : `${compactUgx(-gap)} above`}</span></p>
               </>
-            ) : <p className="mt-1 text-[11px] text-white/70">No goal set for this period</p>}
+            ) : <p className="mt-1 text-[11px] text-white/70">{treatmentValueIncomplete ? `Goal comparison is paused until ${data.production.pendingCount + data.production.completedVisitsWithoutEntry} incomplete treatment record${data.production.pendingCount + data.production.completedVisitsWithoutEntry === 1 ? '' : 's'} are resolved.` : 'No goal set for this period'}</p>}
           </div>
         </div>
       )}
@@ -188,13 +189,13 @@ export function ExecutiveAnalytics({ data, onOpen }: { data: Briefing; onOpen: O
         <KpiCard label={past ? 'Unbooked dentist time' : 'Open dentist time'} icon={Clock} gradient="from-amber-400 to-orange-500" onClick={go('scheduling')}
           value={hrs(open)} sub={b.capacity.utilisationPercent !== null ? <>{b.capacity.utilisationPercent}% of {hrs(b.capacity.availableMinutes)} available is booked</> : 'No schedule data'} />
         <KpiCard label="Ready to schedule" icon={CalendarClock} gradient="from-green-400 to-emerald-600" onClick={go('scheduling')}
-          value={n(b.unscheduled.acceptedCount)} sub={<>Accepted treatment with no appointment · {compactUgx(b.unscheduled.acceptedUGX)}</>} />
+          value={n(b.unscheduled.acceptedCount)} sub={<>{n(b.unscheduled.acceptedPatientCount)} unique patients · {compactUgx(b.unscheduled.acceptedUGX)}</>} />
         <KpiCard label="Awaiting decision" icon={Hourglass} gradient="from-violet-500 to-fuchsia-500" onClick={go('actions')}
-          value={n(b.unscheduled.plannedCount)} sub={<>Presented plans · {compactUgx(b.unscheduled.plannedUGX)}{b.unscheduled.onHoldCount ? ` · ${b.unscheduled.onHoldCount} with agreed later date` : ''}</>} />
+          value={n(b.unscheduled.plannedCount)} sub={<>{n(b.unscheduled.plannedPatientCount)} unique patients · {compactUgx(b.unscheduled.plannedUGX)}{b.unscheduled.onHoldCount ? ` · ${b.unscheduled.onHoldCount} with agreed later date` : ''}</>} />
         <KpiCard label="Patient satisfaction" icon={HeartHandshake} gradient="from-rose-400 to-pink-500" onClick={go('experience')}
           value={b.satisfaction.averageRating === null ? '—' : `${b.satisfaction.averageRating.toFixed(1)}/5`}
           sub={b.satisfaction.responses ? <>{b.satisfaction.responses} ratings{b.satisfaction.lowRatings ? ` · ${b.satisfaction.lowRatings} at 3 or below` : ''}</> : 'No ratings in this period'} />
-        <KpiCard label="Collections" icon={Wallet} gradient="from-yellow-400 to-amber-500" onClick={go('financial')}
+        <KpiCard label="Payments received" icon={Wallet} gradient="from-yellow-400 to-amber-500" onClick={go('financial')}
           value={b.collections.recorded ? compactUgx(b.collections.collectedUGX) : 'Not recorded'}
           sub={b.collections.recorded ? <>{compactUgx(b.collections.outstandingUGX)} outstanding on invoices</> : 'Payments are not captured in Code Clinic yet'} />
       </div>
@@ -249,7 +250,7 @@ export function ExecutiveAnalytics({ data, onOpen }: { data: Briefing; onOpen: O
           <p className="mt-1 text-[11px] text-gray-500 dark:text-slate-400">Booked time is diary time. Measured treatment time is in Dentist Performance.</p>
         </ChartCard>
 
-        <ChartCard title="Treatment waiting to be scheduled" icon={HandCoins} className="xl:col-span-2" action={<button type="button" onClick={go('scheduling')} className="text-xs font-semibold text-cyan-700 dark:text-cyan-300">Smart Scheduling →</button>}>
+        <ChartCard title="Treatment plans waiting for the next step" icon={HandCoins} className="xl:col-span-2" action={<button type="button" onClick={go('scheduling')} className="text-xs font-semibold text-cyan-700 dark:text-cyan-300">Smart Scheduling →</button>}>
           <div className="h-44">
             <ResponsiveContainer>
               <BarChart data={pipeline} layout="vertical" margin={{ top: 0, right: 16, left: 0, bottom: 0 }}>

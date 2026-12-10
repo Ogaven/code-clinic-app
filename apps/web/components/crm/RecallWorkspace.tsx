@@ -41,18 +41,18 @@ export default function RecallWorkspace({ patientHref }: { patientHref: (id: str
   return (
     <div className="space-y-4">
       <div>
-        <h1 className="text-xl font-extrabold text-gray-800 dark:text-white flex items-center gap-2"><CalendarClock size={20} className="text-blue-500" /> Recall</h1>
-        <p className="text-sm text-gray-500 dark:text-white/50">Daily staff worklist of patients due or overdue for recall. Review each patient's clinical history and recall eligibility before contacting them.</p>
+        <h1 className="text-xl font-extrabold text-gray-800 dark:text-white flex items-center gap-2"><CalendarClock size={20} className="text-blue-500" /> Routine Dental Check-ups</h1>
+        <p className="text-sm text-gray-500 dark:text-white/50">Daily staff worklist of patients who may be due or overdue for a routine dental check-up. Review each patient’s history and recorded check-up interval before contacting them.</p>
       </div>
 
       <p className="flex items-start gap-1.5 text-[11px] text-gray-400 dark:text-white/30">
         <Info size={13} className="mt-0.5 flex-shrink-0" />
-        This is a status view, not a messaging tool — no reminder is sent from this page. Patients tagged "ESTIMATED" have no confirmed recall interval on file; their status is a read-time estimate from their last completed visit against a default 6-month cadence, not a precise figure.
+        This is a status view, not a messaging tool — no reminder is sent from this page. Patients marked "ESTIMATED" have no confirmed check-up interval on file; their date is only an estimate based on the last completed visit and a six-month guide.
       </p>
 
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-blue-100 bg-blue-50/60 px-4 py-3 dark:border-blue-400/20 dark:bg-blue-400/5">
         <div>
-          <p className="text-sm font-bold text-gray-800 dark:text-white">Today's recall review worklist: {dueCount} patients</p>
+          <p className="text-sm font-bold text-gray-800 dark:text-white">Today’s check-up review worklist: {dueCount} patients</p>
           <p className="text-xs text-gray-500 dark:text-white/50">{estimatedCount} estimated dates require staff confirmation. Internal review only — no messages are sent automatically.{updatedAt ? ` Last refreshed ${updatedAt.toLocaleTimeString('en-GB', { timeZone: 'Africa/Kampala', hour: '2-digit', minute: '2-digit' })} EAT.` : ''}</p>
         </div>
         <button type="button" disabled={loading} onClick={() => { setLoading(true); setRefreshKey(key => key + 1) }} className="inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-white px-3 py-2 text-xs font-semibold text-blue-700 disabled:opacity-50 dark:border-blue-400/20 dark:bg-white/10 dark:text-blue-300"><RefreshCw size={13} /> Refresh worklist</button>
@@ -62,7 +62,7 @@ export default function RecallWorkspace({ patientHref }: { patientHref: (id: str
         <p className="text-sm text-gray-400 dark:text-white/40">Loading…</p>
       ) : !buckets || buckets.every(b => b.count === 0) ? (
         <div className="rounded-2xl border border-gray-100 dark:border-white/10 bg-white dark:bg-white/5 p-10 text-center">
-          <p className="text-sm text-gray-400 dark:text-white/40">No patients are currently due or overdue for recall.</p>
+          <p className="text-sm text-gray-400 dark:text-white/40">No patients are currently confirmed as due or overdue for a routine check-up.</p>
         </div>
       ) : (
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
@@ -88,10 +88,10 @@ export default function RecallWorkspace({ patientHref }: { patientHref: (id: str
                   <span className="font-semibold text-gray-700 dark:text-white/80 flex items-center gap-1.5">
                     {p.firstName} {p.lastName}
                     {p.estimated && (
-                      <span title="No recall interval set — estimated from a default 6-month checkup cadence against their last completed appointment." className="px-1.5 py-0.5 rounded-full text-[9px] font-bold bg-gray-100 text-gray-500 dark:bg-white/10 dark:text-white/50">ESTIMATED</span>
+                      <span title="No check-up interval is recorded — estimated from a six-month guide and the last completed appointment." className="px-1.5 py-0.5 rounded-full text-[9px] font-bold bg-gray-100 text-gray-500 dark:bg-white/10 dark:text-white/50">ESTIMATED</span>
                     )}
                   </span>
-                  <span className="text-xs text-gray-400">{p.phone}{p.recallInterval ? ` · ${p.recallInterval.replace('_', ' ').toLowerCase()}` : ''}{p.dueAt ? ` · Recall due ${new Date(p.dueAt).toLocaleDateString('en-GB', { timeZone: 'Africa/Kampala', day: '2-digit', month: 'short', year: 'numeric' })}` : ''}</span>
+                  <span className="text-xs text-gray-400">{p.phone}{p.recallInterval ? ` · ${p.recallInterval.replace('_', ' ').toLowerCase()}` : ''}{p.dueAt ? ` · Check-up due ${new Date(p.dueAt).toLocaleDateString('en-GB', { timeZone: 'Africa/Kampala', day: '2-digit', month: 'short', year: 'numeric' })}` : ''}</span>
                 </a>
               ))}
             </div>

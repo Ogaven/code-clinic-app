@@ -162,13 +162,13 @@ export async function loadFinancial(db: Db, startDate: string, endDate: string, 
     trend: [...months.values()].sort((a, b) => a.month.localeCompare(b.month)).map(m => ({ ...m, collectedUGX: collections.recorded ? m.collectedUGX : null })),
     definitions: [
       { term: 'Scheduled treatment value', meaning: 'Treatment booked in the diary. Not yet delivered. Shown in the briefing.' },
-      { term: 'Approved production', meaning: 'Treatment delivered and approved by a second administrator. The main measure of clinical output.' },
+      { term: 'Completed Treatment Value', meaning: 'The value of treatment the clinic has recorded as completed. Corrections remain auditable.' },
       { term: 'Invoiced', meaning: 'Invoices raised in the period. Invoice date can differ from the treatment date.' },
       { term: 'Collected', meaning: 'Payments actually recorded against invoices. Shown only when payments are recorded in Code Clinic.' },
       { term: 'Outstanding', meaning: 'Unpaid balance on sent, unpaid, partly paid and overdue invoices (all dates).' },
     ],
     collectionsExplanation: collections.recorded ? null
-      : 'No payment records exist in Code Clinic yet. Checkout asks for a payment method, but the invoice is saved as a draft and no payment is recorded. Payments would only arrive through QuickBooks, which is not connected. Collections are therefore not shown rather than shown as zero. A billing decision is needed to start recording payments.',
+      : 'No payment records exist in Code Clinic yet. Checkout asks for a payment method, but the invoice is saved as a draft and no payment is recorded. Payments would only arrive through QuickBooks, which is not connected. Payments Received is therefore shown as unavailable instead of zero. A billing decision is needed to start recording payments.',
   }
 }
 
@@ -220,8 +220,8 @@ export async function loadGrowth(db: Db, startDate: string, endDate: string, now
   const [newPatients, bySource, recall, recallNoBooking, leads, seen, firstVisits] = await Promise.all([
     db.patient.count({ where: { createdAt: { gte: start, lt: end } } }),
     db.patient.groupBy({ by: ['crmReferralSource'], where: { createdAt: { gte: start, lt: end } }, _count: { _all: true } }),
-    db.patient.groupBy({ by: ['recallStatus'], where: { isActive: true }, _count: { _all: true } }),
-    db.patient.count({ where: { isActive: true, recallStatus: { in: ['DUE', 'OVERDUE_30', 'OVERDUE_90', 'OVERDUE_180_PLUS'] }, appointments: { none: { startAt: { gte: now }, status: { notIn: ['CANCELLED', 'CANCELLED_RESCHEDULED', 'RESCHEDULED', 'NO_SHOW', 'IMPORTED'] } } } } }),
+    db.patient.groupBy({ by: ['recallStatus', 'recallInterval'], where: { isActive: true }, _count: { _all: true } }),
+    db.patient.count({ where: { isActive: true, recallInterval: { not: null }, recallStatus: { in: ['DUE', 'OVERDUE_30', 'OVERDUE_90', 'OVERDUE_180_PLUS'] }, appointments: { none: { startAt: { gte: now }, status: { notIn: ['CANCELLED', 'CANCELLED_RESCHEDULED', 'RESCHEDULED', 'NO_SHOW', 'IMPORTED'] } } } } }),
     db.lead.groupBy({ by: ['status'], where: { createdAt: { gte: start, lt: end } }, _count: { _all: true } }),
     db.appointment.findMany({
       where: { startAt: { gte: start, lt: end }, status: { in: ['ARRIVED', 'CHECKED_IN', 'WAITING', 'IN_OPERATORY', 'IN_CHAIR', 'WITH_PROVIDER', 'IN_PROGRESS', 'SESSION_COMPLETE', 'READY_CHECKOUT', 'CHECKOUT', 'COMPLETED', 'DEPARTED'] } },
@@ -242,7 +242,14 @@ export async function loadGrowth(db: Db, startDate: string, endDate: string, now
     patientsSeen: seen.length,
     firstVisits: firstVisitCount,
     returningPatientsSeen: Math.max(0, seen.length - firstVisitCount),
-    recall: Object.fromEntries(recall.map(r => [r.recallStatus, r._count._all])),
+    recall: recall.reduce<Record<string, number>>((out, r) => {
+      // The historical default is NOT_DUE even when no check-up interval was
+      // ever recorded. Keep those patients separate so missing information is
+      // never presented as a confirmed "not due" result.
+      const key = r.recallInterval === null ? 'CHECKUP_INFORMATION_MISSING' : r.recallStatus
+      out[key] = (out[key] ?? 0) + r._count._all
+      return out
+    }, {}),
     recallDueWithoutBooking: recallNoBooking,
     leads: { total: leads.reduce((s, l) => s + l._count._all, 0), byStatus: Object.fromEntries(leads.map(l => [l.status, l._count._all])) },
   }
@@ -274,7 +281,7 @@ export async function loadDentistPerformance(db: Db, startDate: string, endDate:
     })),
     fairness: [
       'Figures are adjusted for each dentist’s own available hours. Approved leave and blocked time reduce availability, not performance.',
-      'Production per available hour reflects case mix and procedure complexity. It is not a measure of clinical quality.',
+      'Completed treatment value per available hour reflects case mix and procedure complexity. It is not a measure of clinical quality.',
       'Measured treatment time uses seating and completion times only where both were recorded.',
     ],
   }

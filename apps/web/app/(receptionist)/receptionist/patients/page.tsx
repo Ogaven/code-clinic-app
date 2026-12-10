@@ -40,7 +40,7 @@ const toProperCase = (str: string) => str.trim().toLowerCase().replace(/\b\w/g, 
 const STATUS_BADGES: Record<string, { label: string; pill: string }> = {
   UPCOMING:      { label: 'Upcoming',    pill: 'bg-blue-100 dark:bg-blue-900/30 text-blue-600 dark:text-blue-400' },
   ACTIVE:        { label: 'Active',      pill: 'bg-emerald-100 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-400' },
-  DUE_RECALL:    { label: 'Due Recall',  pill: 'bg-amber-100 dark:bg-amber-900/30 text-amber-700 dark:text-amber-400' },
+  DUE_RECALL:    { label: 'Check-up Due',  pill: 'bg-amber-100 dark:bg-amber-900/30 text-amber-700 dark:text-amber-400' },
   LAPSED:        { label: 'Lapsed',      pill: 'bg-orange-100 dark:bg-orange-900/30 text-orange-700 dark:text-orange-400' },
   DORMANT:       { label: 'Dormant',     pill: 'bg-red-100 dark:bg-red-900/30 text-red-700 dark:text-red-400' },
   BALANCE_OWING: { label: 'Balance Due', pill: 'bg-rose-100 dark:bg-rose-900/30 text-rose-700 dark:text-rose-400' },

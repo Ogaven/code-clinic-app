@@ -143,8 +143,8 @@ export function GrowthTab({ range, onOpen }: { range: Range; onOpen: OpenSection
   const { data, error, reload } = useLoad<GrowthPayload>(`/practice-intelligence/growth?${rq(range)}`)
   if (error) return <ErrorNote message={error} onRetry={reload} />
   if (!data) return <Loading />
-  const recallOrder = ['NOT_DUE', 'DUE', 'OVERDUE_30', 'OVERDUE_90', 'OVERDUE_180_PLUS']
-  const recallLabel: Record<string, string> = { NOT_DUE: 'Not due', DUE: 'Due', OVERDUE_30: 'Overdue 30+ days', OVERDUE_90: 'Overdue 90+ days', OVERDUE_180_PLUS: 'Lapsed 180+ days' }
+  const recallOrder = ['CHECKUP_INFORMATION_MISSING', 'NOT_DUE', 'DUE', 'OVERDUE_30', 'OVERDUE_90', 'OVERDUE_180_PLUS']
+  const recallLabel: Record<string, string> = { CHECKUP_INFORMATION_MISSING: 'Check-up information not recorded', NOT_DUE: 'Check-up not due', DUE: 'Check-up due', OVERDUE_30: 'Check-up overdue 30+ days', OVERDUE_90: 'Check-up overdue 90+ days', OVERDUE_180_PLUS: 'Check-up overdue 180+ days' }
   const recallTotal = recallOrder.reduce((s, k) => s + (data.recall[k] ?? 0), 0)
   return (
     <div className="space-y-4">
@@ -153,7 +153,7 @@ export function GrowthTab({ range, onOpen }: { range: Range; onOpen: OpenSection
         <Kpi label="Patients seen" value={String(data.patientsSeen)} icon={UserCheck} />
         <Kpi label="First visits" value={String(data.firstVisits)} sub="First attended visit in period" icon={Sparkles} />
         <Kpi label="Returning patients" value={String(data.returningPatientsSeen)} icon={History} />
-        <Kpi label="Recall due, not booked" value={String(data.recallDueWithoutBooking)} icon={CalendarDays} tone={data.recallDueWithoutBooking ? 'warn' : 'default'} onClick={() => onOpen('actions')} />
+        <Kpi label="Check-ups due, not booked" value={String(data.recallDueWithoutBooking)} icon={CalendarDays} tone={data.recallDueWithoutBooking ? 'warn' : 'default'} onClick={() => onOpen('actions')} />
       </div>
       <div className="grid gap-4 xl:grid-cols-3">
         <Panel title="Where new patients came from" icon={TrendingUp}>
@@ -166,11 +166,11 @@ export function GrowthTab({ range, onOpen }: { range: Range; onOpen: OpenSection
             ))}</ul>
           )}
         </Panel>
-        <Panel title="Recall status (active patients)" icon={CalendarDays}>
+        <Panel title="Routine check-up information (active patients)" icon={CalendarDays}>
           <ul className="space-y-2 text-xs">{recallOrder.map(k => (
             <li key={k}>
               <div className="flex justify-between"><span>{recallLabel[k]}</span><span className="font-semibold">{(data.recall[k] ?? 0).toLocaleString()}</span></div>
-              <Progress value={((data.recall[k] ?? 0) / Math.max(1, recallTotal)) * 100} className="mt-1" tone={k.startsWith('OVERDUE') ? 'warn' : 'default'} />
+              <Progress value={((data.recall[k] ?? 0) / Math.max(1, recallTotal)) * 100} className="mt-1" tone={k.startsWith('OVERDUE') || k === 'CHECKUP_INFORMATION_MISSING' ? 'warn' : 'default'} />
             </li>
           ))}</ul>
         </Panel>
@@ -179,7 +179,7 @@ export function GrowthTab({ range, onOpen }: { range: Range; onOpen: OpenSection
           <ul className="mt-2 space-y-1 text-xs">{Object.entries(data.leads.byStatus).map(([k, v]) => <li key={k} className="flex justify-between"><span>{SOURCE_LABEL(k)}</span><span className="font-semibold">{v}</span></li>)}</ul>
         </Panel>
       </div>
-      <Explainer><p>Retention work uses the existing CRM and recall workflows. Suggested recalls and rebookings appear in Smart Scheduling and the Action Centre, and staff approval is needed before anyone contacts a patient.</p></Explainer>
+      <Explainer><p>New patient registrations count profiles created in this period. First visits count patients whose first recorded attended appointment occurred in this period; the two figures need not match. Patients without a recorded check-up interval are shown separately. Suggested check-ups and rebookings appear in Smart Scheduling and Action Centre, and authorized staff decide whether to contact each patient.</p></Explainer>
     </div>
   )
 }
@@ -193,15 +193,15 @@ export function FinancialTab({ range }: { range: Range }) {
   return (
     <div className="space-y-4">
       <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-5">
-        <Kpi label="Value of completed treatments" value={compactUgx(data.approvedProductionUGX)} sub={`${data.approvedEntries} entries`} icon={BadgeCheck} tone="good" />
-        <Kpi label="Awaiting approval" value={compactUgx(data.pendingProductionUGX)} sub={`${data.pendingEntries} entries`} icon={Clock} tone={data.pendingEntries ? 'warn' : 'default'} />
+        <Kpi label="Completed Treatment Value" value={compactUgx(data.approvedProductionUGX)} sub={`${data.approvedEntries} completed treatment records`} icon={BadgeCheck} tone="good" />
+        <Kpi label="Older records to review" value={compactUgx(data.pendingProductionUGX)} sub={`${data.pendingEntries} created before direct recording`} icon={Clock} tone={data.pendingEntries ? 'warn' : 'default'} />
         <Kpi label="Invoiced" value={compactUgx(data.invoicedUGX)} sub={`${data.invoices} invoices`} icon={FileText} />
-        <Kpi label="Collected" value={data.collectedUGX === null ? 'Not recorded' : compactUgx(data.collectedUGX)} sub={data.collectionsRecorded ? `${data.payments} payments` : 'No payment records in app'} icon={Wallet} tone={data.collectionsRecorded ? 'default' : 'warn'} />
+        <Kpi label="Payments received" value={data.collectedUGX === null ? 'Not recorded' : compactUgx(data.collectedUGX)} sub={data.collectionsRecorded ? `${data.payments} payments` : 'No payment records in app'} icon={Wallet} tone={data.collectionsRecorded ? 'default' : 'warn'} />
         <Kpi label="Outstanding balances" value={compactUgx(data.outstandingUGX)} sub={`${data.outstandingInvoices} open invoices`} icon={Landmark} />
       </div>
       {data.collectionsExplanation && (
         <div className="rounded-xl border border-dashed border-amber-300 bg-amber-50/60 p-3 text-xs text-amber-900 dark:border-amber-500/30 dark:bg-amber-500/5 dark:text-amber-100" role="note">
-          <p className="font-semibold">Why collections are not shown</p>
+          <p className="font-semibold">Why Payments Received is not shown</p>
           <p className="mt-1">{data.collectionsExplanation}</p>
         </div>
       )}
@@ -217,7 +217,7 @@ export function FinancialTab({ range }: { range: Range }) {
                 <Legend wrapperStyle={{ fontSize: 11 }} />
                 <Bar dataKey="approvedUGX" name="Value of completed treatments" fill="#1A237E" radius={[4, 4, 0, 0]} isAnimationActive={false} />
                 <Bar dataKey="invoicedUGX" name="Invoiced" fill="#29ABE2" radius={[4, 4, 0, 0]} isAnimationActive={false} />
-                {data.collectionsRecorded && <Line dataKey="collectedUGX" name="Collected" stroke="#10b981" strokeWidth={2} dot={false} isAnimationActive={false} />}
+                {data.collectionsRecorded && <Line dataKey="collectedUGX" name="Payments received" stroke="#10b981" strokeWidth={2} dot={false} isAnimationActive={false} />}
               </ComposedChart>
             </ResponsiveContainer>
           </div>
@@ -338,7 +338,16 @@ export function ImpactTab({ month, onMonthChange }: { month: string; onMonthChan
       <div className="relative overflow-hidden rounded-2xl p-5 text-white shadow-sm pi-hero">
         <p className="text-[11px] font-bold uppercase tracking-[0.14em] text-cyan-200">Verified value · {data.month}</p>
         <p className="mt-1 text-3xl font-black tabular-nums sm:text-4xl">{ugx(a.deliveredValueUGX)}</p>
-        <p className="mt-1 max-w-2xl text-sm text-white/85">Approved treatment delivered after Practice Intelligence recommendations, from {a.deliveredEntries} production {a.deliveredEntries === 1 ? 'entry' : 'entries'}. {a.collectedUGX === null ? 'Collections cannot be linked until payments are recorded in Code Clinic.' : `Payments collected on those visits: ${ugx(a.collectedUGX)}.`}</p>
+        <p className="mt-1 max-w-2xl text-sm text-white/85">Completed Treatment Value linked to Practice Intelligence recommendations, from {a.deliveredEntries} completed treatment {a.deliveredEntries === 1 ? 'record' : 'records'}. {a.collectedUGX === null ? 'Payments received cannot be linked until payment records are captured in Code Clinic.' : `Payments received for those visits: ${ugx(a.collectedUGX)}.`}</p>
+      </div>
+      <div className="rounded-xl border border-slate-200 bg-white p-3 text-xs text-slate-700 dark:border-white/10 dark:bg-white/5 dark:text-slate-200" role="status">
+        {data.activity.recommendationsCreated === 0
+          ? 'No recommendations were created in this month, so there is no activity to measure.'
+          : data.activity.completed === 0
+            ? `${data.activity.recommendationsCreated} recommendations were created, but no assigned task has been completed yet.`
+            : data.outcomes.length === 0
+              ? `${data.activity.completed} staff task${data.activity.completed === 1 ? ' was' : 's were'} completed, but no booking, attendance or completed treatment has yet been safely linked to those tasks.`
+              : `${data.outcomes.length} measurable outcome${data.outcomes.length === 1 ? ' is' : 's are'} linked to completed staff work. Unrelated clinic activity is excluded.`}
       </div>
       <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
         <Kpi label="Treatments booked" value={String(a.treatmentsBooked)} sub={`Previously unscheduled · ${a.bookedTreatmentAttended} attended`} icon={CalendarCheck} />
@@ -394,7 +403,7 @@ export function ImpactTab({ month, onMonthChange }: { month: string; onMonthChan
           <ul className="space-y-1.5 text-xs text-gray-700 dark:text-white/80">{data.rules.map(r => <li key={r}>• {r}</li>)}</ul>
           <div className="mt-3 rounded-xl border border-gray-100 p-3 text-xs dark:border-white/10">
             <p className="font-semibold text-gray-900 dark:text-white">General business context (not attributed)</p>
-            <p className="mt-1 text-gray-600 dark:text-white/70">Clinic completed treatment value: {ugx(data.context.clinicProductionThisMonthUGX)} this month, against {ugx(data.context.clinicProductionLastMonthUGX)} last month.</p>
+            <p className="mt-1 text-gray-600 dark:text-white/70">Clinic-wide Completed Treatment Value: {ugx(data.context.clinicProductionThisMonthUGX)} this month, against {ugx(data.context.clinicProductionLastMonthUGX)} last month.</p>
             <p className="mt-1 text-gray-500">{data.context.note}</p>
           </div>
         </Panel>
@@ -480,7 +489,7 @@ const TARGET_FIELDS: Array<{ key: keyof GoalTargets; label: string; suffix: stri
   { key: 'attendancePercent', label: 'Patient attendance', suffix: '%', max: 100, step: 1, hint: 'Attended as a share of attended plus missed' },
   { key: 'capacityUtilisationPercent', label: 'Clinical capacity used', suffix: '%', max: 100, step: 1, hint: 'Booked dentist time as a share of available time' },
   { key: 'satisfactionRating', label: 'Patient satisfaction', suffix: '/ 5', max: 5, step: 0.1, hint: 'Average internal feedback rating' },
-  { key: 'collectionPercent', label: 'Collections', suffix: '%', max: 100, step: 1, hint: 'Collected as a share of completed treatment value. Reported only once payments are recorded.' },
+  { key: 'collectionPercent', label: 'Payments received', suffix: '%', max: 100, step: 1, hint: 'Payments received as a share of Completed Treatment Value. Reported only once payments are recorded.' },
 ]
 
 /** Whole-UGX amount input shown with thousands separators (stores digits only). */

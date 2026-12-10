@@ -38,16 +38,17 @@ export default function ForecastTab({ forecast, overview, onNavigate }: { foreca
   return (
     <div className="space-y-4">
       <div className="grid gap-4 xl:grid-cols-3">
-        <Panel title="Expected attendance · next 7 days" icon={TrendingUp}>
+        <Panel title="Expected patient attendance · next 7 days" icon={TrendingUp}>
           {att.forecast ? (
             <div>
-              <p className="text-3xl font-bold tabular-nums text-gray-900 dark:text-white">{att.forecast.expected}</p>
-              <p className="text-xs text-gray-500">80% range {att.forecast.low}–{att.forecast.high} visits · {att.forecast.bookedAppointments} booked so far</p>
+              <p className="text-3xl font-bold tabular-nums text-gray-900 dark:text-white">{att.validationReliable ? att.forecast.expected : 'Not dependable yet'}</p>
+              <p className="text-xs text-gray-500">{att.validationReliable ? `Likely range ${att.forecast.low}–${att.forecast.high} visits · ` : ''}{att.forecast.bookedAppointments} appointments booked so far</p>
+              {!att.validationReliable && <p className="mt-2 rounded-lg bg-amber-50 p-2 text-xs text-amber-900 dark:bg-amber-500/10 dark:text-amber-100">{att.validationMessage}</p>}
               <p className="mt-2 text-[11px] text-gray-500">{att.forecast.method}</p>
             </div>
           ) : <ReadinessNotice readiness={att.readiness} what="attendance" />}
         </Panel>
-        <Panel title="Expected clinical production · next 7 days" icon={Wallet}>
+        <Panel title="Expected completed treatment value · next 7 days" icon={Wallet}>
           {forecast.production.forecast ? (
             <div>
               <p className="text-3xl font-bold tabular-nums text-gray-900 dark:text-white">{compactUgx(forecast.production.forecast.expectedUGX)}</p>
@@ -90,7 +91,7 @@ export default function ForecastTab({ forecast, overview, onNavigate }: { foreca
               </ComposedChart>
             </ResponsiveContainer>
           </div>
-          <p className="mt-2 text-[11px] text-gray-500">Each past week was predicted using only bookings made before it began and history up to that point, then compared with actual attendance.</p>
+          <p className="mt-2 text-[11px] text-gray-500">Each past week was estimated using only the appointments and history known before that week began. The result is then compared with actual attendance. {att.validationMessage}</p>
         </Panel>
       )}
 

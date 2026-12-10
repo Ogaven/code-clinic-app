@@ -204,7 +204,7 @@ export function summariseImpact(input: {
     context: {
       clinicProductionThisMonthUGX: input.clinicProduction.thisMonthUGX,
       clinicProductionLastMonthUGX: input.clinicProduction.lastMonthUGX,
-      note: 'Clinic-wide approved production for comparison. This general trend is not attributed to Practice Intelligence.',
+      note: 'Clinic-wide Completed Treatment Value for comparison. This general trend is not attributed to Practice Intelligence.',
     },
     collectionsRecorded: input.collectionsRecorded,
     outcomes: o,

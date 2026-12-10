@@ -45,13 +45,24 @@ export default function SchedulingPage() {
   const [toast,           setToast]           = useState<string | null>(null)
   const [linkedDate,      setLinkedDate]      = useState<Date | undefined>()
 
-  // Deep links from Practice Intelligence: ?date=YYYY-MM-DD&appointment=<id>
+  // Deep links from Practice Intelligence: an exact appointment or an exact
+  // dentist/date/time that staff can review before making a booking.
   useEffect(() => {
     const params = new URLSearchParams(window.location.search)
     const day = params.get('date')
     if (day && /^\d{4}-\d{2}-\d{2}$/.test(day)) {
       const parsed = new Date(day + 'T12:00:00+03:00')
       if (!Number.isNaN(parsed.getTime())) setLinkedDate(parsed)
+    }
+    const doctorId = params.get('doctorId')
+    const start = params.get('start')
+    if (day && doctorId && start && /^[a-zA-Z0-9-]{1,64}$/.test(doctorId) && /^\d{2}:\d{2}$/.test(start)) {
+      const slot = new Date(`${day}T${start}:00+03:00`)
+      if (!Number.isNaN(slot.getTime())) {
+        setPrefillDoctorId(doctorId)
+        setPrefillStartAt(slot)
+        setDrawerOpen(true)
+      }
     }
     const appointmentId = params.get('appointment')
     if (appointmentId && /^[a-zA-Z0-9-]{1,64}$/.test(appointmentId)) {

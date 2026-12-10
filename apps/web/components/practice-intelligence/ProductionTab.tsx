@@ -13,7 +13,7 @@ function toLocalInput(iso: string): string {
   return new Date(new Date(iso).getTime() + 3 * 3_600_000).toISOString().slice(0, 16)
 }
 
-/** Prefilled from a completed visit; staff confirm the delivered value. Another administrator approves it. */
+/** Prefilled from a completed visit; authorized staff confirm the delivered value. */
 export function RecordProductionDrawer({ item, onClose, onSaved }: { item: QueueItem | null; onClose: () => void; onSaved: () => void }) {
   const [amount, setAmount] = useState('')
   const [deliveredAt, setDeliveredAt] = useState('')
@@ -68,7 +68,7 @@ export function RecordProductionDrawer({ item, onClose, onSaved }: { item: Queue
         </label>
         {error && <p className="text-xs text-rose-600" role="alert">{error}</p>}
         <div className="flex gap-2">
-          <button type="submit" disabled={busy} className="rounded-lg px-4 py-2 text-xs font-semibold text-white disabled:opacity-60" style={{ background: 'linear-gradient(135deg,#1A237E,#29ABE2)' }}>{busy ? 'Submitting…' : 'Submit for approval'}</button>
+          <button type="submit" disabled={busy} className="rounded-lg px-4 py-2 text-xs font-semibold text-white disabled:opacity-60" style={{ background: 'linear-gradient(135deg,#1A237E,#29ABE2)' }}>{busy ? 'Saving…' : 'Save completed treatment'}</button>
           <Link href={item ? item.href : '#'} className="rounded-lg border border-gray-200 px-4 py-2 text-xs font-semibold dark:border-white/10">Open visit</Link>
         </div>
       </form>
@@ -103,16 +103,16 @@ export default function ProductionTab({ data, reload }: { data: Overview; reload
   const p = data.production
   const t = data.treatment
   const [error] = useState('')
-  const rows = p.byDay.map(d => ({ day: d.day.slice(5), Approved: d.actual, Goal: d.goal ?? 0 }))
+  const rows = p.byDay.map(d => ({ day: d.day.slice(5), Completed: d.actual, Goal: d.goal ?? 0 }))
   return (
     <div className="space-y-4">
       {error && <ErrorNote message={error} />}
       <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
-        <Kpi label="Value of completed treatments" value={compactUgx(p.netApprovedUGX)} sub="Approved clinical ledger only" icon={Wallet} tone={p.netApprovedUGX > 0 ? 'good' : 'bad'} />
+        <Kpi label="Completed Treatment Value" value={compactUgx(p.netApprovedUGX)} sub="Recorded completed treatments" icon={Wallet} tone={p.netApprovedUGX > 0 ? 'good' : 'bad'} />
         <Kpi label="Period goal" value={p.periodGoalUGX === null ? 'Not set' : compactUgx(p.periodGoalUGX)} sub={p.goalsConfigured ? 'From Business Goals' : 'Set in Business Goals'} icon={Target} />
         <Kpi label="Goal achieved" value={percent(p.goalAchievedPercent)} icon={Goal} progress={p.goalAchievedPercent}
           tone={p.goalAchievedPercent === null ? 'default' : p.goalAchievedPercent >= 90 ? 'good' : p.goalAchievedPercent >= 60 ? 'warn' : 'bad'} />
-        <Kpi label="Awaiting approval" value={`${p.pendingApprovalCount}`} sub="Older records awaiting review" icon={BadgeCheck} tone={p.pendingApprovalCount ? 'warn' : 'default'} />
+        <Kpi label="Older records to review" value={`${p.pendingApprovalCount}`} sub="Created before direct recording" icon={BadgeCheck} tone={p.pendingApprovalCount ? 'warn' : 'default'} />
         <Kpi label="Visits not recorded" value={`${p.completedVisitsWithoutProduction}`} sub={`of ${p.completedVisits} completed visits`} icon={ClipboardList} tone={p.completedVisitsWithoutProduction ? 'warn' : 'good'} />
         <Kpi label="Treatment acceptance" value={percent(t.acceptanceRatePercent)} sub={`${t.accepted} of ${t.presented} plans · ${compactUgx(t.acceptedValueUGX)}`} icon={Stethoscope} progress={t.acceptanceRatePercent} />
       </div>
@@ -127,7 +127,7 @@ export default function ProductionTab({ data, reload }: { data: Overview; reload
               <YAxis tick={{ fontSize: 11 }} tickFormatter={v => compactUgx(Number(v))} />
               <Tooltip formatter={(v: number) => ugx(v)} contentStyle={{ fontSize: 12, borderRadius: 12 }} />
               <Legend wrapperStyle={{ fontSize: 11 }} />
-              <Bar dataKey="Approved" fill="#29ABE2" radius={[4, 4, 0, 0]}  isAnimationActive={false}/>
+              <Bar dataKey="Completed" fill="#29ABE2" radius={[4, 4, 0, 0]}  isAnimationActive={false}/>
               {p.goalsConfigured && <Line type="stepAfter" dataKey="Goal" stroke="#818cf8" strokeDasharray="4 3" dot={false}  isAnimationActive={false}/>}
             </ComposedChart>
           </ResponsiveContainer>

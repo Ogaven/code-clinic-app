@@ -68,15 +68,18 @@ export async function loadUnscheduledTreatment(db: Db, now: Date, doctorId: stri
     onHold: rows.filter(p => p.onHold),
     summary: {
       acceptedCount: actionable.filter(p => p.accepted).length,
+      acceptedPatientCount: new Set(actionable.filter(p => p.accepted).map(p => p.patientId)).size,
       acceptedUGX: actionable.filter(p => p.accepted).reduce((s, p) => s + p.value, 0),
       plannedCount: actionable.filter(p => !p.accepted).length,
+      plannedPatientCount: new Set(actionable.filter(p => !p.accepted).map(p => p.patientId)).size,
       plannedUGX: actionable.filter(p => !p.accepted).reduce((s, p) => s + p.value, 0),
       onHoldCount: rows.filter(p => p.onHold).length,
+      totalPatientCount: new Set(actionable.map(p => p.patientId)).size,
     },
   }
 }
 
-/** Collections are reported only when the clinic actually records payments in Code Clinic. */
+/** Payments received are reported only when the clinic actually records payments in Code Clinic. */
 export async function loadCollections(db: Db, start: Date, end: Date) {
   const [paymentsAllTime, collected, invoiced, outstanding] = await Promise.all([
     db.payment.count(),

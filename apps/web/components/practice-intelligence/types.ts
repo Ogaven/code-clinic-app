@@ -58,6 +58,8 @@ export type Forecast = {
     backtest: Array<{ weekStart: string; predicted: number; low: number; high: number; actual: number }>
     backtestMae: number | null
     backtestCoveragePercent: number | null
+    validationReliable: boolean
+    validationMessage: string
   }
   production: { readiness: Readiness; forecast: { expectedUGX: number; lowUGX: number; highUGX: number; perVisitUGX: number; method: string } | null }
   noShowRisk: { readiness: Readiness; overallRatePercent: number; items: Array<{ appointmentId: string; patientName: string; serviceName: string; day: string; startAt: string; riskPercent: number; lowPercent: number; highPercent: number; basisSize: number; reasons: string[]; href: string }> }
@@ -86,7 +88,7 @@ export type Actions = {
   actions: ActionItem[]
   summary: {
     openSlots: number; openMinutes: number; unscheduledTreatmentUGX: number; unscheduledTreatments: number; activeWaitlist: number; recallWithoutBooking: number
-    acceptedUnscheduled?: number; acceptedUnscheduledUGX?: number; onHoldUntilFollowUp?: number; missedNotRebooked?: number
+    acceptedUnscheduled?: number; acceptedUnscheduledPatients?: number; acceptedUnscheduledUGX?: number; awaitingDecisionPatients?: number; onHoldUntilFollowUp?: number; missedNotRebooked?: number
   }
   autonomousActionsEnabled: boolean
 }
@@ -140,7 +142,7 @@ export type Briefing = {
   attendance: { attended: number; noShows: number; ratePercent: number | null; unresolved: number; denominator?: number; targetPercent: number | null }
   capacity: { availableMinutes: number; normalMinutes: number; freeMinutesRemaining: number; unusedMinutes: number; lostToAbsenceMinutes: number; utilisationPercent: number | null; targetPercent: number | null }
   treatment: { presented: number; accepted: number; acceptanceRatePercent: number | null; targetPercent: number | null }
-  unscheduled: { acceptedCount: number; acceptedUGX: number; plannedCount: number; plannedUGX: number; onHoldCount: number; totalCount: number; totalUGX: number }
+  unscheduled: { acceptedCount: number; acceptedPatientCount: number; acceptedUGX: number; plannedCount: number; plannedPatientCount: number; plannedUGX: number; onHoldCount: number; totalCount: number; totalPatientCount: number; totalUGX: number }
   satisfaction: { averageRating: number | null; responses: number; lowRatings: number; targetRating: number | null }
   collections: { recorded: boolean; collectedUGX: number; invoicedUGX: number; outstandingUGX: number; targetPercent: number | null; collectionPercent: number | null }
   opportunities: Opportunity[]
