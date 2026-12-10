@@ -5,7 +5,7 @@ import type { DoctorDay } from './schedule'
 /**
  * Prescriptive Action Centre. Every item is a proposal: nothing here sends a
  * message, books, moves or cancels an appointment. Staff open the linked
- * record or workflow, or submit the item for approval and assignment.
+ * record or workflow, or assign the item to a staff member.
  */
 export type ActionType = 'FILL_SLOT' | 'SCHEDULE_TREATMENT' | 'SEND_REMINDER' | 'RESCHEDULE_APPOINTMENT' | 'RECALL_PATIENT' | 'REBOOK_PATIENT'
 
@@ -27,6 +27,9 @@ export type ActionItem = {
 export type Gap = { doctorId: string; doctorName: string; day: string; start: string; end: string; minutes: number; startAt: number }
 
 const clock = (t: number) => new Date(t + 3 * 3_600_000).toISOString().slice(11, 16)
+const dayLabel = (day: string) => new Date(`${day}T12:00:00Z`).toLocaleDateString('en-GB', {
+  weekday: 'long', day: 'numeric', month: 'long', timeZone: 'UTC',
+})
 
 export function gapsFromDays(days: DoctorDay[], bookings: PiAppointment[], doctorNames: Map<string, string>, now: number, minMinutes = 30): Gap[] {
   const gaps: Gap[] = []
@@ -111,7 +114,7 @@ export function buildActions(input: {
       evidenceKey: `slot:${gap.doctorId.slice(0, 36)}:${gap.day}:${gap.start.replace(':', '')}`,
       type: 'FILL_SLOT',
       title: `Fill ${gap.minutes} min with ${gap.doctorName}`,
-      detail: `${new Date(gap.day + 'T12:00:00Z').toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long', timeZone: 'UTC' })}, ${gap.start}–${gap.end} is available.${candidates.length ? ' Suggested patients are listed.' : ' No suitable patient was found from the waitlist, accepted treatments or routine check-ups.'}`,
+      detail: `${dayLabel(gap.day)}, ${gap.start}–${gap.end} is available.${candidates.length ? ' Suggested patients are listed.' : ' No suitable patient was found from the waitlist, accepted treatments or routine check-ups.'}`,
       priority: gap.startAt - now < 2 * 86_400_000 ? 'high' : 'medium',
       valueUGX: null, when: new Date(gap.startAt).toISOString(),
       links: [{ label: 'Open this dentist and time', href: `/scheduling?date=${gap.day}&doctorId=${encodeURIComponent(gap.doctorId)}&start=${encodeURIComponent(gap.start)}` }],
@@ -140,7 +143,7 @@ export function buildActions(input: {
     actions.push({
       evidenceKey: `reminder:${a.id.slice(0, 100)}`,
       type: 'SEND_REMINDER',
-      title: `Confirm ${a.patientName} · ${clock(a.startAt.getTime())} ${day}`,
+      title: `Confirm ${a.patientName} · ${dayLabel(day)} at ${clock(a.startAt.getTime())}`,
       detail: `${a.serviceName} with ${a.doctorName} is not yet confirmed. Review the draft, then contact the patient through the usual channel.`,
       priority: a.startAt.getTime() - now < 24 * 3_600_000 ? 'high' : 'medium',
       valueUGX: null, when: a.startAt.toISOString(),
@@ -167,8 +170,8 @@ export function buildActions(input: {
     actions.push({
       evidenceKey: `reschedule:${a.id.slice(0, 100)}`,
       type: 'RESCHEDULE_APPOINTMENT',
-      title: `Review ${a.patientName} on ${day} ${clock(a.startAt.getTime())}`,
-      detail: `Suggested for rescheduling because ${reason}.${alt ? ` Nearest suitable opening: ${alt.doctorName}, ${alt.day} ${alt.start}.` : ' No suitable opening found in the next 14 days.'}`,
+      title: `Review ${a.patientName} on ${dayLabel(day)} at ${clock(a.startAt.getTime())}`,
+      detail: `Suggested for rescheduling because ${reason}.${alt ? ` Nearest suitable opening: ${alt.doctorName}, ${dayLabel(alt.day)} at ${alt.start}.` : ' No suitable opening found in the next 14 days.'}`,
       priority: 'high', valueUGX: null, when: a.startAt.toISOString(),
       links: [{ label: 'Open appointment', href: `/scheduling?date=${day}&appointment=${encodeURIComponent(a.id)}` }, ...(alt ? [{ label: 'Open suggested time', href: `/scheduling?date=${alt.day}&doctorId=${encodeURIComponent(alt.doctorId)}&start=${encodeURIComponent(alt.start)}` }] : [])],
     })
@@ -181,7 +184,7 @@ export function buildActions(input: {
       evidenceKey: `rebook:${m.patientId.slice(0, 100)}`,
       type: 'REBOOK_PATIENT',
       title: `Rebook ${m.patientName}`,
-      detail: `Missed ${m.serviceName} on ${kampalaDayOf(m.startAt)} and has nothing booked since.${note ? ` ${note}.` : ''}`,
+      detail: `Missed ${m.serviceName} on ${dayLabel(kampalaDayOf(m.startAt))} and has nothing booked since.${note ? ` ${note}.` : ''}`,
       priority: 'medium', valueUGX: null, when: null,
       links: [{ label: 'Open patient', href: `/patients/${m.patientId}?tab=appointments` }, { label: 'Missed appointment', href: `/scheduling?date=${kampalaDayOf(m.startAt)}&appointment=${encodeURIComponent(m.appointmentId)}` }],
     })

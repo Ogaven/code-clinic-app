@@ -30,8 +30,8 @@ function taskLabel(task: ActionItem['task']): { text: string; tone: 'muted' | 'w
   if (task.approvalStatus === 'PENDING_REVIEW') return { text: 'Awaiting approval', tone: 'warn' }
   if (task.approvalStatus === 'REJECTED') return { text: 'Rejected', tone: 'bad' }
   if (task.status === 'DONE') return { text: 'Completed', tone: 'good' }
-  if (task.assignedToId) return { text: 'Approved · assigned', tone: 'default' }
-  return { text: 'Approved · unassigned', tone: 'default' }
+  if (task.assignedToId) return { text: 'Assigned', tone: 'default' }
+  return { text: 'Ready to assign', tone: 'default' }
 }
 
 function ActionCard({ item, onSubmit, busy }: { item: ActionItem; onSubmit: (item: ActionItem) => void; busy: boolean }) {
@@ -81,7 +81,7 @@ function ActionCard({ item, onSubmit, busy }: { item: ActionItem; onSubmit: (ite
             {!item.task && (
               <button type="button" disabled={busy} onClick={() => onSubmit(item)}
                 className="rounded-lg px-2.5 py-1 text-[11px] font-semibold text-white disabled:opacity-60" style={{ background: 'linear-gradient(135deg,#1A237E,#29ABE2)' }}>
-                Approve & Assign
+                Assign task
               </button>
             )}
           </div>
