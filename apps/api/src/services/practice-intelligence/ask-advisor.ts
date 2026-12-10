@@ -28,7 +28,7 @@ export async function askAdvisor(
     const o = computePracticeOverview(await loadOverviewInput(db, { startDate: briefing.startDate, endDate: briefing.endDate, doctorId: null, now }))
     ctx.findings = o.findings.map(f => ({ title: f.title, metric: f.metric, detail: f.detail, severity: f.severity }))
   }
-  if (intent === 'dentist-time') ctx.dentists = (await loadDentistPerformance(db, briefing.startDate, briefing.endDate, now)).dentists
+  if (intent === 'dentist-time' || intent === 'top-treatment-dentist') ctx.dentists = (await loadDentistPerformance(db, briefing.startDate, briefing.endDate, now)).dentists
   if (intent === 'impact') ctx.impact = await loadImpact(db, kampalaDayOf(now).slice(0, 7), now)
   const answer = answerDeterministic(intent, ctx)
   if (answer) return { ...answer, recognised: true }
@@ -57,3 +57,4 @@ export async function askAdvisor(
     return { ...fallback, recognised: false }
   }
 }
+
