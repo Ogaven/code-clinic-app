@@ -14,12 +14,14 @@ vi.mock('../lib/prisma', async () => {
 
 import { prisma } from '../lib/prisma'
 import router from '../routes/clinical-production'
+import { recordCompletedTreatment } from '../services/record-completed-treatment'
 
 describe.skipIf(!isolatedUrl)('clinical production authenticated PostgreSQL integration (disposable CI DB only)', () => {
   let server: Server
   let base: string
   const prefix = `clinical-ledger-ci-${randomUUID()}`
   const ids = { recorder: randomUUID(), reviewer: randomUUID(), doctor: randomUUID(), patient: randomUUID() }
+  const doctorId = randomUUID()
   const key = (suffix: string) => `${prefix}-${suffix}`
   const token = (id: string, role: 'ADMIN' | 'DOCTOR' = 'ADMIN') => jwt.sign(
     { id, role, email: `${id}@example.invalid`, firstName: 'Synthetic', lastName: 'Test' },
@@ -43,6 +45,7 @@ describe.skipIf(!isolatedUrl)('clinical production authenticated PostgreSQL inte
       { id: ids.reviewer, email: `${key('reviewer')}@example.invalid`, passwordHash: 'synthetic-unused', firstName: 'Reviewer', lastName: 'CI', role: 'ADMIN' },
       { id: ids.doctor, email: `${key('doctor')}@example.invalid`, passwordHash: 'synthetic-unused', firstName: 'Doctor', lastName: 'CI', role: 'DOCTOR' },
     ] })
+    await prisma.doctor.create({ data: { id: doctorId, userId: ids.doctor } })
     await prisma.patient.create({ data: { id: ids.patient, firstName: 'Synthetic', lastName: 'Ledger CI', phone: '+256700000000' } })
     const app = express()
     app.use(express.json())
@@ -55,11 +58,13 @@ describe.skipIf(!isolatedUrl)('clinical production authenticated PostgreSQL inte
   afterAll(async () => {
     if (server) await new Promise<void>((resolve, reject) => server.close(err => err ? reject(err) : resolve()))
     if (isolatedUrl) {
-      const entries = await prisma.clinicalProductionEntry.findMany({ where: { sourceKey: { startsWith: prefix } }, select: { id: true } })
+      const entries = await prisma.clinicalProductionEntry.findMany({ where: { patientId: ids.patient }, select: { id: true } })
       await prisma.auditLog.deleteMany({ where: { resource: 'CLINICAL_PRODUCTION', resourceId: { in: entries.map(e => e.id) } } })
-      await prisma.clinicalProductionEntry.deleteMany({ where: { sourceKey: { startsWith: prefix }, originalEntryId: { not: null } } })
-      await prisma.clinicalProductionEntry.deleteMany({ where: { sourceKey: { startsWith: prefix } } })
+      await prisma.clinicalProductionEntry.deleteMany({ where: { patientId: ids.patient, originalEntryId: { not: null } } })
+      await prisma.clinicalProductionEntry.deleteMany({ where: { patientId: ids.patient } })
+      await prisma.treatmentPlan.deleteMany({ where: { patientId: ids.patient } })
       await prisma.patient.delete({ where: { id: ids.patient } })
+      await prisma.doctor.delete({ where: { id: doctorId } })
       await prisma.user.deleteMany({ where: { id: { in: [ids.recorder, ids.reviewer, ids.doctor] } } })
     }
     await prisma.$disconnect()
@@ -81,6 +86,24 @@ describe.skipIf(!isolatedUrl)('clinical production authenticated PostgreSQL inte
     const summary = await request('/summary?startDate=2026-10-20&endDate=2026-10-20', ids.reviewer)
     expect((await summary.json() as { netClinicalProductionUGX: number }).netClinicalProductionUGX).toBe(100000)
     expect(await prisma.auditLog.count({ where: { resource: 'CLINICAL_PRODUCTION', resourceId: entry.id } })).toBe(1)
+  })
+
+  it('records individual procedures once even with concurrent completion requests', async () => {
+    const plans = await Promise.all([1, 2].map(n => prisma.treatmentPlan.create({
+      data: { id: key('procedure-' + n), patientId: ids.patient, doctorId, status: 'In Progress',
+        quantity: 2, costPerUnit: 500000, discount: 100000 },
+    })))
+    const complete = (plan: typeof plans[number]) => recordCompletedTreatment(plan, {
+      where: { id: plan.id, updatedAt: plan.updatedAt }, data: { status: 'Completed' },
+    }, plan.quantity * plan.costPerUnit - plan.discount, ids.doctor)
+    const results = await Promise.all([complete(plans[0]), complete(plans[0])])
+    expect(results.filter(Boolean)).toHaveLength(1)
+    expect((await prisma.treatmentPlan.findUniqueOrThrow({ where: { id: plans[1].id } })).status).toBe('In Progress')
+    expect(await prisma.clinicalProductionEntry.count({ where: { treatmentPlanId: plans[0].id } })).toBe(1)
+    expect(await complete(plans[1])).toBeTruthy()
+    const records = await prisma.clinicalProductionEntry.findMany({ where: { treatmentPlanId: { in: plans.map(p => p.id) } } })
+    expect(records.map(r => r.amountUGX)).toEqual([900000, 900000])
+    expect(records.every(r => r.approvalStatus === 'APPROVED' && r.appointmentId === null)).toBe(true)
   })
 
   it('rejects excessive corrections and rolls back approval when audit persistence fails', async () => {
