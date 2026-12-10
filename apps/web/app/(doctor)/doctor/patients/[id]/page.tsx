@@ -2076,6 +2076,10 @@ ${notesHtml || '<p class="empty">No notes recorded for this patient.</p>'}
                   <input value={editForm.address} onChange={e => setEditForm((f: any) => ({ ...f, address: e.target.value }))}
                     className="w-full px-3 py-2 text-sm border border-slate-200 dark:border-white/10 dark:bg-gray-800 dark:text-white rounded-lg focus:ring-2 focus:ring-blue-500 focus:outline-none" />
                 </div>
+              <div><label className="block text-xs font-semibold text-gray-500">District</label>
+                <input value={editForm.district} onChange={e => setEditForm((f: any) => ({ ...f, district: e.target.value }))}
+                    className="w-full px-3 py-2 text-sm border border-slate-200 dark:border-white/10 dark:bg-gray-800 dark:text-white rounded-lg focus:ring-2 focus:ring-blue-500 focus:outline-none" />
+              </div>
               </div>
               <div className="border-t dark:border-white/10 pt-4">
                 <p className="text-xs font-bold uppercase tracking-wide text-blue-500 mb-3">Next of Kin</p>

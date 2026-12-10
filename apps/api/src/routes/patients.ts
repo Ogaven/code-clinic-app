@@ -67,75 +67,36 @@ const MONTH_MAP: Record<string, string> = {
 }
 
 export function parseDob(raw: string): Date | null {
-  const s = raw?.trim()
-  if (!s) return null
-
-  // Excel serial date (4-5 digit number, e.g. 32831 = 1989-11-06)
-  if (/^\d{4,5}$/.test(s)) {
-    const serial = parseInt(s, 10)
-    // Excel epoch: Dec 30 1899 (accounts for Excel's 1900 leap year bug)
-    const d = new Date(Date.UTC(1899, 11, 30) + serial * 86400000)
-    if (!isNaN(d.getTime()) && d.getFullYear() > 1900 && d.getFullYear() < 2100) return d
+  const value = raw?.trim()
+  if (!value) return null
+  const calendar = (year: string, month: string, day: string) => {
+    const iso = `${year}-${month.padStart(2, '0')}-${day.padStart(2, '0')}`
+    return validPatientDob(iso) ? new Date(iso + 'T00:00:00.000Z') : null
   }
-
-  // YYYY-MM-DD
-  if (/^\d{4}-\d{1,2}-\d{1,2}$/.test(s)) {
-    const d = new Date(s)
-    if (!isNaN(d.getTime())) return d
+  if (/^\d{4,5}$/.test(value)) {
+    const date = new Date(Date.UTC(1899, 11, 30) + Number(value) * 86400000)
+    return validPatientDob(date.toISOString().slice(0,10)) ? date : null
   }
-
-  // DD-MM-YYYY
-  if (/^\d{1,2}-\d{1,2}-\d{4}$/.test(s)) {
-    const [day, mon, yr] = s.split('-')
-    const d = new Date(`${yr}-${mon.padStart(2,'0')}-${day.padStart(2,'0')}`)
-    if (!isNaN(d.getTime())) return d
+  let parts = value.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/)
+  if (parts) return calendar(parts[1], parts[2], parts[3])
+  parts = value.match(/^(\d{1,2})-(\d{1,2})-(\d{4})$/)
+  if (parts) return calendar(parts[3], parts[2], parts[1])
+  parts = value.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/)
+  if (parts) {
+    const [, first, second, year] = parts
+    if (Number(first) <= 12 && Number(second) <= 12 && Number(first) !== Number(second)) return null
+    return Number(second) > 12 ? calendar(year, first, second) : calendar(year, second, first)
   }
-
-  // MM/DD/YYYY or DD/MM/YYYY — prefer DD/MM for Uganda; if first part > 12 it must be the day
-  if (/^\d{1,2}\/\d{1,2}\/\d{4}$/.test(s)) {
-    const [a, b, yr] = s.split('/')
-    const ai = parseInt(a), bi = parseInt(b)
-    if (ai > 12) {
-      // a must be day → DD/MM/YYYY
-      const d = new Date(`${yr}-${b.padStart(2,'0')}-${a.padStart(2,'0')}`)
-      if (!isNaN(d.getTime())) return d
-    }
-    // Try MM/DD/YYYY (US)
-    const us = new Date(`${yr}-${a.padStart(2,'0')}-${b.padStart(2,'0')}`)
-    if (!isNaN(us.getTime()) && ai <= 12 && bi <= 31) return us
-    // Try DD/MM/YYYY (Uganda)
-    const ug = new Date(`${yr}-${b.padStart(2,'0')}-${a.padStart(2,'0')}`)
-    if (!isNaN(ug.getTime())) return ug
+  parts = value.match(/^([A-Za-z]{3,9})\s+(\d{1,2}),?\s+(\d{4})$/)
+  if (parts) {
+    const month = MONTH_MAP[parts[1].toLowerCase().slice(0,3)]
+    return month ? calendar(parts[3], month, parts[2]) : null
   }
-
-  // "Month DD, YYYY" or "Month DD YYYY"
-  const mdy = s.match(/^([A-Za-z]{3,9})\s+(\d{1,2}),?\s+(\d{4})$/)
-  if (mdy) {
-    const mo = MONTH_MAP[mdy[1].toLowerCase().substring(0, 3)]
-    if (mo) {
-      const d = new Date(`${mdy[3]}-${mo}-${mdy[2].padStart(2,'0')}`)
-      if (!isNaN(d.getTime())) return d
-    }
+  parts = value.match(/^(\d{1,2})\s+([A-Za-z]{3,9})\s+(\d{4})$/)
+  if (parts) {
+    const month = MONTH_MAP[parts[2].toLowerCase().slice(0,3)]
+    return month ? calendar(parts[3], month, parts[1]) : null
   }
-
-  // Last resort: native parse (handles many locale-specific formats, e.g.
-  // "15 June 1990"). V8's legacy non-ISO parser interprets a bare date-only
-  // string as LOCAL midnight in the process's timezone — and main.ts pins
-  // process.env.TZ to Africa/Kampala (UTC+3) — so d.getTime() here is really
-  // "1990-06-15 00:00 Kampala", whose UTC instant is 1990-06-14T21:00:00Z.
-  // Every other branch above stores dob as UTC midnight of the intended
-  // calendar date, so returning `d` as-is would silently roll this one
-  // format's dob back a day (exactly the birthday-off-by-one bug class).
-  // Fix: read the calendar date back out via LOCAL getters (which correctly
-  // reflect the Kampala-local date V8 just parsed), then re-anchor it as UTC
-  // midnight of that same calendar date, matching every other branch's
-  // storage convention.
-  const d = new Date(s)
-  if (!isNaN(d.getTime())) {
-    const normalized = new Date(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()))
-    if (normalized.getUTCFullYear() > 1900 && normalized.getUTCFullYear() < 2100) return normalized
-  }
-
   return null
 }
 
@@ -344,6 +305,7 @@ router.post('/import-csv', requireAuth, async (req, res) => {
         if (r.gender?.toLowerCase().startsWith('m')) genderEnum = 'MALE'
         if (r.gender?.toLowerCase().startsWith('f')) genderEnum = 'FEMALE'
         const dobDate = r.dob ? parseDob(r.dob) ?? undefined : undefined
+        if (r.dob && !dobDate) { skipped++; errors.push(`Row ${i + 1}: invalid or ambiguous date of birth; use YYYY-MM-DD`); continue }
 
         // Routed through the same advisory-lock-guarded find-or-create used by
         // the QR walk-in intake, so a concurrent QR submit and CSV import for
@@ -457,6 +419,7 @@ router.post('/import-sheet', requireAuth, async (req, res) => {
 
         // parseDob returns null for invalid dates — never skip a row for bad DOB
         const dobDate = parseDob(dob) ?? undefined
+        if (dob && !dobDate) { skipped++; errors.push(`Row ${i}: invalid or ambiguous date of birth; use YYYY-MM-DD`); continue }
 
         // Same advisory-lock-guarded find-or-create as the QR walk-in intake
         // and CSV import — prevents a concurrent QR submit / CSV import for
@@ -831,8 +794,17 @@ router.patch('/:id', requireAuth, clinicalStaff, validate(updatePatientSchema), 
       if (requested.isActive === true && await tx.auditLog.findFirst({ where: { resource: 'PATIENT', resourceId: before.id, action: 'MERGE_SOURCE' }, select: { id: true } })) {
         return { status: 409, error: 'This duplicate was archived during a merge. Contact an administrator to review the merge history.' }
       }
+      if (fields.some(field => ['firstName', 'lastName', 'phone'].includes(field))) {
+        const nextPhone = (data.phone as string | undefined) ?? before.phone
+        await lockPatientPhone(tx, nextPhone)
+        const matches = await patientPhoneCandidates(tx, nextPhone)
+        const nextName = { firstName: (data.firstName as string | undefined) ?? before.firstName, lastName: (data.lastName as string | undefined) ?? before.lastName }
+        if (matches.some(candidate => candidate.id !== before.id && samePatientName(candidate, nextName))) {
+          return { status: 409, error: 'This identity matches another patient. Review for duplicates before changing name or contact.' }
+        }
+      }
       if (!fields.length) return { status: 200, patient: before }
-      const changed = await tx.patient.updateMany({ where: { id: before.id, updatedAt: before.updatedAt }, data })
+      const changed = await tx.patient.updateMany({ where: { id: before.id, updatedAt: before.updatedAt }, data: { ...data, updatedAt: new Date(Math.max(Date.now(), before.updatedAt.getTime() + 1)) } })
       if (changed.count !== 1) return { status: 409, error: 'Patient information changed during saving. Review and retry.' }
       await auditPatientChange(tx, req.user!.id, before.id, 'UPDATE', fields)
       return { status: 200, patient: await tx.patient.findUniqueOrThrow({ where: { id: before.id } }) }
@@ -869,23 +841,45 @@ router.post('/:id/merge', requireAuth, adminOnly, async (req, res) => {
         normalizePhone(target.phone) !== normalizePhone(source.phone)) {
         return { status: 409, error: 'Names, date of birth and contact must corroborate the same identity before merging' }
       }
-      // Only merge a duplicate with no clinical, financial, consent, family,
-      // communications or automation dependencies. Complex merges require a
-      // reviewed reconciliation procedure; never discard or reassign history blindly.
+      // Preserve record IDs and all original values. Relations that can be
+      // safely transferred are moved atomically; conflicts and active
+      // automation or immutable production ledgers require manual reconciliation.
       const dependencies = await tx.patient.findUniqueOrThrow({ where: { id: sourceId }, select: {
         _count: { select: {
-          appointments: true, invoices: true, payments: true, feedback: true, nurtureLogs: true,
-          agentLogs: true, agentMemory: true, outboundQueue: true, treatmentPlans: true, treatmentNotes: true,
-          documents: true, activities: true, aiConversations: true, aiScheduledMessages: true,
-          patientSponsors: true, patientConsents: true, botMessageLogs: true, recareCalls: true,
-          sequenceEnrollments: true, scheduledTouches: true, consentLogs: true, callEvents: true,
-          waitlistNotifications: true, reviewRequestLogs: true, waitlistEntries: true,
-          clinicalProductionEntries: true, dependents: true, crmReferrals: true,
+          nurtureLogs: true, agentLogs: true, agentMemory: true, outboundQueue: true,
+          aiConversations: true, aiScheduledMessages: true, patientSponsors: true,
+          botMessageLogs: true, sequenceEnrollments: true, scheduledTouches: true,
+          callEvents: true, waitlistNotifications: true, reviewRequestLogs: true,
+          waitlistEntries: true, clinicalProductionEntries: true, dependents: true, crmReferrals: true,
         } }, dentalChart: { select: { id: true } }, collectionsCase: { select: { id: true } },
       } })
-      if (Object.values(dependencies._count).some(count => count > 0) || dependencies.dentalChart || dependencies.collectionsCase ||
-          source.accountBalance !== 0 || source.guardianId || source.familyAccountId || source.crmReferredByPatientId) {
-        return { status: 409, error: 'This duplicate has linked records or consent history. An authorized clinical reconciliation is required before merging.' }
+      if (Object.values(dependencies._count).some(count => count > 0) || dependencies.collectionsCase ||
+          source.accountBalance !== 0 || source.guardianId || source.familyAccountId || source.crmReferredByPatientId ||
+          source.medicalNotesEncrypted || source.avatarR2Key) {
+        return { status: 409, error: 'This duplicate has dependencies or balances requiring clinical reconciliation before merging.' }
+      }
+      if (dependencies.dentalChart && await tx.dentalChart.findUnique({ where: { patientId: targetId }, select: { id: true } })) {
+        return { status: 409, error: 'Both records contain dental charts. A dentist must reconcile them first.' }
+      }
+      const [legacyConsents, channelConsents] = await Promise.all([
+        tx.patientConsent.findMany({ where: { patientId: { in: [sourceId, targetId] } }, orderBy: [{ grantedAt: 'desc' }, { id: 'desc' }] }),
+        tx.consentLog.findMany({ where: { patientId: { in: [sourceId, targetId] } }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }] }),
+      ])
+      const latestLegacy = (id: string) => {
+        const decisions = new Map<string, boolean>()
+        for (const row of legacyConsents) if (row.patientId === id && !decisions.has(row.consentType)) decisions.set(row.consentType, row.granted && !row.revokedAt)
+        return decisions
+      }
+      const latestChannel = (id: string) => {
+        const decisions = new Map<string, string>()
+        for (const row of channelConsents) if (row.patientId === id && !decisions.has(row.channel)) decisions.set(row.channel, row.status)
+        return decisions
+      }
+      const conflicts = <T,>(a: Map<string,T>, b: Map<string,T>) => [...a].some(([key, value]) => b.has(key) && b.get(key) !== value)
+      const effectiveWhatsApp = (id: string) => latestChannel(id).has('WHATSAPP') ? latestChannel(id).get('WHATSAPP') === 'OPT_IN' : latestLegacy(id).get('BOT_COMMUNICATION')
+      const sourceWhatsApp = effectiveWhatsApp(sourceId), targetWhatsApp = effectiveWhatsApp(targetId)
+      if ((sourceWhatsApp !== undefined && targetWhatsApp !== undefined && sourceWhatsApp !== targetWhatsApp) || conflicts(latestLegacy(sourceId), latestLegacy(targetId)) || conflicts(latestChannel(sourceId), latestChannel(targetId))) {
+        return { status: 409, error: 'Consent histories disagree. Verify patient preferences and reconcile before merging.' }
       }
       const data: Record<string, unknown> = {}
       const blocked: string[] = []
@@ -901,6 +895,22 @@ router.post('/:id/merge', requireAuth, adminOnly, async (req, res) => {
       if (archived.count !== 1) throw new Error('PATIENT_CHANGED')
       const updated = await tx.patient.updateMany({ where: { id: targetId, updatedAt: target.updatedAt, isActive: true }, data: { ...data, updatedAt: new Date() } })
       if (updated.count !== 1) throw new Error('PATIENT_CHANGED')
+      const move = { where: { patientId: sourceId }, data: { patientId: targetId } }
+      // Every supported record retains its own ID and timestamps; patient links
+      // are the sole transferred values. Existing appointment/invoice relations
+      // still reference the same record IDs after the transfer.
+      await tx.appointment.updateMany(move)
+      await tx.invoice.updateMany(move)
+      await tx.payment.updateMany(move)
+      await tx.patientFeedback.updateMany(move)
+      await tx.treatmentPlan.updateMany(move)
+      await tx.treatmentNote.updateMany(move)
+      await tx.patientDocument.updateMany(move)
+      await tx.patientActivity.updateMany(move)
+      await tx.patientRecareCall.updateMany(move)
+      await tx.dentalChart.updateMany(move)
+      await tx.patientConsent.updateMany(move)
+      await tx.consentLog.updateMany(move)
       await auditPatientChange(tx, req.user!.id, sourceId, 'MERGE_SOURCE', ['isActive'], targetId)
       await auditPatientChange(tx, req.user!.id, targetId, 'MERGE_TARGET', Object.keys(data), sourceId)
       return { status: 200 }

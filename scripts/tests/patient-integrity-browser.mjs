@@ -12,7 +12,7 @@ try {
     await page.fill('input[type=email]', `demo.${role}@codeclinic-demo.invalid`)
     await page.fill('input[placeholder="••••••••"]', 'Demo-Clinic-2026!')
     await Promise.all([page.waitForURL(url => !url.pathname.startsWith('/login'), { timeout: 30000 }), page.click('button[type=submit]')])
-    await page.goto(web + prefix + '/patients/' + patientId)
+    await page.goto(web + prefix + '/patients/' + patientId + '?tab=overview')
     const edit = role === 'reception' ? page.getByRole('button', {name:'Edit',exact:true}) : page.getByTitle('Edit patient')
     await edit.first().click()
     const email = page.locator('input[type=email]').last()

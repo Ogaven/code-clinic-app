@@ -332,6 +332,9 @@ function OverviewTab({ patient, onRefresh, token }: { patient: any; onRefresh: (
               <label className="text-xs font-bold text-gray-500 dark:text-white/40 mb-1 block">Residence</label>
               <input value={form.address} onChange={e => setForm((f: any) => ({...f, address: e.target.value}))} className={inputCls} placeholder="e.g. Kampala, Ntinda" />
             </div>
+              <div><label className="block text-xs font-semibold text-gray-500">District</label>
+                <input value={form.district} onChange={e => setForm((f: any) => ({...f, district: e.target.value}))} className={inputCls} placeholder="District" />
+              </div>
             <div className="pt-1">
               <p className="text-xs font-black text-gray-400 dark:text-white/40 uppercase tracking-wider mb-2">Next of Kin</p>
               <div className="grid grid-cols-3 gap-3">

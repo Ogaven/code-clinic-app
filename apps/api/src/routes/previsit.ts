@@ -210,6 +210,7 @@ router.post('/submit', async (req, res) => {
 
     res.json({ success: true, patientId: patient.id, outcome, conflicts })
   } catch (e: any) {
+    if (e.message === 'PATIENT_DOB_INVALID') { res.status(400).json({ error: 'Enter a valid past date of birth' }); return }
     if (e.message === 'PATIENT_IDENTITY_REVIEW') {
       res.status(409).json({ error: 'Please contact reception to verify the patient details before submitting.' }); return
     }

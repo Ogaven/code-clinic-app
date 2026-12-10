@@ -2133,7 +2133,7 @@ ${notesHtml || '<p class="empty">No notes recorded for this patient.</p>'}
 
   async function handleMergePatient() {
     if (!mergeSource) return
-    if (!window.confirm('Confirm both records belong to the same patient after reviewing their full name, date of birth and contact. Only duplicates with no linked records can be archived.')) return
+    if (!window.confirm('Confirm both records belong to the same patient after reviewing their full name, date of birth and contact. Records with conflicting histories or complex dependencies require reconciliation.')) return
     setMergingPatient(true)
     setMergeError('')
     try {
@@ -2463,6 +2463,10 @@ ${notesHtml || '<p class="empty">No notes recorded for this patient.</p>'}
                 <input value={editForm.address} onChange={e => setEditForm((f: any) => ({ ...f, address: e.target.value }))}
                   className="w-full px-3 py-2 text-sm border border-slate-200 dark:border-white/10 dark:bg-gray-800 dark:text-white rounded-lg focus:ring-2 focus:ring-blue-500 focus:outline-none" />
               </div>
+              <div><label className="block text-xs font-semibold text-gray-500">District</label>
+                <input value={editForm.district} onChange={e => setEditForm((f: any) => ({ ...f, district: e.target.value }))}
+                  className="w-full px-3 py-2 text-sm border border-slate-200 dark:border-white/10 dark:bg-gray-800 dark:text-white rounded-lg focus:ring-2 focus:ring-blue-500 focus:outline-none" />
+              </div>
               <div>
                 <label className="block text-xs font-semibold text-slate-500 mb-1">How did they find us?</label>
                 <select value={editForm.referralSource} onChange={e => setEditForm((f: any) => ({ ...f, referralSource: e.target.value }))}
@@ -2565,7 +2569,7 @@ ${notesHtml || '<p class="empty">No notes recorded for this patient.</p>'}
               <p className="text-sm text-gray-500 dark:text-white/60">
                 Search for the <span className="font-semibold">duplicate</span> patient to merge into{' '}
                 <span className="font-semibold text-gray-700 dark:text-white/80">{patient?.firstName} {patient?.lastName}</span>.
-                Only empty, confirmed duplicate records can be archived. Linked clinical, financial or consent records require administrator reconciliation.
+                Confirm the same identity. Compatible demographic and linked records will be preserved on the surviving profile. Conflicting histories require administrator reconciliation.
               </p>
 
               {!mergeSource ? (

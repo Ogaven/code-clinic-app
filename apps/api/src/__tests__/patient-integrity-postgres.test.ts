@@ -119,6 +119,21 @@ it('preserves patient data, rejects invalid/stale edits and blocks destructive a
  expect((await call('/patients/'+id,'DELETE')).status).toBe(409)
  expect((await call('/patients/bulk-delete','POST',{patientIds:[id]})).status).toBe(409)
  expect(await prisma.appointment.findUnique({where:{id:booked.result.id}})).not.toBeNull()
+ // A verified administrator merge preserves the booked appointment and
+ // consent record; the source patient is archived and cannot be reactivated.
+ const admin=await prisma.user.create({data:{email:'patient-integrity-admin@example.invalid',passwordHash:await bcrypt.hash('synthetic-password',4),role:'ADMIN',firstName:'Synthetic',lastName:'Admin'}})
+ const adminLogin=await call('/auth/login','POST',{email:admin.email,password:'synthetic-password'},'')
+ expect(adminLogin.status).toBe(200)
+ token=adminLogin.result.accessToken
+ const target=await prisma.patient.create({data:{firstName:demographics.firstName,lastName:demographics.lastName,phone:normalizePhone(demographics.phone),dob:new Date(demographics.dob)}})
+ const source=await prisma.patient.findUniqueOrThrow({where:{id}})
+ const merged=await call('/patients/'+target.id+'/merge','POST',{sourceId:id,confirmedSamePatient:true,sourceUpdatedAt:source.updatedAt.toISOString(),targetUpdatedAt:target.updatedAt.toISOString()})
+ expect(merged.status).toBe(200)
+ expect((await prisma.patient.findUniqueOrThrow({where:{id}})).isActive).toBe(false)
+ expect((await prisma.appointment.findUniqueOrThrow({where:{id:booked.result.id}})).patientId).toBe(target.id)
+ expect(await prisma.patientConsent.count({where:{patientId:target.id}})).toBe(1)
+ expect((await prisma.patient.findUniqueOrThrow({where:{id:target.id}})).address).toBe(demographics.address)
+ expect((await call('/patients/'+id,'PATCH',{isActive:true})).status).toBe(409)
  const audit=await prisma.auditLog.findMany({where:{resourceId:id,resource:'PATIENT',action:'UPDATE'}})
  expect(audit.some(row=>row.metadata?.includes('changedFields'))).toBe(true)
  expect(audit.some(row=>row.metadata?.includes('updated@example.invalid'))).toBe(false)
