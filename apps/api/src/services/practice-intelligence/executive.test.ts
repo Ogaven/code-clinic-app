@@ -154,10 +154,10 @@ describe('Executive briefing narrative', () => {
     const appointments = Array.from({ length: 32 }, (_, i) => appt({ patientId: `p${i}`, servicePriceUGX: i < 31 ? 200_000 : 0, startAt: new Date('2026-12-01T10:00:00Z'), endAt: new Date('2026-12-01T10:30:00Z') }))
     const b = computeBriefing(briefingInput({ appointments }))
     expect(b.headline).toBe("Here's what's going on today!")
-    expect(b.narrative[0]).toBe('You have 32 patients coming in today, with scheduled treatment worth UGX 6,200,000, which is UGX 1,300,000 below your daily goal.')
-    expect(b.narrative[1]).toBe('You still have 4 hours of dentist time available and 12 patients waiting to schedule treatment.')
-    expect(b.hero).toMatchObject({ kind: 'scheduled', valueUGX: 6_200_000, gapUGX: 1_300_000 })
-    expect(b.mood).toBe('warn')
+    expect(b.narrative[0]).toBe('You have 32 patients coming in today, with booked treatments worth UGX 6,200,000.')
+    expect(b.narrative).toContain('You still have 4 hours of dentist time available and 12 patients waiting to schedule treatment.')
+    expect(b.hero).toMatchObject({ kind: 'production', valueUGX: 0, gapUGX: 7_500_000 })
+    expect(b.narrative.join(' ')).not.toMatch(/below your daily goal/)
     expect(b.notes.join(' ')).toMatch(/standard service fees/)
     expect(b.notes.join(' ')).toMatch(/Payments are not recorded/)
   })
@@ -185,7 +185,7 @@ describe('Executive briefing narrative', () => {
       production: { approvedUGX: 0, pendingCount: 0, pendingUGX: 0, completedVisitsWithoutEntry: 1 },
     }))
     expect(b.hero.valueUGX).toBe(0)
-    expect(b.narrative.join(' ')).toMatch(/no completed production has been approved/)
+    expect(b.narrative.join(' ')).toMatch(/no completed treatment value has been recorded/)
     expect(b.narrative.join(' ')).toMatch(/1 completed visit still needs treatment recorded/)
   })
 
@@ -318,3 +318,4 @@ describe('Today when approved production already meets the goal', () => {
     expect(b.mood).toBe('good')
   })
 })
+

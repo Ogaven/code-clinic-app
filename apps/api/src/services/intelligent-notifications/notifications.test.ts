@@ -211,7 +211,7 @@ describe('Deterministic briefings', () => {
     expect(m.body).toContain('UGX 1,200,000')
     expect(m.body).toContain('10.5 hours of dentist time still available')
     expect(m.body).toContain('3 appointments are not confirmed yet')
-    expect(m.context.facts.find(f => f.label === 'Daily production goal')?.value).toBe('UGX 5,000,000')
+    expect(m.context.facts.find(f => f.label === 'Daily treatment value goal')?.value).toBe('UGX 5,000,000')
   })
   it('keeps reception and dentist briefings free of financial figures', () => {
     const b = computeBriefing(input({ appointments: [appt('a1', 'p1', '2026-12-01T10:00:00Z')] }))
@@ -222,7 +222,7 @@ describe('Deterministic briefings', () => {
   it('distinguishes missing production entries from a genuine zero', () => {
     const incomplete = computeBriefing(input({ production: { approvedUGX: 0, pendingCount: 0, pendingUGX: 0, completedVisitsWithoutEntry: 3 } }))
     expect(incomplete.production.status).toBe('INCOMPLETE')
-    expect(middayBriefing(incomplete).body).toContain('This figure is not final: 3 completed visits still need production recorded')
+    expect(middayBriefing(incomplete).body).toContain('This figure is not final: 3 completed visits still need treatment recorded')
     const zero = computeBriefing(input({ production: { approvedUGX: 0, pendingCount: 0, pendingUGX: 0, completedVisitsWithoutEntry: 0 } }))
     expect(zero.production.status).toBe('ZERO')
     expect(endOfDayBriefing(zero, { overdueTasks: 0 }).body).toContain('genuine zero')
@@ -248,8 +248,8 @@ describe('Deterministic briefings', () => {
       dayGoals: [{ day: '2026-11-23', businessGoalUGX: 25_000_000, source: 'VERSION', versionId: 'v', overrideId: null, closed: false, closureNote: null }] }, 'week', new Date('2026-11-26T09:00:00Z')))
     const prior = computeBriefing(input({ production: { approvedUGX: 24_000_000, pendingCount: 0, pendingUGX: 0, completedVisitsWithoutEntry: 0 }, attendance: { attended: 50, noShows: 6, ratePercent: 89.3, unresolved: 0 } }, 'week', new Date('2026-11-19T09:00:00Z')))
     const m = periodSummary('weekly', last, prior, computeBriefing(input({}, 'today', now)))
-    expect(m.body).toContain('Last week you delivered UGX 30,000,000 in approved production — 120% of the UGX 25,000,000 goal, up 25% on the week before.')
-    expect(m.body).toContain('weekly production goal achieved')
+    expect(m.body).toContain('Last week you delivered UGX 30,000,000 in completed treatments — 120% of the UGX 25,000,000 goal, up 25% on the week before.')
+    expect(m.body).toContain('weekly treatment value goal achieved')
     expect(m.body).toContain('attendance rose from 89.3% to 95.2%')
     expect(m.body).toContain('60 patients attended (95.2% attendance: 60 of 63 resolved visits)')
   })

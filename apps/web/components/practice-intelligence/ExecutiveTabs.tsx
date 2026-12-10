@@ -98,7 +98,7 @@ export function DentistsTab({ range }: { range: Range }) {
       <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
         <Kpi label="Available dentist time" value={hours(data.clinic.availableMinutes)} icon={Clock} />
         <Kpi label="Booked within hours" value={hours(data.clinic.occupiedMinutes)} sub={`${percent(data.clinic.utilizationPercent)} of available`} icon={CalendarCheck} progress={data.clinic.utilizationPercent} />
-        <Kpi label="Approved production" value={compactUgx(data.clinic.productionUGX)} icon={HandCoins} />
+        <Kpi label="Value of completed treatments" value={compactUgx(data.clinic.productionUGX)} icon={HandCoins} />
         <Kpi label="Dentists" value={String(data.dentists.length)} icon={Users} />
       </div>
       <Panel title="Capacity-adjusted dentist performance" icon={Award}>
@@ -106,7 +106,7 @@ export function DentistsTab({ range }: { range: Range }) {
           <table className="w-full min-w-[900px] text-xs">
             <thead className="text-left text-[10.5px] uppercase tracking-wide text-gray-500 dark:text-white/50">
               <tr>
-                {['Dentist', 'Available', 'Booked', 'Time used', 'Measured treatment', 'Median visit (booked)', 'Attendance', 'Acceptance', 'Approved production', 'Per available hour', 'Absent days', 'Actions open / done'].map(h => <th key={h} className="whitespace-nowrap px-2 py-2 font-semibold">{h}</th>)}
+                {['Dentist', 'Available', 'Booked', 'Time used', 'Measured treatment', 'Median visit (booked)', 'Attendance', 'Acceptance', 'Value of completed treatments', 'Per available hour', 'Absent days', 'Actions open / done'].map(h => <th key={h} className="whitespace-nowrap px-2 py-2 font-semibold">{h}</th>)}
               </tr>
             </thead>
             <tbody className="divide-y divide-gray-100 dark:divide-white/10">
@@ -193,7 +193,7 @@ export function FinancialTab({ range }: { range: Range }) {
   return (
     <div className="space-y-4">
       <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-5">
-        <Kpi label="Approved production" value={compactUgx(data.approvedProductionUGX)} sub={`${data.approvedEntries} entries`} icon={BadgeCheck} tone="good" />
+        <Kpi label="Value of completed treatments" value={compactUgx(data.approvedProductionUGX)} sub={`${data.approvedEntries} entries`} icon={BadgeCheck} tone="good" />
         <Kpi label="Awaiting approval" value={compactUgx(data.pendingProductionUGX)} sub={`${data.pendingEntries} entries`} icon={Clock} tone={data.pendingEntries ? 'warn' : 'default'} />
         <Kpi label="Invoiced" value={compactUgx(data.invoicedUGX)} sub={`${data.invoices} invoices`} icon={FileText} />
         <Kpi label="Collected" value={data.collectedUGX === null ? 'Not recorded' : compactUgx(data.collectedUGX)} sub={data.collectionsRecorded ? `${data.payments} payments` : 'No payment records in app'} icon={Wallet} tone={data.collectionsRecorded ? 'default' : 'warn'} />
@@ -215,7 +215,7 @@ export function FinancialTab({ range }: { range: Range }) {
                 <YAxis tick={{ fontSize: 11 }} tickFormatter={v => compactUgx(Number(v))} width={48} />
                 <Tooltip formatter={(v: number) => ugx(v)} contentStyle={{ fontSize: 12, borderRadius: 12 }} />
                 <Legend wrapperStyle={{ fontSize: 11 }} />
-                <Bar dataKey="approvedUGX" name="Approved production" fill="#1A237E" radius={[4, 4, 0, 0]} isAnimationActive={false} />
+                <Bar dataKey="approvedUGX" name="Value of completed treatments" fill="#1A237E" radius={[4, 4, 0, 0]} isAnimationActive={false} />
                 <Bar dataKey="invoicedUGX" name="Invoiced" fill="#29ABE2" radius={[4, 4, 0, 0]} isAnimationActive={false} />
                 {data.collectionsRecorded && <Line dataKey="collectedUGX" name="Collected" stroke="#10b981" strokeWidth={2} dot={false} isAnimationActive={false} />}
               </ComposedChart>
@@ -318,7 +318,7 @@ export function ExperienceTab({ range }: { range: Range }) {
 // ── Intelligence Impact ──────────────────────────────────────────────────────
 
 const OUTCOME_LABEL: Record<string, string> = {
-  TREATMENT_BOOKED: 'Unscheduled treatment booked', SLOT_FILLED: 'Open slot filled', PATIENT_REACTIVATED: 'Patient reactivated',
+  TREATMENT_BOOKED: 'Patients waiting to schedule treatment booked', SLOT_FILLED: 'Open slot filled', PATIENT_REACTIVATED: 'Patient reactivated',
   APPOINTMENT_RECOVERED: 'Appointment recovered', REMINDED_ATTENDED: 'Reminded patient attended', TREATMENT_DELIVERED: 'Approved treatment delivered', COLLECTED: 'Payment collected',
 }
 
@@ -381,7 +381,7 @@ export function ImpactTab({ month, onMonthChange }: { month: string; onMonthChan
       </div>
       <div className="grid gap-4 xl:grid-cols-2">
         <Panel title="Linked outcomes this month" icon={ShieldCheck}>
-          {data.outcomes.length === 0 ? <p className="text-xs text-gray-500">No outcomes are linked to approved recommendations this month yet. Outcomes appear when an approved recommendation leads to a booking, attendance or approved production.</p> : (
+          {data.outcomes.length === 0 ? <p className="text-xs text-gray-500">No outcomes are linked to approved recommendations this month yet. Outcomes appear when an approved recommendation leads to a booking, attendance or completed treatment value.</p> : (
             <ul className="max-h-80 divide-y divide-gray-100 overflow-y-auto text-xs dark:divide-white/10">{data.outcomes.map(o => (
               <li key={`${o.type}-${o.recordId}`} className="flex flex-wrap items-baseline justify-between gap-2 py-1.5">
                 <span><span className="font-semibold text-gray-900 dark:text-white">{OUTCOME_LABEL[o.type] ?? o.type}</span> <span className="text-gray-500">· {o.recommendation}</span></span>
@@ -394,7 +394,7 @@ export function ImpactTab({ month, onMonthChange }: { month: string; onMonthChan
           <ul className="space-y-1.5 text-xs text-gray-700 dark:text-white/80">{data.rules.map(r => <li key={r}>• {r}</li>)}</ul>
           <div className="mt-3 rounded-xl border border-gray-100 p-3 text-xs dark:border-white/10">
             <p className="font-semibold text-gray-900 dark:text-white">General business context (not attributed)</p>
-            <p className="mt-1 text-gray-600 dark:text-white/70">Clinic approved production: {ugx(data.context.clinicProductionThisMonthUGX)} this month, against {ugx(data.context.clinicProductionLastMonthUGX)} last month.</p>
+            <p className="mt-1 text-gray-600 dark:text-white/70">Clinic completed treatment value: {ugx(data.context.clinicProductionThisMonthUGX)} this month, against {ugx(data.context.clinicProductionLastMonthUGX)} last month.</p>
             <p className="mt-1 text-gray-500">{data.context.note}</p>
           </div>
         </Panel>
@@ -480,7 +480,7 @@ const TARGET_FIELDS: Array<{ key: keyof GoalTargets; label: string; suffix: stri
   { key: 'attendancePercent', label: 'Patient attendance', suffix: '%', max: 100, step: 1, hint: 'Attended as a share of attended plus missed' },
   { key: 'capacityUtilisationPercent', label: 'Clinical capacity used', suffix: '%', max: 100, step: 1, hint: 'Booked dentist time as a share of available time' },
   { key: 'satisfactionRating', label: 'Patient satisfaction', suffix: '/ 5', max: 5, step: 0.1, hint: 'Average internal feedback rating' },
-  { key: 'collectionPercent', label: 'Collections', suffix: '%', max: 100, step: 1, hint: 'Collected as a share of approved production. Reported only once payments are recorded.' },
+  { key: 'collectionPercent', label: 'Collections', suffix: '%', max: 100, step: 1, hint: 'Collected as a share of completed treatment value. Reported only once payments are recorded.' },
 ]
 
 /** Whole-UGX amount input shown with thousands separators (stores digits only). */
@@ -586,7 +586,7 @@ export function GoalsTab({ onChanged }: { onChanged?: () => void }) {
         <Panel title={direct ? 'Change business goals' : 'Propose a goal change'} icon={Target} className="xl:col-span-2">
           <form onSubmit={propose} className="space-y-4" data-sarah="goals-daily-form">
             <div>
-              <p className="text-xs font-semibold text-gray-700 dark:text-white/80">Daily production goal by working day (UGX)</p>
+              <p className="text-xs font-semibold text-gray-700 dark:text-white/80">Daily treatment value goal by working day (UGX)</p>
               <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-4 lg:grid-cols-7">
                 {WEEKDAYS.map((d, i) => (
                   <label key={d} className="text-[11px] font-medium text-gray-600 dark:text-white/70">{d}
@@ -674,4 +674,5 @@ export function GoalsTab({ onChanged }: { onChanged?: () => void }) {
     </div>
   )
 }
+
 

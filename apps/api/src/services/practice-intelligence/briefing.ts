@@ -135,13 +135,13 @@ export type Opportunity = {
  * Distinguishes genuine zero production from production that is missing
  * because completed visits have no entry yet.
  *  RECORDED   approved production exists and no completed visit lacks an entry
- *  INCOMPLETE completed visits still need production recorded (figures are provisional)
+ *  INCOMPLETE completed visits still need treatment recorded (figures are provisional)
  *  ZERO       visits were completed, all recorded, and nothing was approved
  *  NOT_YET    the period has not happened yet / no completed visits
  */
 export type ProductionStatus = 'RECORDED' | 'INCOMPLETE' | 'ZERO' | 'NOT_YET'
 export function productionStatus(tf: 'past' | 'future' | 'current', approvedUGX: number, p: { pendingCount: number; completedVisitsWithoutEntry: number }, attended: number): ProductionStatus {
-  if (p.completedVisitsWithoutEntry > 0) return 'INCOMPLETE'
+  if (p.completedVisitsWithoutEntry > 0 || p.pendingCount > 0) return 'INCOMPLETE'
   if (approvedUGX > 0) return 'RECORDED'
   if (tf === 'future' || attended === 0) return p.pendingCount > 0 ? 'INCOMPLETE' : 'NOT_YET'
   return p.pendingCount > 0 ? 'INCOMPLETE' : 'ZERO'
@@ -191,7 +191,7 @@ export function computeBriefing(input: BriefingInput) {
     if (!goal) return ''
     if (value >= goal) { mood = 'good'; return `, which is ${ugxText(value - goal)} above your ${noun} goal` }
     mood = 'warn'
-    return `, which is ${ugxText(goal - value)} below your ${noun} goal`
+    return `, which is ${ugxText(goal - value)} still to be booked to reach your ${noun} goal`
   }
   const waitingClause = unscheduledCount > 0 ? ` and ${plural(unscheduledCount, 'patient')} waiting to schedule treatment` : ''
 
@@ -206,13 +206,21 @@ export function computeBriefing(input: BriefingInput) {
     } else {
       const lead = range.period === 'today'
         ? sessionsOver ? `You had ${plural(patientsBooked, 'patient')} booked today` : `You have ${plural(patientsBooked, 'patient')} coming in today` : `Tomorrow you have ${plural(patientsBooked, 'patient')} booked`
-      // Once completed, approved work already meets the goal, compare that instead of the schedule.
-      const goalMetByProduction = range.period === 'today' && businessGoal !== null && businessGoal > 0 && approved >= businessGoal
-      narrative.push(`${lead}, with scheduled treatment worth ${ugxText(scheduled.totalUGX)}${goalMetByProduction ? '' : scheduleVsGoal(scheduled.totalUGX, businessGoal, 'daily')}.`)
-      if (goalMetByProduction) {
+      narrative.push(`${lead}, with booked treatments worth ${ugxText(scheduled.totalUGX)}.`)
+    }
+    if (range.period === 'today') {
+      const status = productionStatus(tf, approved, input.production, input.attendance.attended)
+      if (businessGoal && approved >= businessGoal) {
         mood = 'good'
-        narrative.push(`You've already delivered ${ugxText(approved)} in approved production today, ${ugxText(approved - businessGoal!)} above your daily goal. Great work!`)
+        narrative.push(`Your team completed treatments worth ${ugxText(approved)} today, ${ugxText(approved - businessGoal)} above your daily goal. Well done to the team!`)
+      } else if (status === 'INCOMPLETE' && approved === 0) {
+        narrative.push('Completed treatment records are incomplete. Progress towards the goal is not yet available.')
+      } else if (approved > 0) {
+        narrative.push(`Recorded completed treatments are worth ${ugxText(approved)} today${businessGoal ? `, with ${ugxText(businessGoal - approved)} remaining to reach the goal` : ''}.`)
+      } else if (businessGoal) {
+        narrative.push(`Today's treatment value goal is ${ugxText(businessGoal)}.`)
       }
+
     }
     if (!allClosed && sessionsOver) {
       narrative.push(`Today's clinical sessions have finished${unscheduledCount > 0 ? `, and ${plural(unscheduledCount, 'patient')} ${unscheduledCount === 1 ? 'is' : 'are'} still waiting to schedule treatment` : ''}.`)
@@ -221,13 +229,12 @@ export function computeBriefing(input: BriefingInput) {
       else if (unscheduledCount > 0) narrative.push(`The diary is full, and ${plural(unscheduledCount, 'patient')} are still waiting to schedule treatment.`)
       else narrative.push('The diary is fully booked.')
     }
-    if (range.period === 'today' && approved > 0 && !(businessGoal && approved >= businessGoal)) narrative.push(`So far, ${ugxText(approved)} of completed treatment has been approved today.`)
     if (range.period === 'today' && input.production.completedVisitsWithoutEntry > 0) {
-      narrative.push(`${plural(input.production.completedVisitsWithoutEntry, 'completed visit')} still ${input.production.completedVisitsWithoutEntry === 1 ? 'needs' : 'need'} production recorded.`)
+      narrative.push(`${plural(input.production.completedVisitsWithoutEntry, 'completed visit')} still ${input.production.completedVisitsWithoutEntry === 1 ? 'needs' : 'need'} treatment recorded.`)
     }
     if (unconfirmed > 0) narrative.push(`${plural(unconfirmed, 'appointment')} ${unconfirmed === 1 ? 'is' : 'are'} not confirmed yet.`)
     if (businessGoal && opGoal !== null && opGoal < businessGoal && lostToAbsence >= 60) {
-      narrative.push(`Because ${hoursText(lostToAbsence)} of dentist time is unavailable, your capacity-adjusted goal is ${ugxText(opGoal)}.`)
+      narrative.push(`Because ${hoursText(lostToAbsence)} of dentist time is unavailable, your adjusted daily goal is ${ugxText(opGoal)}.`)
     }
   } else if (range.period === 'yesterday') {
     const seen = input.attendance.attended
@@ -239,30 +246,30 @@ export function computeBriefing(input: BriefingInput) {
     if (approved > 0 && businessGoal) {
       if (approved >= businessGoal) {
         mood = 'good'
-        narrative.push(`Approved production was ${ugxText(approved)}, beating your daily goal of ${ugxText(businessGoal)} by ${ugxText(approved - businessGoal)}. Great work!`)
+        narrative.push(`Recorded completed treatment value was ${ugxText(approved)}, beating your daily goal of ${ugxText(businessGoal)} by ${ugxText(approved - businessGoal)}. Great work!`)
       } else {
         mood = 'warn'
-        narrative.push(`Approved production was ${ugxText(approved)}, ${ugxText(businessGoal - approved)} short of your daily goal of ${ugxText(businessGoal)} (${pctOf(approved, businessGoal)}% achieved).`)
+        narrative.push(`Recorded completed treatment value was ${ugxText(approved)}, ${ugxText(businessGoal - approved)} short of your daily goal of ${ugxText(businessGoal)} (${pctOf(approved, businessGoal)}% achieved).`)
       }
     } else if (approved > 0) {
-      narrative.push(`Approved production was ${ugxText(approved)}.`)
+      narrative.push(`Recorded completed treatment value was ${ugxText(approved)}.`)
     } else if (scheduled.totalUGX > 0) {
-      narrative.push(`Scheduled treatment was worth ${ugxText(scheduled.totalUGX)}, but no completed production has been approved for the day yet.`)
+      narrative.push(`Scheduled treatment was worth ${ugxText(scheduled.totalUGX)}, but no completed treatment value has been recorded for the day yet.`)
     }
     if (input.production.completedVisitsWithoutEntry > 0) {
       narrative.push(`Yesterday's results are not final: ${plural(input.production.completedVisitsWithoutEntry, 'completed visit')} still ${input.production.completedVisitsWithoutEntry === 1 ? 'needs' : 'need'} treatment recorded.`)
     }
-    if (input.production.pendingCount > 0) narrative.push(`${plural(input.production.pendingCount, 'production entry', 'production entries')} worth ${ugxText(input.production.pendingUGX)} ${input.production.pendingCount === 1 ? 'is' : 'are'} waiting for approval.`)
+    if (input.production.pendingCount > 0) narrative.push(`${plural(input.production.pendingCount, 'treatment record', 'treatment records')} worth ${ugxText(input.production.pendingUGX)} ${input.production.pendingCount === 1 ? 'is' : 'are'} waiting for approval.`)
     if (unused >= 60 && !allClosed) narrative.push(`${hoursText(unused)} of dentist time went unbooked.`)
     if (input.noShowsNotRebooked > 0) narrative.push(`${plural(input.noShowsNotRebooked, 'patient')} who missed ${input.noShowsNotRebooked === 1 ? 'has' : 'have'} not been rebooked yet.`)
   } else {
     const noun = range.period === 'week' ? 'weekly' : 'monthly'
     const span = range.period === 'week' ? 'this week' : 'this month'
     if (tf === 'future') {
-      narrative.push(`${range.period === 'week' ? 'This week' : 'This month'} has scheduled treatment worth ${ugxText(scheduled.totalUGX)} so far${scheduleVsGoal(scheduled.totalUGX, businessGoal, noun)}.`)
+      narrative.push(`${range.period === 'week' ? 'This week' : 'This month'} has booked treatment worth ${ugxText(scheduled.totalUGX)} so far${scheduleVsGoal(scheduled.totalUGX, businessGoal, noun)}.`)
     } else {
       const achieved = businessGoal ? ` — ${pctOf(approved, businessGoal)}% of your ${noun} goal of ${ugxText(businessGoal)}` : ''
-      narrative.push(`So far ${span} you've delivered ${ugxText(approved)} in approved production${achieved}.`)
+      narrative.push(`So far ${span} you've delivered ${ugxText(approved)} in completed treatments${achieved}.`)
       if (businessGoal && approved >= businessGoal) {
         mood = 'good'
         narrative.push(`You've already reached your ${noun} goal — congratulations!`)
@@ -271,7 +278,7 @@ export function computeBriefing(input: BriefingInput) {
           ? projected >= businessGoal ? ', enough to reach your goal if every visit goes ahead' : `, still ${ugxText(businessGoal - projected)} short of your goal`
           : ''
         mood = businessGoal ? (projected >= businessGoal ? 'good' : 'warn') : 'neutral'
-        narrative.push(`Scheduled treatment worth ${ugxText(ahead.totalUGX)} is still ahead, which would bring you to ${ugxText(projected)}${reach}.`)
+        narrative.push(`Booked treatment worth ${ugxText(ahead.totalUGX)} is still ahead, which would bring you to ${ugxText(projected)}${reach}.`)
       } else if (businessGoal) {
         mood = 'warn'
       }
@@ -298,7 +305,7 @@ export function computeBriefing(input: BriefingInput) {
     notes.push(`${ugxText(scheduled.standardFeeUGX)} of scheduled value comes from standard service fees, because ${plural(scheduled.standardFeeVisits, 'visit')} ${scheduled.standardFeeVisits === 1 ? 'is' : 'are'} not linked to a treatment plan. ${ugxText(scheduled.planLinkedUGX)} comes from linked treatment plans.`)
   }
   if (scheduled.unpricedVisits > 0) notes.push(`${plural(scheduled.unpricedVisits, 'visit')} ${scheduled.unpricedVisits === 1 ? 'has' : 'have'} no price and ${scheduled.unpricedVisits === 1 ? 'is' : 'are'} not counted in scheduled value.`)
-  if (!configured) notes.push('No production goal is configured yet. Set one in Business Goals.')
+  if (!configured) notes.push('No treatment value goal is configured yet. Set one in Business Goals.')
   if (closedDays > 0 && !allClosed) notes.push(`${plural(closedDays, 'closed day')} ${closedDays === 1 ? 'has' : 'have'} no goal.`)
   if (!input.collections.recorded) notes.push('Payments are not recorded in Code Clinic yet, so collections are not shown.')
 
@@ -314,8 +321,8 @@ export function computeBriefing(input: BriefingInput) {
     opportunities.push({ key: 'planned-unscheduled', title: `${plural(input.unscheduled.plannedCount, 'treatment plan')} awaiting a decision`, detail: 'Presented plans with no appointment. Follow up respectfully; agreed follow-up dates are excluded.', count: input.unscheduled.plannedCount, valueUGX: input.unscheduled.plannedUGX, section: 'actions', priority: 'medium' })
   }
   if (unconfirmed > 0) opportunities.push({ key: 'unconfirmed', title: `${plural(unconfirmed, 'unconfirmed appointment')}`, detail: 'Reminder drafts are ready for staff to review and send.', count: unconfirmed, valueUGX: null, section: 'actions', priority: 'high' })
-  if (input.production.completedVisitsWithoutEntry > 0) opportunities.push({ key: 'record-production', title: `${plural(input.production.completedVisitsWithoutEntry, 'completed visit')} without production`, detail: 'Record what was delivered so results are complete.', count: input.production.completedVisitsWithoutEntry, valueUGX: null, section: 'production', priority: 'high' })
-  if (input.production.pendingCount > 0) opportunities.push({ key: 'approve-production', title: `${plural(input.production.pendingCount, 'production entry', 'production entries')} to approve`, detail: 'A second administrator approves each entry.', count: input.production.pendingCount, valueUGX: input.production.pendingUGX, section: 'production', priority: 'medium' })
+  if (input.production.completedVisitsWithoutEntry > 0) opportunities.push({ key: 'record-production', title: `${plural(input.production.completedVisitsWithoutEntry, 'completed visit')} without a treatment record`, detail: 'Record what was delivered so results are complete.', count: input.production.completedVisitsWithoutEntry, valueUGX: null, section: 'production', priority: 'high' })
+  if (input.production.pendingCount > 0) opportunities.push({ key: 'approve-production', title: `${plural(input.production.pendingCount, 'treatment record', 'treatment records')} to approve`, detail: 'Review older entries against the treatment records before counting them.', count: input.production.pendingCount, valueUGX: input.production.pendingUGX, section: 'production', priority: 'medium' })
   if (input.noShowsNotRebooked > 0) opportunities.push({ key: 'rebook-no-shows', title: `${plural(input.noShowsNotRebooked, 'missed appointment')} not rebooked`, detail: 'Offer these patients a new time.', count: input.noShowsNotRebooked, valueUGX: null, section: 'scheduling', priority: 'medium' })
   if (input.recallDue > 0) opportunities.push({ key: 'recall', title: `${plural(input.recallDue, 'patient')} due for recall`, detail: 'Due or overdue recall with nothing booked.', count: input.recallDue, valueUGX: null, section: 'growth', priority: 'low' })
   if (input.satisfaction.lowRatings > 0) opportunities.push({ key: 'low-ratings', title: `${plural(input.satisfaction.lowRatings, 'low rating')} to follow up`, detail: 'Patients who rated their visit 3 or below.', count: input.satisfaction.lowRatings, valueUGX: null, section: 'experience', priority: 'medium' })
@@ -324,21 +331,17 @@ export function computeBriefing(input: BriefingInput) {
   opportunities.sort((a, b) => rank[a.priority] - rank[b.priority] || (b.valueUGX ?? 0) - (a.valueUGX ?? 0))
 
   // ── Hero figure ──────────────────────────────────────────────────────────
-  const hero = range.period === 'yesterday'
-    ? { kind: 'production' as const, label: 'Approved production', valueUGX: approved, goalUGX: businessGoal }
-    : range.period === 'today' && approved > 0 && approved >= scheduled.totalUGX
-      ? { kind: 'production' as const, label: 'Approved production today', valueUGX: approved, goalUGX: businessGoal }
-      : range.period === 'today' || range.period === 'tomorrow'
-      ? { kind: 'scheduled' as const, label: 'Scheduled treatment value', valueUGX: scheduled.totalUGX, goalUGX: businessGoal }
-      : tf === 'future'
-        ? { kind: 'scheduled' as const, label: 'Scheduled treatment value', valueUGX: scheduled.totalUGX, goalUGX: businessGoal }
-        : { kind: 'production' as const, label: 'Approved production so far', valueUGX: approved, goalUGX: businessGoal }
+  const hero = tf === 'future'
+    ? { kind: 'scheduled' as const, label: 'Expected value of booked treatments', valueUGX: scheduled.totalUGX, goalUGX: businessGoal }
+    : { kind: 'production' as const, label: 'Value of completed treatments', valueUGX: approved, goalUGX: businessGoal }
   const heroGap = hero.goalUGX ? hero.goalUGX - hero.valueUGX : null
 
   return {
     period: range.period,
     label: range.label,
-    headline: HEADLINES[range.period],
+    headline: range.period === 'today' && businessGoal !== null && businessGoal > 0 && approved >= businessGoal
+      ? (approved === businessGoal ? 'You have achieved today’s goal!' : 'You have exceeded today’s goal!')
+      : HEADLINES[range.period],
     startDate: range.startDate,
     endDate: range.endDate,
     today: range.today,
@@ -394,3 +397,4 @@ export function computeBriefing(input: BriefingInput) {
 }
 
 export type Briefing = ReturnType<typeof computeBriefing>
+

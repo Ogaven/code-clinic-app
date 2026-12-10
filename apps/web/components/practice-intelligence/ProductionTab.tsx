@@ -48,7 +48,7 @@ export function RecordProductionDrawer({ item, onClose, onSaved }: { item: Queue
       onSaved()
       onClose()
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to record production')
+      setError(err instanceof Error ? err.message : 'Unable to record treatment')
     } finally {
       setBusy(false)
     }
@@ -56,7 +56,7 @@ export function RecordProductionDrawer({ item, onClose, onSaved }: { item: Queue
   return (
     <Drawer open={Boolean(item)} title="Record treatment delivered" subtitle={item?.label} onClose={onClose}>
       <form onSubmit={submit} className="space-y-3 text-sm">
-        <p className="rounded-xl bg-cyan-50 p-3 text-xs text-cyan-900 dark:bg-cyan-500/10 dark:text-cyan-200">Record only treatment that was actually delivered at this visit. The entry stays pending until a different administrator approves it. Invoices and payments are not used.</p>
+        <p className="rounded-xl bg-cyan-50 p-3 text-xs text-cyan-900 dark:bg-cyan-500/10 dark:text-cyan-200">Record only treatment that was actually delivered at this visit. The completed treatment value is recorded immediately. Invoices and payments are not used.</p>
         <label className="block">Delivered at (Kampala time)
           <input type="datetime-local" required value={deliveredAt} onChange={e => setDeliveredAt(e.target.value)} className="mt-1 w-full rounded-lg border border-gray-200 p-2 dark:border-white/10 dark:bg-slate-800" />
         </label>
@@ -82,7 +82,7 @@ export function ProductionQueue({ items, onRecorded }: { items: QueueItem[]; onR
   const remaining = items.filter(i => !done.has(i.id))
   return (
     <>
-      {remaining.length === 0 ? <p className="text-xs text-gray-500">Every completed visit in this period has a production entry.</p> : (
+      {remaining.length === 0 ? <p className="text-xs text-gray-500">Every completed visit in this period has a treatment record.</p> : (
         <ul className="divide-y divide-gray-100 rounded-xl border border-gray-100 dark:divide-white/10 dark:border-white/10">
           {remaining.slice(0, 50).map(item => (
             <li key={item.id} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs">
@@ -108,17 +108,17 @@ export default function ProductionTab({ data, reload }: { data: Overview; reload
     <div className="space-y-4">
       {error && <ErrorNote message={error} />}
       <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
-        <Kpi label="Approved production" value={compactUgx(p.netApprovedUGX)} sub="Approved clinical ledger only" icon={Wallet} tone={p.netApprovedUGX > 0 ? 'good' : 'bad'} />
+        <Kpi label="Value of completed treatments" value={compactUgx(p.netApprovedUGX)} sub="Approved clinical ledger only" icon={Wallet} tone={p.netApprovedUGX > 0 ? 'good' : 'bad'} />
         <Kpi label="Period goal" value={p.periodGoalUGX === null ? 'Not set' : compactUgx(p.periodGoalUGX)} sub={p.goalsConfigured ? 'From Business Goals' : 'Set in Business Goals'} icon={Target} />
         <Kpi label="Goal achieved" value={percent(p.goalAchievedPercent)} icon={Goal} progress={p.goalAchievedPercent}
           tone={p.goalAchievedPercent === null ? 'default' : p.goalAchievedPercent >= 90 ? 'good' : p.goalAchievedPercent >= 60 ? 'warn' : 'bad'} />
-        <Kpi label="Awaiting approval" value={`${p.pendingApprovalCount}`} sub="Entries pending a second admin" icon={BadgeCheck} tone={p.pendingApprovalCount ? 'warn' : 'default'} />
+        <Kpi label="Awaiting approval" value={`${p.pendingApprovalCount}`} sub="Older records awaiting review" icon={BadgeCheck} tone={p.pendingApprovalCount ? 'warn' : 'default'} />
         <Kpi label="Visits not recorded" value={`${p.completedVisitsWithoutProduction}`} sub={`of ${p.completedVisits} completed visits`} icon={ClipboardList} tone={p.completedVisitsWithoutProduction ? 'warn' : 'good'} />
         <Kpi label="Treatment acceptance" value={percent(t.acceptanceRatePercent)} sub={`${t.accepted} of ${t.presented} plans · ${compactUgx(t.acceptedValueUGX)}`} icon={Stethoscope} progress={t.acceptanceRatePercent} />
       </div>
 
-      <Panel title="Approved production against goal" icon={Target}
-        actions={<Link href="/clinical-production" className="text-xs font-semibold text-cyan-700 dark:text-cyan-300">Review approvals →</Link>}>
+      <Panel title="Value of completed treatments against goal" icon={Target}
+        actions={<Link href="/clinical-production" className="text-xs font-semibold text-cyan-700 dark:text-cyan-300">Review older records →</Link>}>
         <div className="h-64 w-full">
           <ResponsiveContainer>
             <ComposedChart data={rows} margin={{ top: 8, right: 8, left: 0, bottom: 0 }}>
@@ -132,15 +132,15 @@ export default function ProductionTab({ data, reload }: { data: Overview; reload
             </ComposedChart>
           </ResponsiveContainer>
         </div>
-        <p className="mt-2 text-[11px] text-gray-500">Production counts approved treatment deliveries on their delivery date. Invoices and cash collections are not production.</p>
+        <p className="mt-2 text-[11px] text-gray-500">Completed treatment values are recorded on the day treatment is completed. Payments received are reported separately.</p>
       </Panel>
 
       <div className="grid gap-4 xl:grid-cols-2">
-        <Panel title="Completed visits awaiting production" icon={ClipboardCheck}>
+        <Panel title="Completed visits needing a treatment record" icon={ClipboardCheck}>
           <ProductionQueue items={data.completedWithoutProduction} onRecorded={reload} />
         </Panel>
         <div className="space-y-4">
-          <Panel title="Production goals" icon={Goal}>
+          <Panel title="Treatment value goals" icon={Goal}>
             <p className="text-xs text-gray-600 dark:text-white/70">Goals are set per working day in Business Goals, with an effective date and management approval. Past periods keep the goal that applied at the time.</p>
             <a href="#goals" className="mt-2 inline-block text-xs font-semibold text-cyan-700 dark:text-cyan-300">Open Business Goals →</a>
           </Panel>
@@ -158,3 +158,4 @@ export default function ProductionTab({ data, reload }: { data: Overview; reload
     </div>
   )
 }
+

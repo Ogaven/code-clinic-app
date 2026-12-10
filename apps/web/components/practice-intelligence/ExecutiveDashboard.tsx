@@ -64,11 +64,11 @@ export function CompactBriefingCard({ data, period, loading, onPeriodChange, onR
           </div>
           <div className="rounded-2xl bg-white/[0.08] p-3 ring-1 ring-white/15">
             <p className="text-[10.5px] font-bold uppercase tracking-[0.12em] text-cyan-200">{data.hero.label}</p>
-            <p className="mt-0.5 text-[26px] font-black leading-none tabular-nums"><span className="mr-1 text-sm font-bold text-white/70">UGX</span>{n(Math.round(data.hero.valueUGX))}</p>
-            {data.hero.goalUGX ? (
+            <p className="mt-0.5 text-[26px] font-black leading-none tabular-nums"><span className="mr-1 text-sm font-bold text-white/70">UGX</span>{data.hero.kind === 'production' && data.production.status === 'INCOMPLETE' && data.hero.valueUGX === 0 ? 'Unavailable' : n(Math.round(data.hero.valueUGX))}</p>
+            {data.hero.goalUGX && !(data.hero.kind === 'production' && data.production.status === 'INCOMPLETE' && data.hero.valueUGX === 0) ? (
               <>
                 <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-white/15"><div className={cn('h-full rounded-full', (pct ?? 0) >= 100 ? 'bg-gradient-to-r from-emerald-300 to-lime-300' : 'bg-gradient-to-r from-cyan-300 to-sky-200')} style={{ width: `${Math.min(100, Math.max(2, pct ?? 0))}%` }} /></div>
-                <p className="mt-1 flex justify-between text-[11px] text-white/80"><span>{pct ?? 0}% of {ugx(data.hero.goalUGX)}</span><span className={cn('font-semibold', gap !== null && gap > 0 ? 'text-amber-200' : 'text-emerald-200')}>{gap === null ? '' : gap > 0 ? `${compactUgx(gap)} to go` : `${compactUgx(-gap)} above`}</span></p>
+                <p className="mt-1 flex justify-between text-[11px] text-white/80"><span>{pct ?? 0}% of {ugx(data.hero.goalUGX)}</span><span className={cn('font-semibold', gap !== null && gap > 0 ? 'text-amber-200' : 'text-emerald-200')}>{gap === null ? '' : gap > 0 ? `${compactUgx(gap)} ${data.hero.kind === 'scheduled' ? 'more to book' : 'to go'}` : `${compactUgx(-gap)} above`}</span></p>
               </>
             ) : <p className="mt-1 text-[11px] text-white/70">No goal set for this period</p>}
           </div>
@@ -169,12 +169,12 @@ export function ExecutiveAnalytics({ data, onOpen }: { data: Briefing; onOpen: O
   return (
     <div className="space-y-4">
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-5">
-        <KpiCard label="Approved production" icon={Stethoscope} gradient="from-emerald-400 to-teal-500" onClick={go('production')}
-          value={future ? '—' : compactUgx(b.production.approvedUGX)}
-          sub={future ? 'Not delivered yet' : goal ? `${b.goal.achievedPercent ?? 0}% of ${compactUgx(goal)} goal` : 'Completed and approved'}
+        <KpiCard label="Value of completed treatments" icon={Stethoscope} gradient="from-emerald-400 to-teal-500" onClick={go('production')}
+          value={future || (b.production.status === 'INCOMPLETE' && b.production.approvedUGX === 0) ? '—' : compactUgx(b.production.approvedUGX)}
+          sub={future ? 'Not delivered yet' : goal ? `${b.goal.achievedPercent ?? 0}% of ${compactUgx(goal)} goal` : 'Completed and recorded'}
           progress={future ? null : b.goal.achievedPercent} badge={future ? undefined : PRODUCTION_BADGE[b.production.status ?? '']} />
-        <KpiCard label="Scheduled treatment" icon={CalendarCheck} gradient="from-sky-400 to-blue-600" onClick={go('scheduling')}
-          value={compactUgx(b.scheduled.totalUGX)} sub={<>Booked work, not yet production{b.scheduled.unpricedVisits ? ` · ${b.scheduled.unpricedVisits} unpriced` : ''}</>} />
+        <KpiCard label="Value of booked treatments" icon={CalendarCheck} gradient="from-sky-400 to-blue-600" onClick={go('scheduling')}
+          value={compactUgx(b.scheduled.totalUGX)} sub={<>Expected treatment value{b.scheduled.unpricedVisits ? ` · ${b.scheduled.unpricedVisits} unpriced` : ''}</>} />
         <KpiCard label="Goal outlook" icon={Target} gradient="from-indigo-500 to-violet-500" onClick={go('goals')}
           value={goal ? `${b.goal.projectedPercent ?? 0}%` : '—'}
           sub={goal ? <>Projected if every booked visit goes ahead ({compactUgx(b.goal.projectedUGX)} of {compactUgx(goal)})</> : 'Set a goal in Business Goals'}
@@ -204,7 +204,7 @@ export function ExecutiveAnalytics({ data, onOpen }: { data: Briefing; onOpen: O
           {goal ? (
             <div className="space-y-4">
               <Segmented parts={[
-                { label: 'Approved production', value: b.production.approvedUGX, className: 'bg-gradient-to-r from-emerald-400 to-teal-500' },
+                { label: 'Value of completed treatments', value: b.production.approvedUGX, className: 'bg-gradient-to-r from-emerald-400 to-teal-500' },
                 { label: 'Scheduled still ahead', value: b.scheduled.aheadUGX, className: 'bg-gradient-to-r from-sky-300 to-sky-500' },
                 { label: 'Gap to goal', value: Math.max(0, goal - b.goal.projectedUGX), className: 'bg-gray-300 dark:bg-white/20' },
               ]} />
@@ -223,9 +223,9 @@ export function ExecutiveAnalytics({ data, onOpen }: { data: Briefing; onOpen: O
                   </ResponsiveContainer>
                 </div>
               )}
-              <p className="text-[11px] text-gray-500 dark:text-slate-400">The period goal is the sum of each day's goal in force on that day. Only approved production counts towards it; scheduled treatment is shown as a forecast.</p>
+              <p className="text-[11px] text-gray-500 dark:text-slate-400">The period goal is the sum of each day's goal in force on that day. Only completed treatment value counts towards it; scheduled treatment is shown as a forecast.</p>
             </div>
-          ) : <p className="text-sm text-gray-600 dark:text-slate-300">No production goal is configured. <button type="button" onClick={go('goals')} className="font-semibold text-cyan-700 dark:text-cyan-300">Set Business Goals →</button></p>}
+          ) : <p className="text-sm text-gray-600 dark:text-slate-300">No treatment value goal is configured. <button type="button" onClick={go('goals')} className="font-semibold text-cyan-700 dark:text-cyan-300">Set Business Goals →</button></p>}
         </ChartCard>
 
         <ChartCard title="Dentist time" icon={Clock}>
@@ -303,9 +303,10 @@ export function ExecutiveAnalytics({ data, onOpen }: { data: Briefing; onOpen: O
       {b.notes.length > 0 && (
         <details className="rounded-2xl border border-gray-100 bg-white p-4 text-xs text-gray-600 shadow-sm dark:border-white/10 dark:bg-white/[0.04] dark:text-slate-300">
           <summary className="flex cursor-pointer items-center gap-1.5 font-semibold text-gray-800 dark:text-white"><Info size={13} />About these figures</summary>
-          <ul className="mt-2 space-y-1">{b.notes.map(x => <li key={x}>• {x}</li>)}<li>• Scheduled treatment is booked work. Approved production is completed treatment confirmed by a second administrator.</li></ul>
+          <ul className="mt-2 space-y-1">{b.notes.map(x => <li key={x}>• {x}</li>)}<li>• Scheduled treatment is booked work. Completed treatment values come from completed treatment records.</li></ul>
         </details>
       )}
     </div>
   )
 }
+

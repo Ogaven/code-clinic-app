@@ -202,7 +202,7 @@ export default function ActionCentreTab({ data, reload, initialFilter = 'ALL' }:
     <div className="space-y-4">
       <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
         <Kpi label="Open slots · 7 days" value={`${s.openSlots}`} sub={`${hours(s.openMinutes)} free`} icon={CalendarClock} />
-        <Kpi label="Unscheduled treatment" value={compactUgx(s.unscheduledTreatmentUGX)} sub={`${s.unscheduledTreatments} plans`} icon={Stethoscope} />
+        <Kpi label="Patients waiting to schedule treatment" value={compactUgx(s.unscheduledTreatmentUGX)} sub={`${s.unscheduledTreatments} plans`} icon={Stethoscope} />
         <Kpi label="Active waitlist" value={`${s.activeWaitlist}`} icon={ListTodo} />
         <Kpi label="Recall due, not booked" value={`${s.recallWithoutBooking}`} icon={UserRoundSearch} />
         <Kpi label="Reminders to confirm" value={`${counts.SEND_REMINDER ?? 0}`} sub="Next 48 hours" icon={BellRing} />
@@ -250,3 +250,4 @@ export default function ActionCentreTab({ data, reload, initialFilter = 'ALL' }:
     </div>
   )
 }
+

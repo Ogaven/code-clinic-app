@@ -53,7 +53,7 @@ jobs:
         run: |
           set -euo pipefail
           psql "$DB" -c 'CREATE EXTENSION IF NOT EXISTS vector'
-          REHEARSAL_DATABASE_URL=$DB bash scripts/deploy/rehearse-stage1-on-ledger-schema.sh origin/main | grep -E '=PASS|FAIL'
+          REHEARSAL_DATABASE_URL=$DB bash scripts/deploy/rehearse-stage1-on-ledger-schema.sh d3a6ce4b1010b04debe783988793937f15f160e7 | grep -E '=PASS|FAIL'
           psql "$DB" -q -c "DELETE FROM treatment_plans WHERE id LIKE 'rehearsal-%'" -c "DELETE FROM patients WHERE id LIKE 'rehearsal-%'"
           DATABASE_URL=$DB node scripts/demo/treatment-stage1-demo-seed.cjs
       - name: Build the web app

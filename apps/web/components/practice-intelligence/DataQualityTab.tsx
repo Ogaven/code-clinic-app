@@ -130,7 +130,7 @@ export default function DataQualityTab({ data, reload }: { data: DataQuality; re
       </div>
 
       <div className="grid gap-4 xl:grid-cols-2">
-        <Panel title="Clinical production records" icon={ClipboardCheck}
+        <Panel title="Treatment performance records" icon={ClipboardCheck}
           actions={<span className="flex gap-1.5">{Object.entries(data.production.byStatus).map(([k, v]) => <Pill key={k} tone={k === 'APPROVED' ? 'good' : k === 'PENDING' ? 'warn' : 'muted'}>{k.toLowerCase()} {v}</Pill>)}</span>}>
           <p className="mb-3 text-xs text-gray-600 dark:text-white/70">{data.production.explanation}</p>
           <ProductionQueue items={data.production.completedWithoutEntry} onRecorded={reload} />
@@ -149,3 +149,4 @@ export default function DataQualityTab({ data, reload }: { data: DataQuality; re
     </div>
   )
 }
+
