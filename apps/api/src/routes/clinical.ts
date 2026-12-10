@@ -1,3 +1,4 @@
+import { recordCompletedTreatment } from '../services/record-completed-treatment'
 import { trackProviderUsage } from '../lib/track-provider-usage'
 import { Router } from 'express'
 import { requireAuth } from '../middleware/auth'
@@ -259,7 +260,8 @@ router.put('/patients/:id/treatment-plans/:planId', requireAuth, doctorOrAdmin, 
     if (existing.status === 'Completed' && (
       (status && status !== 'Completed') || changes.quantity !== existing.quantity ||
       changes.costPerUnit !== existing.costPerUnit || changes.discount !== existing.discount ||
-      changes.serviceId !== existing.serviceId || changes.toothNumber !== existing.toothNumber
+      changes.serviceId !== existing.serviceId || changes.toothNumber !== existing.toothNumber ||
+      ('doctorId' in followUpData && followUpData.doctorId !== existing.doctorId)
     )) {
       return res.status(409).json({ error: 'Completed treatment values must be corrected through Completed Treatment Records.' })
     }
@@ -273,49 +275,10 @@ router.put('/patients/:id/treatment-plans/:planId', requireAuth, doctorOrAdmin, 
         !Number.isSafeInteger(value) || value <= 0 || value > 2147483647) {
         return res.status(400).json({ error: 'Please confirm the treating dentist and agreed treatment price, quantity and discount before recording completion.' })
       }
-      const deliveredAt = new Date()
-      const day = new Date(deliveredAt.getTime() + 3 * 3600000).toISOString().slice(0, 10)
-      const dayStart = new Date(day + 'T00:00:00+03:00')
-      const dayEnd = new Date(dayStart.getTime() + 86400000)
-      const result = await prisma.$transaction(async tx => {
-        await tx.$executeRaw`SELECT pg_advisory_xact_lock(726198, 42)`
-        const conflicting = await tx.clinicalProductionEntry.findFirst({
-          where: {
-            patientId: existing.patientId, kind: 'DELIVERY', approvalStatus: { in: ['APPROVED', 'PENDING'] },
-            OR: [
-              { treatmentPlanId: existing.id },
-              { appointment: { treatmentPlanId: existing.id } },
-              { treatmentPlanId: null, deliveredAt: { gte: dayStart, lt: dayEnd } },
-            ],
-          },
-          select: { id: true },
-        })
-        if (conflicting) return null
-        const visits = await tx.appointment.findMany({
-          where: { treatmentPlanId: existing.id, patientId: existing.patientId, doctorId: existing.doctorId,
-            status: { in: ['COMPLETED', 'DEPARTED', 'SESSION_COMPLETE', 'READY_CHECKOUT'] },
-            startAt: { gte: dayStart, lt: dayEnd } },
-          select: { id: true }, take: 2,
-        })
-        const updated = await tx.treatmentPlan.update(update)
-        const entry = await tx.clinicalProductionEntry.create({ data: {
-          patientId: updated.patientId,
-          treatmentPlanId: updated.id,
-          appointmentId: visits.length === 1 ? visits[0].id : null,
-          deliveredAt, amountUGX: value, kind: 'DELIVERY',
-          sourceKey: `treatment-completed:${updated.id}`,
-          note: 'Automatically recorded from completed treatment by authorized clinician or administrator.',
-          recordedById: req.user!.id, approvalStatus: 'APPROVED',
-          approvedById: req.user!.id, approvedAt: deliveredAt,
-        } })
-        await tx.auditLog.create({ data: {
-          userId: req.user!.id, action: 'CREATE', resource: 'CLINICAL_PRODUCTION', resourceId: entry.id,
-          entityType: 'CLINICAL_PRODUCTION', entityId: entry.id, actionType: 'CREATE', severity: 'INFO',
-          metadata: JSON.stringify({ treatmentPlanId: updated.id, doctorId: updated.doctorId,
-            amountUGX: value, source: 'TREATMENT_COMPLETION' }),
-        } })
-        return updated
-      })
+      if ('doctorId' in followUpData && followUpData.doctorId !== existing.doctorId) {
+        return res.status(400).json({ error: 'Confirm the treating dentist before marking the treatment complete.' })
+      }
+      const result = await recordCompletedTreatment(existing, update, value, req.user!.id)
       if (!result) return res.status(409).json({ error: 'An existing treatment record may cover this treatment. Check Completed Treatment Records before completing it again.' })
       plan = result
     } else {
