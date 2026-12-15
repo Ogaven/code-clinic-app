@@ -1,3 +1,4 @@
+import { uniqueActivePatientForPhone } from '../../utils/patient-integrity'
 import { claimWhatsAppSend, DuplicateWhatsAppSendError } from '../whatsapp/outbound-claim'
 import { hasOpenWhatsAppWindow, WhatsAppWindowClosedError } from '../whatsapp/customer-service-window'
 import { Router } from 'express'
@@ -372,14 +373,14 @@ router.post('/conversations', adminAndReceptionist, async (req, res) => {
       return res.status(400).json({ error: 'Could not parse a valid phone number' })
     }
 
+    const patient = await uniqueActivePatientForPhone(prisma, normalized)
     let conversation = await prisma.aiConversation.findFirst({
-      where:   { phoneNumber: { in: phoneVariants(normalized) }, channel: 'WHATSAPP' },
+      where:   { phoneNumber: { in: phoneVariants(normalized) }, channel: 'WHATSAPP', patientId: patient?.id ?? null },
       orderBy: { createdAt: 'desc' },
     })
     let isNew = false
 
     if (!conversation) {
-      const patient = await prisma.patient.findFirst({ where: { phone: { in: phoneVariants(normalized) } } })
       conversation = await prisma.aiConversation.create({
         data: {
           patientId:    patient?.id ?? null,

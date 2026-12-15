@@ -13,7 +13,7 @@ import { prisma } from '../lib/prisma'
 import { sendOrSimulate } from './dry-run'
 import { sendWhatsAppMessage } from '../ai-suite/whatsapp/whatsapp.service'
 import { getChannelConsentStatus } from './consent-log.service'
-import { phoneVariants } from '../utils/phone'
+import { uniqueActivePatientForPhone } from '../utils/patient-integrity'
 
 export function buildGoogleReviewLink(placeId: string): string {
   return `https://search.google.com/local/writereview?placeid=${encodeURIComponent(placeId)}`
@@ -98,8 +98,7 @@ export async function captureReviewRatingReply(from: string, text: string): Prom
   const match = text.trim().match(/^([1-5])(?:\s*(?:\/\s*5|stars?))?[.!]?$/i)
   if (!match) return null
 
-  const variants = phoneVariants(from)
-  const patient = await prisma.patient.findFirst({ where: { phone: { in: variants } }, select: { id: true } })
+  const patient = await uniqueActivePatientForPhone(prisma, from)
   if (!patient) return null
 
   const recent = await prisma.reviewRequestLog.findFirst({
