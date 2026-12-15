@@ -183,9 +183,34 @@ describe('Executive briefing narrative', () => {
       production: { approvedUGX: 480_000, pendingCount: 0, pendingUGX: 0, completedVisitsWithoutEntry: 37 },
     }))
     expect(b.production.status).toBe('INCOMPLETE')
+    expect(b.hero).toMatchObject({ valueUGX: 480_000, gapUGX: null, percentOfGoal: null })
+    expect(b.goal).toMatchObject({ achievedPercent: null, remainingUGX: null, projectedPercent: null })
     expect(b.narrative.join(' ')).toMatch(/UGX 480,000 is recorded so far/)
     expect(b.narrative.join(' ')).toMatch(/cannot be confirmed until the missing records are completed/)
     expect(b.narrative.join(' ')).not.toMatch(/remaining to reach the goal|short of your goal|goal has been missed/i)
+  })
+
+  it('does not declare success when a partial value exceeds the goal but records remain incomplete', () => {
+    const b = computeBriefing(briefingInput({
+      production: { approvedUGX: 8_000_000, pendingCount: 1, pendingUGX: 240_000, completedVisitsWithoutEntry: 2 },
+    }))
+    expect(b.headline).toBe("Here's what's going on today!")
+    expect(b.hero).toMatchObject({ valueUGX: 8_000_000, gapUGX: null, percentOfGoal: null })
+    expect(b.narrative.join(' ')).toMatch(/UGX 8,000,000 is recorded so far/)
+    expect(b.narrative.join(' ')).not.toMatch(/achieved|exceeded|above your daily goal|well done/i)
+  })
+
+  it('keeps yesterday goal results provisional while treatment details are incomplete', () => {
+    const now = new Date('2026-12-02T09:00:00Z')
+    const b = computeBriefing(briefingInput({
+      range: periodRange('yesterday', now), now,
+      production: { approvedUGX: 480_000, pendingCount: 1, pendingUGX: 240_000, completedVisitsWithoutEntry: 2 },
+      attendance: { attended: 4, noShows: 0, ratePercent: 100, unresolved: 0 },
+    }))
+    expect(b.production.status).toBe('INCOMPLETE')
+    expect(b.hero).toMatchObject({ gapUGX: null, percentOfGoal: null })
+    expect(b.narrative.join(' ')).toMatch(/goal progress cannot be confirmed/)
+    expect(b.narrative.join(' ')).not.toMatch(/short of your daily goal|beating your daily goal|% achieved/i)
   })
 
   it('does not present scheduled value as production when nothing has been approved', () => {
