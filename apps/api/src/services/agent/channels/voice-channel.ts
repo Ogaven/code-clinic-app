@@ -1,3 +1,4 @@
+import { uniqueActivePatientForPhone } from '../../../utils/patient-integrity'
 import { trackProviderUsage } from '../../../lib/track-provider-usage'
 import { runAgent } from '../unified-agent'
 import { sendMissedCallWhatsApp } from './whatsapp-channel'
@@ -52,7 +53,7 @@ export async function handleInboundCall(phoneNumber: string): Promise<string> {
   console.log(`[VOICE] Inbound call from ${phoneNumber}`)
 
   // Create AgentLog for this call
-  const patient = await prisma.patient.findFirst({ where: { phone: phoneNumber } })
+  const patient = await uniqueActivePatientForPhone(prisma, phoneNumber)
   const agentLog = await prisma.agentLog.create({
     data: {
       patientId: patient?.id,

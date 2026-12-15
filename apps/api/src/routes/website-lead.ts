@@ -1,3 +1,4 @@
+import { uniqueActivePatientForPhone } from '../utils/patient-integrity'
 import { Router } from 'express'
 import { prisma } from '../lib/prisma'
 import { sendWhatsAppMessage, sendWhatsAppTemplate } from '../ai-suite/whatsapp/whatsapp.service'
@@ -36,7 +37,7 @@ router.post('/', async (req, res) => {
     const firstName = name.trim().split(' ')[0]
 
     // Check if existing patient
-    const patient = await prisma.patient.findFirst({ where: { phone: { in: phoneVariants(normalized) } } })
+    const patient = await uniqueActivePatientForPhone(prisma, normalized)
 
     // Create conversation record
     const conv = await prisma.aiConversation.create({

@@ -1,3 +1,4 @@
+import { uniqueActivePatientForPhone } from '../../../utils/patient-integrity'
 import { prisma } from '../../../lib/prisma'
 
 // ── Send WhatsApp message via Africa's Talking ─────────────────
@@ -47,7 +48,7 @@ export async function sendWhatsAppMessage(phone: string, message: string): Promi
   }
 
   // Log in AgentLog
-  const patient = await prisma.patient.findFirst({ where: { phone } })
+  const patient = await uniqueActivePatientForPhone(prisma, phone)
   await prisma.agentLog.create({
     data: {
       patientId: patient?.id,

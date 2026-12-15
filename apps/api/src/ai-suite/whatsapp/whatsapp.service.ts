@@ -206,6 +206,15 @@ async function processInboundLocked(from: string, text: string, wamid: string, p
     // ── 1. Identify patient by phone number ──────────────────────────────────
     const matches = await patientPhoneCandidates(prisma, from)
     if (matches.length > 1 || (matches.length === 1 && !matches[0].isActive)) {
+      // A STOP opts this shared contact channel out; it does not identify a patient.
+      // Conservatively suppress WhatsApp automation for every linked record.
+      if (['stop', 'unsubscribe', 'optout', 'opt out', 'opt-out'].includes(text.trim().toLowerCase())) {
+        await prisma.$transaction(async tx => {
+          for (const candidate of matches) {
+            await tx.consentLog.create({ data: { patientId: candidate.id, channel: 'WHATSAPP', status: 'OPT_OUT', source: 'INBOUND_KEYWORD' } })
+          }
+        })
+      }
       // Keep ambiguous inbound messages in a separate unlinked staff inbox.
       // Do not attach a message to a guessed patient or consult patient history.
       let inbox = await prisma.aiConversation.findFirst({
@@ -281,6 +290,7 @@ async function processInboundLocked(from: string, text: string, wamid: string, p
     let conversation = await prisma.aiConversation.findFirst({
       where: {
         phoneNumber: from,
+        patientId: patient?.id ?? null,
         channel:     'WHATSAPP',
         status:      { in: ['ACTIVE', 'HUMAN_TAKEOVER'] },
       },
@@ -293,6 +303,7 @@ async function processInboundLocked(from: string, text: string, wamid: string, p
       const recentConv = await prisma.aiConversation.findFirst({
         where: {
           phoneNumber: from,
+          patientId: patient?.id ?? null,
           channel:     'WHATSAPP',
           updatedAt:   { gte: new Date(Date.now() - 48 * 60 * 60 * 1000) },
         },

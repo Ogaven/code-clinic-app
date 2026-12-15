@@ -1,3 +1,4 @@
+import { uniqueActivePatientForPhone } from '../../utils/patient-integrity'
 import { trackProviderUsage } from '../../lib/track-provider-usage'
 import { uploadFile } from '../../services/storage/r2'
 import { prisma } from '../../lib/prisma'
@@ -67,7 +68,7 @@ export async function startVoiceConversation(
   direction:    'inbound' | 'outbound',
 ): Promise<{ greeting: string; audioBuffer: Buffer | null }> {
   // ── 1. Resolve patient ─────────────────────────────────────────────────────
-  const patient = await prisma.patient.findFirst({ where: { phone: patientPhone } })
+  const patient = await uniqueActivePatientForPhone(prisma, patientPhone)
 
   // ── 2. Find or create VOICE conversation ──────────────────────────────────
   let conversation = await prisma.aiConversation.findFirst({
