@@ -44,8 +44,8 @@ function buildCards(b: Briefing): Card[] {
   return [
     {
       key: 'production', label: 'Completed treatment value', icon: Stethoscope, accent: 'from-emerald-300 to-teal-400', section: 'production',
-      value: future ? '—' : incomplete ? 'Not confirmed' : shortUgx(b.production.approvedUGX),
-      sub: future ? 'Not delivered yet' : incomplete ? `${b.production.completedVisitsWithoutEntry} incomplete treatment records` : b.goal.businessUGX ? `${prodPct ?? 0}% of ${shortUgx(b.goal.businessUGX)} goal` : 'Completed and recorded',
+      value: future ? '—' : incomplete ? (b.production.approvedUGX > 0 ? shortUgx(b.production.approvedUGX) : 'Awaiting details') : shortUgx(b.production.approvedUGX),
+      sub: future ? 'Not delivered yet' : incomplete ? `${b.production.approvedUGX > 0 ? 'Recorded so far · ' : ''}${b.production.completedVisitsWithoutEntry} completed ${b.production.completedVisitsWithoutEntry === 1 ? 'visit needs' : 'visits need'} treatment details` : b.goal.businessUGX ? `${prodPct ?? 0}% of ${shortUgx(b.goal.businessUGX)} goal` : 'Completed and recorded',
       progress: future || incomplete ? null : prodPct,
     },
     {
