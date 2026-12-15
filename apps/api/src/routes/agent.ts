@@ -1,3 +1,4 @@
+import { requireLegacyContactWebhook } from '../middleware/legacy-contact-webhook'
 import { trackProviderUsage } from '../lib/track-provider-usage'
 import { Router } from 'express'
 import OpenAI from 'openai'
@@ -22,9 +23,8 @@ const openai = new OpenAI({ apiKey: process.env.OPENAI_API_KEY })
 
 // POST /agent/whatsapp/webhook — Africa's Talking webhook (legacy/dormant;
 // the active WhatsApp architecture is Meta/WhatsApp Business Cloud, see
-// ai-suite/whatsapp/whatsapp.routes.ts. No auth gate here — AT is not the
-// active channel and is not being configured as a production requirement.
-router.post('/whatsapp/webhook', async (req, res) => {
+// ai-suite/whatsapp/whatsapp.routes.ts. Legacy callbacks require a dedicated secret.
+router.post('/whatsapp/webhook', requireLegacyContactWebhook, async (req, res) => {
   try {
     res.status(200).json({ received: true })
     const body      = req.body
@@ -258,7 +258,7 @@ router.post('/whatsapp/webhook', async (req, res) => {
 // ════════════════════════════════════════════
 
 // POST /agent/voice/inbound — Africa's Talking voice webhook
-router.post('/voice/inbound', async (req, res) => {
+router.post('/voice/inbound', requireLegacyContactWebhook, async (req, res) => {
   try {
     const { callerNumber, sessionId, isActive } = req.body
     const phone = callerNumber || req.body.from || '+256000000000'
@@ -293,7 +293,7 @@ router.post('/voice/outbound/trigger', requireAuth, async (req, res) => {
 })
 
 // POST /agent/voice/recording-complete — Africa's Talking recording webhook
-router.post('/voice/recording-complete', async (req, res) => {
+router.post('/voice/recording-complete', requireLegacyContactWebhook, async (req, res) => {
   try {
     res.status(200).json({ received: true })
     const { recordingUrl, sessionId, durationInSeconds } = req.body
