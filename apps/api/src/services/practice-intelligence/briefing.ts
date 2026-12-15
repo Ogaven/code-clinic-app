@@ -173,6 +173,8 @@ export function computeBriefing(input: BriefingInput) {
   const closedDays = goalRows.filter(g => g.closed).length
   const remainingWorkingDays = goalRows.filter(g => g.day >= range.today && (g.businessGoalUGX ?? 0) > 0).length
   const approved = input.production.approvedUGX
+  const status = productionStatus(tf, approved, input.production, input.attendance.attended)
+  const productionComplete = status !== 'INCOMPLETE'
   const projected = approved + ahead.totalUGX
   const freeRemaining = input.days.reduce((s, d) => s + d.freeMinutesRemaining, 0)
   const unused = input.days.reduce((s, d) => s + d.unusedMinutes, 0)
@@ -211,14 +213,13 @@ export function computeBriefing(input: BriefingInput) {
       narrative.push(`${lead}, with booked treatments worth ${ugxText(scheduled.totalUGX)}.`)
     }
     if (range.period === 'today') {
-      const status = productionStatus(tf, approved, input.production, input.attendance.attended)
-      if (businessGoal && approved >= businessGoal) {
-        mood = 'good'
-        narrative.push(`Your team completed treatments worth ${ugxText(approved)} today, ${ugxText(approved - businessGoal)} above your daily goal. Well done to the team!`)
-      } else if (status === 'INCOMPLETE') {
+      if (status === 'INCOMPLETE') {
         narrative.push(approved > 0
           ? `Completed treatment records are incomplete. ${ugxText(approved)} is recorded so far, but progress towards the goal cannot be confirmed until the missing records are completed.`
           : 'Completed treatment records are incomplete. Progress towards the goal is not yet available.')
+      } else if (businessGoal && approved >= businessGoal) {
+        mood = 'good'
+        narrative.push(`Your team completed treatments worth ${ugxText(approved)} today, ${ugxText(approved - businessGoal)} above your daily goal. Well done to the team!`)
       } else if (approved > 0) {
         narrative.push(`Recorded completed treatments are worth ${ugxText(approved)} today${businessGoal ? `, with ${ugxText(businessGoal - approved)} remaining to reach the goal` : ''}.`)
       } else if (businessGoal) {
@@ -247,7 +248,11 @@ export function computeBriefing(input: BriefingInput) {
     else {
       narrative.push(`You saw ${plural(seen, 'patient')} yesterday${input.attendance.noShows ? `, and ${plural(input.attendance.noShows, 'patient')} missed ${input.attendance.noShows === 1 ? 'their appointment' : 'their appointments'}` : ''}.`)
     }
-    if (approved > 0 && businessGoal) {
+    if (status === 'INCOMPLETE') {
+      narrative.push(approved > 0
+        ? `Yesterday's completed treatment records are incomplete. ${ugxText(approved)} is recorded so far, but goal progress cannot be confirmed until the missing records are completed.`
+        : `Yesterday's completed treatment records are incomplete, so goal progress cannot yet be confirmed.`)
+    } else if (approved > 0 && businessGoal) {
       if (approved >= businessGoal) {
         mood = 'good'
         narrative.push(`Recorded completed treatment value was ${ugxText(approved)}, beating your daily goal of ${ugxText(businessGoal)} by ${ugxText(approved - businessGoal)}. Great work!`)
@@ -272,12 +277,13 @@ export function computeBriefing(input: BriefingInput) {
     if (tf === 'future') {
       narrative.push(`${range.period === 'week' ? 'This week' : 'This month'} has booked treatment worth ${ugxText(scheduled.totalUGX)} so far${scheduleVsGoal(scheduled.totalUGX, businessGoal, noun)}.`)
     } else {
-      const status = productionStatus(tf, approved, input.production, input.attendance.attended)
       const achieved = businessGoal && status !== 'INCOMPLETE' ? ` — ${pctOf(approved, businessGoal)}% of your ${noun} goal of ${ugxText(businessGoal)}` : ''
       narrative.push(status === 'INCOMPLETE'
         ? `Completed treatment records for ${span} are incomplete, so progress against the ${noun} goal cannot yet be confirmed.`
         : `So far ${span} you've completed treatments worth ${ugxText(approved)}${achieved}.`)
-      if (businessGoal && approved >= businessGoal && status !== 'INCOMPLETE') {
+      if (status === 'INCOMPLETE') {
+        if (ahead.totalUGX > 0) narrative.push(`Booked treatment worth ${ugxText(ahead.totalUGX)} is still ahead. It is kept separate from the recorded value until the missing treatment details are completed.`)
+      } else if (businessGoal && approved >= businessGoal) {
         mood = 'good'
         narrative.push(`You've already reached your ${noun} goal — congratulations!`)
       } else if (ahead.totalUGX > 0) {
@@ -289,7 +295,7 @@ export function computeBriefing(input: BriefingInput) {
       } else if (businessGoal) {
         mood = 'warn'
       }
-      if (range.period === 'month' && businessGoal && approved < businessGoal && remainingWorkingDays > 0) {
+      if (range.period === 'month' && productionComplete && businessGoal && approved < businessGoal && remainingWorkingDays > 0) {
         narrative.push(`With ${plural(remainingWorkingDays, 'working day')} left, you need about ${ugxText((businessGoal - approved) / remainingWorkingDays)} per day to reach it.`)
       }
     }
@@ -341,12 +347,14 @@ export function computeBriefing(input: BriefingInput) {
   const hero = tf === 'future'
     ? { kind: 'scheduled' as const, label: 'Expected value of booked treatments', valueUGX: scheduled.totalUGX, goalUGX: businessGoal }
     : { kind: 'production' as const, label: 'Value of completed treatments', valueUGX: approved, goalUGX: businessGoal }
-  const heroGap = hero.goalUGX ? hero.goalUGX - hero.valueUGX : null
+  const heroGap = productionComplete || hero.kind === 'scheduled'
+    ? (hero.goalUGX ? hero.goalUGX - hero.valueUGX : null)
+    : null
 
   return {
     period: range.period,
     label: range.label,
-    headline: range.period === 'today' && businessGoal !== null && businessGoal > 0 && approved >= businessGoal
+    headline: range.period === 'today' && productionComplete && businessGoal !== null && businessGoal > 0 && approved >= businessGoal
       ? (approved === businessGoal ? 'You have achieved today’s goal!' : 'You have exceeded today’s goal!')
       : HEADLINES[range.period],
     startDate: range.startDate,
@@ -360,22 +368,22 @@ export function computeBriefing(input: BriefingInput) {
     mood,
     narrative,
     notes,
-    hero: { ...hero, gapUGX: heroGap, percentOfGoal: hero.goalUGX ? pctOf(hero.valueUGX, hero.goalUGX) : null },
+    hero: { ...hero, gapUGX: heroGap, percentOfGoal: productionComplete || hero.kind === 'scheduled' ? (hero.goalUGX ? pctOf(hero.valueUGX, hero.goalUGX) : null) : null },
     goal: {
       configured,
       businessUGX: businessGoal,
       operationalUGX: opGoal,
-      achievedPercent: pctOf(approved, businessGoal),
-      remainingUGX: businessGoal !== null ? Math.max(0, businessGoal - approved) : null,
+      achievedPercent: productionComplete ? pctOf(approved, businessGoal) : null,
+      remainingUGX: productionComplete && businessGoal !== null ? Math.max(0, businessGoal - approved) : null,
       projectedUGX: projected,
-      projectedPercent: pctOf(projected, businessGoal),
+      projectedPercent: productionComplete ? pctOf(projected, businessGoal) : null,
       remainingWorkingDays,
       closedDays,
       sources: [...new Set(goalRows.map(g => g.source))],
       days: goalRows.map(g => ({ day: g.day, businessGoalUGX: g.businessGoalUGX, operationalGoalUGX: g.operationalGoalUGX, closed: g.closed, source: g.source })),
     },
     scheduled: { ...scheduled, aheadUGX: ahead.totalUGX },
-    production: { ...input.production, status: productionStatus(tf, approved, input.production, input.attendance.attended) },
+    production: { ...input.production, status },
     // Unique patients and appointment counts are reported side by side: one
     // patient can hold several appointments in a period.
     patients: {

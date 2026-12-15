@@ -44,8 +44,8 @@ function buildCards(b: Briefing): Card[] {
   return [
     {
       key: 'production', label: 'Completed treatment value', icon: Stethoscope, accent: 'from-emerald-300 to-teal-400', section: 'production',
-      value: future ? '—' : incomplete ? 'Not confirmed' : shortUgx(b.production.approvedUGX),
-      sub: future ? 'Not delivered yet' : incomplete ? `${b.production.completedVisitsWithoutEntry} incomplete treatment records` : b.goal.businessUGX ? `${prodPct ?? 0}% of ${shortUgx(b.goal.businessUGX)} goal` : 'Completed and recorded',
+      value: future ? '—' : incomplete ? (b.production.approvedUGX > 0 ? shortUgx(b.production.approvedUGX) : 'Awaiting details') : shortUgx(b.production.approvedUGX),
+      sub: future ? 'Not delivered yet' : incomplete ? `${b.production.approvedUGX > 0 ? 'Recorded so far · ' : ''}${b.production.completedVisitsWithoutEntry} completed ${b.production.completedVisitsWithoutEntry === 1 ? 'visit needs' : 'visits need'} treatment details` : b.goal.businessUGX ? `${prodPct ?? 0}% of ${shortUgx(b.goal.businessUGX)} goal` : 'Completed and recorded',
       progress: future || incomplete ? null : prodPct,
     },
     {
@@ -138,6 +138,7 @@ export default function ExecutiveBriefing({ firstName, compact = false, period: 
   const b = data[period]
   const cards = b ? buildCards(b) : []
 
+  const incomplete = b?.hero.kind === 'production' && b.production.status === 'INCOMPLETE'
   const heroValue = b?.hero.valueUGX ?? 0
   const heroGoal = b?.hero.goalUGX ?? null
   const heroPct = b?.hero.percentOfGoal ?? null
@@ -200,10 +201,17 @@ export default function ExecutiveBriefing({ firstName, compact = false, period: 
                 <div className="min-w-0">
                   <p className="text-[11px] font-bold uppercase tracking-[0.14em] text-cyan-200">{b.hero.label}</p>
                   <p className="mt-1 text-4xl font-black leading-none tracking-tight tabular-nums text-white drop-shadow-[0_2px_12px_rgba(34,211,238,0.35)] sm:text-5xl">
-                    <span className="mr-1.5 align-top text-lg font-bold text-white/70 sm:text-xl">UGX</span>{Math.round(heroValue).toLocaleString('en-US')}
+                    {incomplete && b.production.approvedUGX === 0 ? <span className="text-2xl sm:text-3xl">Awaiting treatment details</span> : <><span className="mr-1.5 align-top text-lg font-bold text-white/70 sm:text-xl">UGX</span>{Math.round(incomplete ? b.production.approvedUGX : heroValue).toLocaleString('en-US')}</>}
                   </p>
                 </div>
-                {heroGoal !== null && heroGoal > 0 && (
+                {incomplete && (
+                  <div className="min-w-0 flex-1 text-xs text-white/85">
+                    {b.production.approvedUGX !== 0 && <p className="font-semibold">Recorded so far</p>}
+                    <p>Goal progress cannot be confirmed until missing treatment details are resolved.</p>
+                    <Link href={sectionHref('production', period)} className="mt-1 inline-block font-semibold text-cyan-200 underline">Review treatment records →</Link>
+                  </div>
+                )}
+                {!incomplete && heroGoal !== null && heroGoal > 0 && heroPct !== null && (
                   <div className="min-w-[200px] flex-1 pb-1 sm:max-w-xs">
                     <div className="flex items-center justify-between text-[11px] font-semibold text-white/80">
                       <span className="inline-flex items-center gap-1"><Target size={12} aria-hidden /> Goal {fullUgx(heroGoal)}</span>
@@ -217,7 +225,7 @@ export default function ExecutiveBriefing({ firstName, compact = false, period: 
                     </p>
                   </div>
                 )}
-                {heroGoal === null && (
+                {!incomplete && heroGoal === null && (
                   <Link href={sectionHref('goals', period)} className="pb-1 text-xs font-semibold text-cyan-200 underline-offset-2 hover:underline">Set a treatment value goal →</Link>
                 )}
               </div>

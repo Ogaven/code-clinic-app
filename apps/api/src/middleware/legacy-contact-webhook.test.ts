@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Request, Response } from 'express'
 import { requireLegacyContactWebhook } from './legacy-contact-webhook'
 
-afterEach(() => vi.unstubAllEnvs())
+afterEach(() => { vi.unstubAllEnvs() })
 
 describe('legacy contact webhook', () => {
   it('disables unconfigured callbacks and requires the configured bearer credential', () => {
