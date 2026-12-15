@@ -734,13 +734,13 @@ function WeekView({ weekDates, appointments, onBookSlot, onClickAppointment, wor
       )}
 
       {/* Desktop: full 6-day grid, unchanged */}
-      <div className="hidden xl:block">
+      <div className="hidden lg:block">
         {renderDayHeaders(weekDates)}
         {renderGridBody(weekDates)}
       </div>
 
       {/* Mobile: day strip + single-day timeline */}
-      <div className="xl:hidden">
+      <div className="lg:hidden">
         <div className="flex-shrink-0 flex gap-1.5 border-b border-gray-100 bg-white px-2 py-2 dark:border-white/10 dark:bg-gray-900 sticky top-0 z-30">
           {weekDates.map((date) => {
             const isToday    = sameDay(date, today)
@@ -1387,9 +1387,9 @@ export default function MultiDoctorCalendar({ onBookSlot, onClickAppointment, in
         <>
           {/* Mobile-only doctor selector — a plain <select> can never cause
               horizontal overflow, unlike a pill/tab row would. Desktop keeps
-              the full side-by-side multi-doctor grid below (xl:flex). */}
+              the full side-by-side multi-doctor grid below (lg:flex). */}
           {orderedColumns.length > 1 && (
-            <div className="flex-shrink-0 border-b border-gray-100 bg-white px-4 py-2 dark:border-white/10 dark:bg-gray-900 xl:hidden">
+            <div className="flex-shrink-0 border-b border-gray-100 bg-white px-4 py-2 dark:border-white/10 dark:bg-gray-900 lg:hidden">
               <select
                 value={mobileDoctorId ?? ''}
                 onChange={e => setMobileDoctorId(e.target.value)}
@@ -1401,7 +1401,7 @@ export default function MultiDoctorCalendar({ onBookSlot, onClickAppointment, in
               </select>
             </div>
           )}
-          <div className="hidden min-h-0 flex-1 xl:flex xl:flex-col">
+          <div className="hidden min-h-0 flex-1 lg:flex lg:flex-col">
             <DoctorsView
               columns={orderedColumns}
               dateStr={toDateStr(date)}
@@ -1421,7 +1421,7 @@ export default function MultiDoctorCalendar({ onBookSlot, onClickAppointment, in
               onToggleWide={handleToggleWide}
             />
           </div>
-          <div className="flex min-h-0 flex-1 flex-col xl:hidden">
+          <div className="flex min-h-0 flex-1 flex-col lg:hidden">
             <DoctorsView
               columns={orderedColumns.filter(c => c.doctor.id === mobileDoctorId)}
               dateStr={toDateStr(date)}
