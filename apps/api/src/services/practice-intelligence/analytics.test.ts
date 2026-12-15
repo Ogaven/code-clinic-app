@@ -190,6 +190,8 @@ describe('forecasts', () => {
     expect(f.attendance.forecast!.high).toBeGreaterThanOrEqual(8)
     expect(f.attendance.backtest.length).toBeGreaterThan(0)
     expect(f.attendance.backtestMae).not.toBeNull()
+    expect(f.attendance.validationReliable).toBe(true)
+    expect(f.attendance.validationMessage).toMatch(/historical checks/i)
     expect(f.production.readiness.ready).toBe(false) // no approved production history
   })
 
@@ -228,8 +230,14 @@ describe('Action Centre', () => {
       patientFirstName: 'Synthetic', doctorName: 'Dr Synthetic A', patientPhone: null,
     }]
     const actions = buildActions({ now, gaps: [], doctorDays: blockedDay, upcoming, waitlist: [], treatmentPlans: [], recall: [] })
-    expect(actions.find(a => a.type === 'SEND_REMINDER')?.draft).toContain('Synthetic')
-    expect(actions.find(a => a.type === 'RESCHEDULE_APPOINTMENT')?.detail).toContain('blocked')
+    const reminder = actions.find(a => a.type === 'SEND_REMINDER')
+    const reschedule = actions.find(a => a.type === 'RESCHEDULE_APPOINTMENT')
+    expect(reminder?.draft).toContain('Synthetic')
+    expect(reminder?.title).toContain('Monday 30 November at 10:00')
+    expect(reminder?.title).not.toContain(MONDAY)
+    expect(reschedule?.detail).toContain('blocked')
+    expect(reschedule?.title).toContain('Monday 30 November at 10:00')
+    expect(reschedule?.title).not.toContain(MONDAY)
   })
 
   it('writes a plain reminder in Kampala time', () => {

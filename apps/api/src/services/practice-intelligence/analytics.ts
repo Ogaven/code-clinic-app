@@ -294,9 +294,9 @@ export function computePracticeOverview(input: PiInput) {
     if (util < 0.7 && emptiest.length) {
       findings.push({
         key: 'unfilled-time', category: 'capacity', severity: util < 0.5 ? 'critical' : 'warning',
-        title: 'Unfilled clinical time',
+        title: 'Available dentist time',
         detail: `${Math.round(unusedMinutes / 60)} of ${Math.round(availableMinutes / 60)} available dentist hours had no booking. The emptiest days are listed.`,
-        metric: `${Math.round(util * 100)}% occupied`,
+        metric: `${Math.round(util * 100)}% booked`,
         evidence: emptiest.map(([day, v]) => ({ kind: 'day', id: day, label: `${day}: ${Math.round(v.free / 60 * 10) / 10} h free`, href: `/scheduling?date=${day}` })),
         evidenceCount: emptiest.length,
         action: { label: 'Open Action Centre', href: '#actions' },
@@ -415,12 +415,12 @@ export function computePracticeOverview(input: PiInput) {
   if (completedVisits.length && netProduction === 0) {
     findings.push({
       key: 'production-not-recorded', category: 'production', severity: 'critical',
-      title: 'Completed visits without approved production',
-      detail: `${completedWithoutProduction.length} completed visits have no clinical production entry, so production goals cannot be measured.`,
-      metric: `${input.pendingProductionCount} pending approval`,
+      title: 'Completed visits missing treatment values',
+      detail: `${completedWithoutProduction.length} completed visits do not yet have a completed treatment record, so treatment-value goals cannot be measured reliably.`,
+      metric: `${input.pendingProductionCount} incomplete treatment records`,
       evidence: completedWithoutProduction.slice(0, MAX_EVIDENCE).map(a => apptEvidence(a)),
       evidenceCount: completedWithoutProduction.length,
-      action: { label: 'Record production', href: '#data-quality' },
+      action: { label: 'Review treatment records', href: '#data-quality' },
     })
   }
   const severityRank = { critical: 0, warning: 1, info: 2 }

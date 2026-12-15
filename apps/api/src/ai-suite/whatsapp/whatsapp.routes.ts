@@ -144,7 +144,7 @@ async function sendDirectReply(from: string, inboundText: string, reply: string,
     }
     const patient = candidates[0] ?? null
     let conv = await prisma.aiConversation.findFirst({
-      where: { phoneNumber: from, channel: 'WHATSAPP', status: 'ACTIVE' },
+      where: { phoneNumber: from, patientId: patient?.id ?? null, channel: 'WHATSAPP', status: 'ACTIVE' },
       orderBy: { createdAt: 'desc' },
     })
     if (!conv) {
@@ -424,8 +424,13 @@ router.post('/webhook', async (req: Request, res: Response) => {
           if (msg.type === 'reaction') {
             const emoji    = msg.reaction?.emoji ?? '👍'
             const normFrom = from.startsWith('+') ? from : `+${from}`
+            const candidates = await patientPhoneCandidates(prisma, normFrom)
+            if (candidates.length > 1 || candidates.some(candidate => !candidate.isActive)) {
+              await processInbound(normFrom, `Reacted with ${emoji}`, msg.id)
+              continue
+            }
             const conv = await prisma.aiConversation.findFirst({
-              where:   { phoneNumber: normFrom, channel: 'WHATSAPP', status: 'ACTIVE' },
+              where: { phoneNumber: normFrom, patientId: candidates[0]?.id ?? null, channel: 'WHATSAPP', status: 'ACTIVE' },
               orderBy: { createdAt: 'desc' },
             })
             if (conv) {

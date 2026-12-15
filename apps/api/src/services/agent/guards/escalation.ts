@@ -1,3 +1,4 @@
+import { uniqueActivePatientForPhone } from '../../../utils/patient-integrity'
 import { prisma } from '../../../lib/prisma'
 import { phoneVariants } from '../../../utils/phone'
 import { sendPushToUser } from '../../push.service'
@@ -163,10 +164,7 @@ export async function notifyJulian(patientPhone: string, patientMessage: string)
     const withinWindow = await isWithinStaffSessionWindow(staffPhone)
 
     if (templateName) {
-      const patient = await prisma.patient.findFirst({
-        where: { phone: { in: phoneVariants(patientPhone) } },
-        select: { firstName: true, lastName: true },
-      })
+      const patient = await uniqueActivePatientForPhone(prisma, patientPhone)
       const patientName = patient ? `${patient.firstName} ${patient.lastName}` : patientPhone
       try {
         await sendWhatsAppTemplate(staffPhone, templateName, [patientName, patientPhone, patientMessage.slice(0, 200)])

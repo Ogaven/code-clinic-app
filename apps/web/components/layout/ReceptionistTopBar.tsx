@@ -103,7 +103,7 @@ const NAV: NavLink[] = [
     // No Reviews here — GET/POST /crm-automation/review-config are both
     // adminOnly server-side, so a Receptionist nav entry would just 403.
     { label: 'Patient Engagement', href: '/receptionist/crm/recall', permKey: 'patients', children: [
-      { label: 'Recall', href: '/receptionist/crm/recall', permKey: 'patients' },
+      { label: 'Routine Check-ups', href: '/receptionist/crm/recall', permKey: 'patients' },
       { label: 'Treatment Follow-up', href: '/receptionist/crm/treatment-followup', permKey: 'patients' },
       { label: 'Waitlist', href: '/receptionist/waitlist', permKey: 'patients' },
     ] },

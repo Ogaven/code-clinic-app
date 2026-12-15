@@ -68,15 +68,18 @@ export async function loadUnscheduledTreatment(db: Db, now: Date, doctorId: stri
     onHold: rows.filter(p => p.onHold),
     summary: {
       acceptedCount: actionable.filter(p => p.accepted).length,
+      acceptedPatientCount: new Set(actionable.filter(p => p.accepted).map(p => p.patientId)).size,
       acceptedUGX: actionable.filter(p => p.accepted).reduce((s, p) => s + p.value, 0),
       plannedCount: actionable.filter(p => !p.accepted).length,
+      plannedPatientCount: new Set(actionable.filter(p => !p.accepted).map(p => p.patientId)).size,
       plannedUGX: actionable.filter(p => !p.accepted).reduce((s, p) => s + p.value, 0),
       onHoldCount: rows.filter(p => p.onHold).length,
+      totalPatientCount: new Set(actionable.map(p => p.patientId)).size,
     },
   }
 }
 
-/** Collections are reported only when the clinic actually records payments in Code Clinic. */
+/** Payments received are reported only when the clinic actually records payments in Code Clinic. */
 export async function loadCollections(db: Db, start: Date, end: Date) {
   const [paymentsAllTime, collected, invoiced, outstanding] = await Promise.all([
     db.payment.count(),
@@ -110,7 +113,7 @@ export async function loadBriefing(db: Db, period: PeriodKey, now: Date, doctorI
     db.specialDay.findMany({ where: { date: { gte: new Date(range.startDate + 'T00:00:00.000Z'), lt: new Date(Date.parse(range.endDate + 'T00:00:00.000Z') + DAY) } }, select: { date: true, type: true, note: true } }),
     db.service.findMany({ select: { id: true, priceUGX: true } }),
     db.clinicalProductionEntry.aggregate({
-      where: { approvalStatus: 'PENDING', deliveredAt: { gte: start, lt: end }, ...(doctorId ? { appointment: { doctorId } } : {}) },
+      where: { approvalStatus: 'PENDING', deliveredAt: { gte: start, lt: end }, ...(doctorId ? { OR: [{ appointment: { doctorId } }, { appointmentId: null, treatmentPlan: { doctorId } }] } : {}) },
       _sum: { amountUGX: true }, _count: { _all: true },
     }),
     loadUnscheduledTreatment(db, now, doctorId),
@@ -228,3 +231,4 @@ export async function loadBriefing(db: Db, period: PeriodKey, now: Date, doctorI
     kampalaNow: kampalaDayOf(now),
   }
 }
+

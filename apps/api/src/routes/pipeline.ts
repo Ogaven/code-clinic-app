@@ -1,3 +1,4 @@
+import { recordCompletedTreatment } from '../services/record-completed-treatment'
 import { isPatientDecision } from '../utils/treatment-decision'
 import { Router } from 'express'
 import { requireAuth, type AuthUser } from '../middleware/auth'
@@ -461,6 +462,26 @@ router.patch('/treatment/:id/status', requireAuth, async (req, res) => {
       select: { id: true, createdAt: true, doctorId: true, patientId: true, status: true, followUpAt: true, patientDecision: true, clinicalReviewRequired: true, updatedAt: true },
     })
     if (!before) { res.status(404).json({ error: 'Treatment plan not found' }); return }
+    if (before.status === 'Completed' && (status !== 'Completed' || ('doctorId' in followUpData && followUpData.doctorId !== before.doctorId))) {
+      return res.status(409).json({ error: 'Completed treatment changes require a correction in Completed Treatment Records.' })
+    }
+    if (status === 'Completed' && before.status !== 'Completed') {
+      if (req.user!.role === 'RECEPTIONIST') return res.status(403).json({ error: 'A dentist or authorized administrator must confirm completion.' })
+      if ('doctorId' in followUpData && followUpData.doctorId !== before.doctorId) return res.status(400).json({ error: 'Confirm the treating dentist before completion.' })
+      const plan = await prisma.treatmentPlan.findUnique({ where: { id: before.id, updatedAt: before.updatedAt } })
+      if (!plan) return res.status(409).json({ error: 'Treatment changed. Reload before saving.' })
+      const value = plan.quantity * plan.costPerUnit - plan.discount
+      if (!plan.doctorId || !Number.isSafeInteger(value) || value <= 0 || value > 2147483647 ||
+          plan.quantity < 1 || plan.costPerUnit < 1 || plan.discount < 0) {
+        return res.status(400).json({ error: 'Confirm the treating dentist and agreed treatment price first.' })
+      }
+      const completed = await recordCompletedTreatment(plan, {
+        where: { id: plan.id, updatedAt: plan.updatedAt }, data: { status, ...followUpData },
+      }, value, req.user!.id)
+      if (!completed) return res.status(409).json({ error: 'An existing treatment record may cover this procedure. Review it before completing again.' })
+      void syncTreatmentPlanStatusFromPipeline(plan.patientId).catch(() => {})
+      return res.json({ id: plan.id, status, ...followUpData })
+    }
     if (followUpData.followUpAt && await requiresHistoricalTreatmentReview(prisma, before)) {
       res.status(409).json({ error: 'An assigned dentist must review this historical treatment before reactivation' }); return
     }
@@ -709,6 +730,9 @@ router.patch('/treatment/:id/follow-up', requireAuth, async (req, res) => {
     if (followUpData.followUpAt && await requiresHistoricalTreatmentReview(prisma, before)) {
       res.status(409).json({ error: 'An assigned dentist must review this historical treatment before reactivation' }); return
     }
+    if (before?.status === 'Completed' && 'doctorId' in followUpData && followUpData.doctorId !== before.doctorId) {
+      return res.status(409).json({ error: 'The dentist for a completed treatment cannot be changed here.' })
+    }
     if ('doctorId' in followUpData && req.user!.role !== 'DOCTOR' && followUpData.doctorId !== before.doctorId) {
       const targetDoctor = await prisma.doctor.findUnique({ where: { id: followUpData.doctorId }, select: { id: true, userId: true } })
       if (!targetDoctor) { res.status(400).json({ error: 'The selected treating doctor does not exist' }); return }
@@ -894,6 +918,7 @@ router.patch('/treatment/bulk-status', requireAuth, async (req, res) => {
       res.status(400).json({ error: `Invalid status. Must be one of: ${VALID_STATUSES.join(', ')}` }); return
     }
     if (!['ADMIN', 'RECEPTIONIST', 'DOCTOR'].includes(req.user!.role)) { res.status(403).json({ error: 'Access denied' }); return }
+    if (status === 'Completed') return res.status(400).json({ error: 'Complete each performed procedure individually so its agreed value is recorded.' })
     const doctorId = await authenticatedDoctorId(prisma, req.user!)
     if (req.user!.role === 'DOCTOR' && !doctorId) { res.status(404).json({ error: 'Doctor record not found' }); return }
 
@@ -931,7 +956,7 @@ router.patch('/treatment/bulk-status', requireAuth, async (req, res) => {
     })
 
     const result = await prisma.treatmentPlan.updateMany({
-      where: { id: { in: ids }, ...(doctorId ? { doctorId } : {}) },
+      where: { id: { in: ids }, status: { not: 'Completed' }, ...(doctorId ? { doctorId } : {}) },
       data:  { status },
     })
 
@@ -1102,3 +1127,4 @@ router.get('/needs-review', requireAuth, async (req, res) => {
 })
 
 export default router
+

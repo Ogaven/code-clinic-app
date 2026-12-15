@@ -79,8 +79,11 @@ function logAgentMessageToConversation(to: string, content: string, wamid?: stri
     try {
       const from = to.startsWith('+') ? to : `+${to}`
 
+      const candidates = await patientPhoneCandidates(prisma, from)
+      if (candidates.length > 1 || candidates.some(candidate => !candidate.isActive)) return
+      const patient = candidates[0] ?? null
       let conversation = await prisma.aiConversation.findFirst({
-        where:   { phoneNumber: from, channel: 'WHATSAPP', status: 'ACTIVE' },
+        where:   { phoneNumber: from, patientId: patient?.id ?? null, channel: 'WHATSAPP', status: 'ACTIVE' },
         orderBy: { createdAt: 'desc' },
       })
 
@@ -88,6 +91,7 @@ function logAgentMessageToConversation(to: string, content: string, wamid?: stri
         const recentConv = await prisma.aiConversation.findFirst({
           where: {
             phoneNumber: from,
+            patientId: patient?.id ?? null,
             channel:     'WHATSAPP',
             updatedAt:   { gte: new Date(Date.now() - 48 * 60 * 60 * 1000) },
           },
@@ -99,8 +103,6 @@ function logAgentMessageToConversation(to: string, content: string, wamid?: stri
             data:  { status: 'ACTIVE' },
           })
         } else {
-          const candidates = await patientPhoneCandidates(prisma, from)
-          const patient = candidates.length === 1 ? candidates[0] : null
           conversation = await prisma.aiConversation.create({
             data: {
               patientId:    patient?.id ?? null,

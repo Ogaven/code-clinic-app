@@ -1,4 +1,4 @@
-import { uniqueActivePatientForPhone } from '../../../utils/patient-integrity'
+import { contactConversation, notifyContactIdentityReview, resolveContactIdentity } from '../../contact-identity.service'
 import { trackProviderUsage } from '../../../lib/track-provider-usage'
 import { runAgent } from '../unified-agent'
 import { sendMissedCallWhatsApp } from './whatsapp-channel'
@@ -53,7 +53,13 @@ export async function handleInboundCall(phoneNumber: string): Promise<string> {
   console.log(`[VOICE] Inbound call from ${phoneNumber}`)
 
   // Create AgentLog for this call
-  const patient = await uniqueActivePatientForPhone(prisma, phoneNumber)
+  const identity = await resolveContactIdentity(phoneNumber)
+  if (identity.requiresReview) {
+    const conversation = await contactConversation(identity, 'VOICE')
+    await notifyContactIdentityReview(conversation.id)
+    return 'Please contact reception on 0205477000 so our team can verify your details.'
+  }
+  const patient = identity.patient
   const agentLog = await prisma.agentLog.create({
     data: {
       patientId: patient?.id,

@@ -29,7 +29,7 @@ import { prisma } from '../../lib/prisma'
 import { redis } from '../../lib/redis'
 import { antiHallucinationGuard, type ToolRecord } from '../../services/agent/guards/anti-hallucination'
 import { getGreetingName, guardianTitle, isMinor, normalizeRelation, toProper } from '../../utils/nameHelper'
-import { normalizePhone, phoneVariants } from '../../utils/phone'
+import { normalizePhone } from '../../utils/phone'
 import { sendWhatsAppMessage, sendWhatsAppTemplate, containsPhrase } from '../whatsapp/whatsapp.service'
 import { sendPushToUser } from '../../services/push.service'
 import { buildPatientContextSummary, getPendingHandoffNote } from './patient-context.service'
@@ -461,35 +461,6 @@ function isClinicOpenNow(): boolean {
   if (day === 0) return false
   if (day === 6) return mins >= 9 * 60 && mins < 15 * 60
   return mins >= 8 * 60 && mins < 18 * 60
-}
-
-// ── Resolve which patient is actually texting, when several share a phone ────
-// Real incident (2026-08-27, WHATSAPP +256775359176): two real patients share
-// one family phone — Sarah Mirembe (adult) and her son Ghandi (a minor, dob
-// 2020). A bare findFirst({where:{phone}}) picked Ghandi's older record, so
-// every reply that night addressed her as "Mummy" and searched only Ghandi's
-// appointments — which is why she was told her own real 10am Root Canal
-// appointment that day "doesn't exist", and never once got called by her own
-// name. get_patient_appointments was already fixed for this exact multi-
-// patient-per-phone shape back in June (see its own comment) but this
-// separate context-building lookup, which decides the greeting name and
-// minor/guardian framing Claude is told to use, was never given the same fix.
-// When multiple real patients share a number, an adult is overwhelmingly more
-// likely to be the one physically typing than a minor, so prefer the adult
-// record for context purposes — appointments for every patient on the phone
-// are still checked via get_patient_appointments regardless of this pick.
-async function resolveTextingPatient(phone: string): Promise<{
-  id: string; firstName: string; lastName: string; dob: Date | null
-  nextOfKinName: string | null; nextOfKinRelation: string | null
-} | null> {
-  const candidates = await prisma.patient.findMany({
-    where:  { phone: { in: phoneVariants(phone) } },
-    select: { id: true, firstName: true, lastName: true, dob: true, nextOfKinName: true, nextOfKinRelation: true },
-  })
-  if (candidates.length === 0) return null
-  if (candidates.length === 1) return candidates[0]
-  const adult = candidates.find(p => !isMinor(p.dob))
-  return adult ?? candidates[0]
 }
 
 // ── Guardian context ──────────────────────────────────────────────────────────
@@ -2076,7 +2047,7 @@ HONEST, SPECIFIC UNAVAILABILITY:
 FAMILY / MULTI-PERSON TRACKING:
 - A single WhatsApp number often represents a family (children, spouse, parent, referred friend). Track who is being discussed naturally across the conversation.
 - If it is ambiguous whether the patient is booking for themselves or someone else, ask plainly: "Is this for you or for [name mentioned]?"
-- get_patient_appointments returns appointments for ALL patients linked to this phone number, each labelled with the patient's name. Use those names to distinguish family members without confusion.
+- If a tool reports that identity needs staff verification, do not disclose appointments or patient details. Offer help from reception for the family booking.
 - Booking for a family member follows the exact same flow — check_availability → numbered list → patient picks number → book_appointment. Never skip steps for a third party.
 
 
@@ -2493,17 +2464,11 @@ async function executeV2Tool(
       }
 
       case 'get_patient_appointments': {
-        // phoneVariants() checks every historical stored format (+256..., 256..., 0...) --
-        // this is what previously fixed a real "no appointments found" bug (Ruth Ovon,
-        // phone stored as "0704996443"), now guaranteed everywhere via the shared utility.
-        const patients2 = await prisma.patient.findMany({
-          where: { phone: { in: phoneVariants(from) } },
-          select: { id: true, firstName: true },
-        })
-        if (patients2.length === 0) return JSON.stringify({ appointments: [] })
+        const patient = await uniqueActivePatientForPhone(prisma, from)
+        if (!patient) return JSON.stringify({ requiresStaffVerification: true })
         const appts = await prisma.appointment.findMany({
           where: {
-            patientId: { in: patients2.map(p => p.id) },
+            patientId: patient.id,
             startAt:   { gt: new Date() },
             status:    { notIn: ['CANCELLED'] },
           },
@@ -2593,17 +2558,11 @@ async function executeV2Tool(
         // see isBirthdayToday and was instructed to act on it. Any patient
         // birthday message must now go through the explicit staff-approved
         // POST /campaigns/birthdays/:patientId/send flow instead.
-        const patients3  = await prisma.patient.findMany({
-          where: { phone: { in: phoneVariants(from) } },
-          select: { firstName: true, dob: true },
-        })
-        if (patients3.length === 0) return JSON.stringify({ found: false })
+        const patient = await uniqueActivePatientForPhone(prisma, from)
+        if (!patient) return JSON.stringify({ found: false, requiresStaffVerification: true })
         return JSON.stringify({
           found: true,
-          patients: patients3.map(p => ({
-            name: p.firstName,
-            dob:  p.dob ? p.dob.toISOString().slice(0, 10) : null,
-          })),
+          patients: [{ name: patient.firstName, dob: patient.dob?.toISOString().slice(0, 10) ?? null }],
         })
       }
 
@@ -2759,7 +2718,7 @@ export async function getAgentReplyV2OpenAI(
     }
 
     const [patient, dbMessages, menu, allHours, kbEntries] = await Promise.all([
-      resolveTextingPatient(from),
+      uniqueActivePatientForPhone(prisma, from),
       prisma.aiMessage.findMany({ where: { conversationId }, orderBy: { createdAt: 'desc' }, take: 10 })
         .then(msgs => msgs.reverse()),
       getCachedMenu(),
@@ -2792,7 +2751,7 @@ export async function getAgentReplyV2OpenAI(
     }
     const patientName = isPlaceholderName ? 'there' : getGreetingName(patient)
     // Both scoped strictly to this resolved patient.id (never a fuzzy/name
-    // match) — resolveTextingPatient() above is the only identity decision
+    // match) — the centralized phone resolver is the only identity decision
     // made for this reply, so a wrong patient here can't cross-contaminate.
     // Staff handback notes belong to the conversation, even when a website or
     // social visitor has not yet been matched to a patient record.

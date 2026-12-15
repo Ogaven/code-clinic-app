@@ -11,6 +11,13 @@ vi.mock('../crm-automation/waitlist.service', () => ({ notifyWaitlistForOpenSlot
 vi.mock('../crm-automation/review-request.service', () => ({ scheduleReviewRequest: vi.fn(async () => {}) }))
 vi.mock('../crm-automation/lead-patient-link.service', () => ({ checkAndConvertLeadOnBooking: vi.fn(async () => {}) }))
 vi.mock('../crm-automation/automation-events.service', () => ({ exitActiveEnrollments: vi.fn(async () => {}) }))
+vi.mock('../ai-suite/agent/agent.service', () => ({ getAgentReplyV2OpenAI: vi.fn(async () => 'Public reply') }))
+vi.mock('../services/agent/unified-agent', () => ({ runAgent: vi.fn(async () => ({ text: 'Public reply' })) }))
+import { processInboundSMS } from '../ai-suite/sms/sms.service'
+import { runAgent } from '../services/agent/unified-agent'
+import { getAgentReplyV2OpenAI } from '../ai-suite/agent/agent.service'
+import voiceLlm from '../ai-suite/voice/voice-llm.routes'
+import { recordMissedCall } from '../crm-automation/missed-call.service'
 import { prisma } from '../lib/prisma'
 import patients from '../routes/patients'
 import auth from '../routes/auth'
@@ -63,6 +70,7 @@ beforeAll(async()=>{
  const app=express()
  app.use(express.json())
  app.use('/auth',auth)
+ app.use('/voice',voiceLlm)
  app.use('/patients',patients)
  app.use('/scheduling',scheduling)
  await new Promise<void>(resolve=>{server=app.listen(0,'127.0.0.1',resolve)})
@@ -72,6 +80,33 @@ beforeAll(async()=>{
 afterAll(async()=>{
  if(server) await new Promise<void>(resolve=>server.close(()=>resolve()))
  await prisma.$disconnect()
+})
+it('isolates shared and inactive contacts from existing linked history and retains staff booking', async () => {
+ const phone = '+256700009931'
+ const a = await prisma.patient.create({ data: { firstName: 'Synthetic One', lastName: 'Family', phone } })
+ const b = await prisma.patient.create({ data: { firstName: 'Synthetic Two', lastName: 'Family', phone, isActive: false } })
+ const old = await Promise.all(['SMS', 'VOICE'].map(channel => prisma.aiConversation.create({
+   data: { channel, phoneNumber: phone, patientId: a.id, messages: { create: { role: 'AGENT', content: 'Synthetic private history' } } },
+ })))
+ await processInboundSMS(phone, 'STOP')
+ await processInboundSMS(phone, 'START')
+ const voice = await call('/voice/llm', 'POST', { custom_llm_extra_body: { caller_phone: phone }, messages: [{ role: 'user', content: 'My appointments?' }] })
+ expect(voice.result.choices[0].message.content).toContain('verify')
+ expect(runAgent).not.toHaveBeenCalled()
+ expect(getAgentReplyV2OpenAI).not.toHaveBeenCalled()
+ expect(await prisma.consentLog.count({ where: { channel: 'SMS', status: 'OPT_OUT', patientId: { in: [a.id, b.id] } } })).toBe(2)
+ expect(await prisma.consentLog.count({ where: { channel: 'SMS', status: 'OPT_IN', patientId: { in: [a.id, b.id] } } })).toBe(0)
+ expect(await prisma.aiMessage.count({ where: { conversationId: { in: old.map(row => row.id) } } })).toBe(2)
+ expect(await prisma.aiConversation.count({ where: { phoneNumber: phone, patientId: null, status: 'HUMAN_TAKEOVER', agentEnabled: false } })).toBe(2)
+ const missed = await recordMissedCall({ provider: 'MOCK', fromNumber: phone, toNumber: '+256700009999' })
+ expect(missed).toMatchObject({ patientId: null, textBackStatus: 'SKIPPED_IDENTITY_REVIEW' })
+ const booked = await call('/scheduling/appointments', 'POST', { patientId: a.id, doctorId, serviceId, startAt: '2099-03-01T06:00:00.000Z', notify: false })
+ expect(booked.status).toBe(201)
+ expect(booked.result.patientId).toBe(a.id)
+ const inactivePhone = '+256700009932'
+ await prisma.patient.create({ data: { firstName: 'Synthetic Inactive', lastName: 'Fixture', phone: inactivePhone, isActive: false } })
+ await processInboundSMS(inactivePhone, 'Hello')
+ expect(await prisma.aiConversation.findFirst({ where: { phoneNumber: inactivePhone } })).toMatchObject({ patientId: null, status: 'HUMAN_TAKEOVER' })
 })
 it('preserves patient data, rejects invalid/stale edits and blocks destructive actions',async()=>{
  const created=await call('/patients','POST',{firstName:'Synthetic',lastName:'Fixture',phone:demographics.phone,patientType:'EXISTING',consentBotComms:false})

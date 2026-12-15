@@ -603,17 +603,10 @@ router.get('/:id/ai-conversation', requireAuth, async (req, res) => {
     })
     if (!patient) { res.status(404).json({ error: 'Patient not found' }); return }
 
-    let conversation = await prisma.aiConversation.findFirst({
+    const conversation = await prisma.aiConversation.findFirst({
       where: { patientId: req.params.id },
       orderBy: { updatedAt: 'desc' },
     })
-
-    if (!conversation && patient.phone) {
-      conversation = await prisma.aiConversation.findFirst({
-        where: { phoneNumber: { in: phoneVariants(patient.phone) } },
-        orderBy: { updatedAt: 'desc' },
-      })
-    }
 
     if (!conversation) { res.json({ found: false }); return }
 

@@ -29,6 +29,6 @@ describe('Staff WhatsApp voice note playback contract', () => {
 
   it('only renders the player for stored WhatsApp audio', () => {
     expect(page).toContain("msg.metadata?.includes('voiceNoteAvailable')")
-    expect(page).toContain("conv.channel === 'WHATSAPP'")
+    expect(page).toContain("sel?.channel === 'WHATSAPP'")
   })
 })

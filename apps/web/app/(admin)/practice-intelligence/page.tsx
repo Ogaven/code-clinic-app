@@ -38,22 +38,22 @@ const GROUPS: Array<{ key: string; label: string; sections: Array<{ key: Section
   ] },
   { key: 'performance', label: 'Performance', sections: [
     { key: 'performance', label: 'Performance Board', icon: BarChart3 },
-    { key: 'dentists', label: 'Dentist Performance', icon: Award },
-    { key: 'production', label: 'Clinical Production', icon: Stethoscope },
-    { key: 'financial', label: 'Financial Intelligence', icon: Wallet },
+    { key: 'dentists', label: 'Team Performance', icon: Award },
+    { key: 'production', label: 'Treatment Performance', icon: Stethoscope },
+    { key: 'financial', label: 'Financial Performance', icon: Wallet },
   ] },
   { key: 'patients', label: 'Patients', sections: [
-    { key: 'growth', label: 'Growth & Retention', icon: UserPlus },
+    { key: 'growth', label: 'Growth Opportunities', icon: UserPlus },
     { key: 'experience', label: 'Patient Experience', icon: HeartHandshake },
   ] },
   { key: 'insights', label: 'Insights', sections: [
-    { key: 'forecasts', label: 'Forecasts & Insights', icon: BrainCircuit },
-    { key: 'impact', label: 'Intelligence Impact', icon: TrendingUp },
-    { key: 'advisor', label: 'Ask Your Advisor', icon: Bot },
+    { key: 'forecasts', label: 'Business Outlook', icon: BrainCircuit },
+    { key: 'impact', label: 'Business Impact', icon: TrendingUp },
+    { key: 'advisor', label: 'Ask Sarah', icon: Bot },
   ] },
   { key: 'setup', label: 'Setup', sections: [
     { key: 'goals', label: 'Business Goals', icon: Goal },
-    { key: 'data-quality', label: 'Data Quality', icon: ShieldCheck },
+    { key: 'data-quality', label: 'Records Needing Attention', icon: ShieldCheck },
   ] },
 ]
 const ALL_SECTIONS = GROUPS.flatMap(g => g.sections.map(s => ({ ...s, group: g.key })))
@@ -300,10 +300,26 @@ export default function PracticeIntelligencePage() {
               <Sparkles size={18} className="mt-0.5 shrink-0 text-cyan-600" aria-hidden />
               <div className="text-xs text-gray-700 dark:text-white/80">
                 <p className="text-sm font-bold text-gray-900 dark:text-white">Smart Scheduling and Patient Finder</p>
-                <p className="mt-0.5">Open time is found from each dentist’s real schedule, breaks, absences and existing bookings, using each appointment’s actual length. Suggested patients come from accepted but unscheduled treatment, the waitlist, missed appointments not yet rebooked, agreed follow-ups and recall. Patients with a future follow-up date, declined plans or an existing booking are excluded, and communication preferences are shown. Staff approve every contact and booking.</p>
+                <p className="mt-0.5">Available time comes from each dentist’s schedule after breaks, absences and current appointments. Suggested patients come from accepted treatments ready to book, the waitlist, missed appointments not yet rebooked, agreed follow-ups and patients due for a routine dental check-up. Patients with a future follow-up date, a declined treatment or an existing appointment are excluded. Authorized staff decide every patient contact and booking.</p>
+                <p className="mt-1 text-gray-500 dark:text-white/60">Smart Scheduling finds the right time and suitable patients. Action Centre is where recommendations are assigned, completed and measured.</p>
               </div>
             </div>
-            {actions ? <ActionCentreTab data={{ ...actions, actions: actions.actions.filter(a => a.type === 'FILL_SLOT' || a.type === 'SCHEDULE_TREATMENT' || a.type === 'REBOOK_PATIENT') }} reload={() => void loadActions()} initialFilter="FILL_SLOT" /> : !errors.actions && <LoadingGrid />}
+            {actions && (
+              <div className="grid gap-3 rounded-2xl border border-gray-200 bg-white p-4 shadow-sm dark:border-white/10 dark:bg-white/5 sm:grid-cols-3">
+                <div>
+                  <p className="text-[11px] font-semibold uppercase tracking-wide text-gray-500">Appointments to confirm</p>
+                  <p className="mt-1 text-2xl font-bold text-gray-900 dark:text-white">{actions.actions.filter(a => a.type === 'SEND_REMINDER').length}</p>
+                </div>
+                <div>
+                  <p className="text-[11px] font-semibold uppercase tracking-wide text-gray-500">Appointments to reschedule</p>
+                  <p className="mt-1 text-2xl font-bold text-gray-900 dark:text-white">{actions.actions.filter(a => a.type === 'RESCHEDULE_APPOINTMENT').length}</p>
+                </div>
+                <div className="flex items-end sm:justify-end">
+                  <button type="button" onClick={() => navigate('actions')} className="rounded-xl bg-[#1A237E] px-4 py-2 text-xs font-bold text-white shadow-sm hover:bg-[#151c68]">Open Action Centre</button>
+                </div>
+                <p className="sm:col-span-3 text-[11px] text-gray-500">These figures use the same live recommendations as Action Centre, so they cannot disagree between the two pages.</p>
+              </div>
+            )}
             {overview && <CapacityTab data={overview} onNavigate={navigate} />}
           </div>
         )}
@@ -331,3 +347,4 @@ function LoadingGrid() {
     </div>
   )
 }
+

@@ -4,7 +4,7 @@ vi.setConfig({ testTimeout: 20000 })
 
 const { prismaMock, sendSMS, isRealSmsProviderConfigured } = vi.hoisted(() => ({
   prismaMock: {
-    patient: { findFirst: vi.fn().mockResolvedValue(null) },
+    patient: { findMany: vi.fn().mockResolvedValue([]) },
     callEvent: { create: vi.fn(), findUniqueOrThrow: vi.fn(), update: vi.fn() },
     consentLog: { findFirst: vi.fn().mockResolvedValue(null) },
     patientConsent: { findFirst: vi.fn().mockResolvedValue(null) },
@@ -20,7 +20,7 @@ import { recordMissedCall } from '../../crm-automation/missed-call.service'
 
 beforeEach(() => {
   vi.clearAllMocks()
-  prismaMock.patient.findFirst.mockResolvedValue(null)
+  prismaMock.patient.findMany.mockResolvedValue([])
   isRealSmsProviderConfigured.mockReturnValue(false)
   process.env.NODE_ENV = 'test'
   delete process.env.CRM_AUTOMATION_LIVE
@@ -55,7 +55,7 @@ describe('recordMissedCall (Part F — provider-agnostic architecture)', () => {
   })
 
   it('skips the text-back when the patient has declined SMS consent', async () => {
-    prismaMock.patient.findFirst.mockResolvedValue({ id: 'p-1' })
+    prismaMock.patient.findMany.mockResolvedValue([{ id: 'p-1', isActive: true }])
     prismaMock.callEvent.create.mockResolvedValue({ id: 'call-1', fromNumber: '+256700000001', patientId: 'p-1', textBackStatus: 'PENDING' })
     prismaMock.callEvent.findUniqueOrThrow.mockResolvedValue({ id: 'call-1', fromNumber: '+256700000001', patientId: 'p-1', textBackStatus: 'PENDING' })
     prismaMock.consentLog.findFirst.mockResolvedValue({ status: 'OPT_OUT' })

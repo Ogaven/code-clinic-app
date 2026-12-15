@@ -22,7 +22,7 @@
 set -euo pipefail
 
 url=${REHEARSAL_DATABASE_URL:?Set REHEARSAL_DATABASE_URL to a disposable local database}
-base_ref=${1:-origin/main}
+base_ref=${1:-d3a6ce4b1010b04debe783988793937f15f160e7}
 [[ $url =~ ^postgres(ql)?://[^@/]*@?(localhost|127\.0\.0\.1)(:[0-9]+)?/[A-Za-z0-9_]+(\?.*)?$ ]] || {
   echo 'Refusing: REHEARSAL_DATABASE_URL must point at localhost' >&2; exit 1; }
 db=${url##*/}; db=${db%%\?*}
@@ -35,6 +35,7 @@ stage1=(
   20261026102000_treatment_stage1_coordination
   20261130130000_treatment_followup_audit_retention
   20261130140000_treatment_deferred_contact
+  20261201120000_intelligent_notifications
 )
 prisma() { (cd "$repo/packages/database" && pnpm exec prisma "$@"); }
 psqlx() { psql "$url" -X -q -v ON_ERROR_STOP=1 "$@"; }
@@ -85,7 +86,7 @@ added=$(psqlx -Atc "SELECT string_agg(migration_name, ',' ORDER BY migration_nam
 [[ $(psqlx -Atc "SELECT json_agg(m ORDER BY id) FROM _prisma_migrations m WHERE id IN (
   SELECT x->>'id' FROM json_array_elements('$(cat "$work/ledger-before.json")'::json) x)") == "$(cat "$work/ledger-before.json")" ]] ||
   { echo 'Existing ledger rows changed' >&2; exit 1; }
-echo 'PRISMA_DEPLOY_PATH=PASS (approved allow-list, exactly 3 ledger additions, existing ledger unchanged)'
+echo 'PRISMA_DEPLOY_PATH=PASS (approved allow-list, exact reviewed ledger additions, existing ledger unchanged)'
 
 # 5. Zero drift: resulting database must equal this branch's schema.prisma.
 if ! prisma migrate diff --from-url "$url" --to-schema-datamodel "$repo/packages/database/prisma/schema.prisma" --exit-code > "$work/drift.txt" 2>&1; then

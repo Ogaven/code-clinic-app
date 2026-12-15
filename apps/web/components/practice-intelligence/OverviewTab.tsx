@@ -15,6 +15,11 @@ const STAGES: Array<[string, string]> = [
   ['SEATED', 'Seated'], ['COMPLETED', 'Completed'], ['CHECKED_OUT', 'Checked out'],
 ]
 
+const FINDING_CATEGORY: Record<Finding['category'], string> = {
+  capacity: 'Dentist time', attendance: 'Patient attendance', production: 'Completed treatments',
+  treatment: 'Treatment plans', scheduling: 'Appointments', data: 'Record quality',
+}
+
 export function FindingsList({ findings, onOpen, limit }: { findings: Finding[]; onOpen: (f: Finding) => void; limit?: number }) {
   const shown = limit ? findings.slice(0, limit) : findings
   if (!shown.length) return <p className="text-xs text-gray-500">No issues were detected from the recorded data in this period.</p>
@@ -42,7 +47,7 @@ export function FindingsList({ findings, onOpen, limit }: { findings: Finding[];
 
 export function FindingDrawer({ finding, onClose, onNavigate }: { finding: Finding | null; onClose: () => void; onNavigate: (hash: string) => void }) {
   return (
-    <Drawer open={Boolean(finding)} title={finding?.title ?? ''} subtitle={finding ? `${finding.metric} · ${finding.category}` : ''} onClose={onClose}>
+    <Drawer open={Boolean(finding)} title={finding?.title ?? ''} subtitle={finding ? `${finding.metric} · ${FINDING_CATEGORY[finding.category]}` : ''} onClose={onClose}>
       {finding && (
         <div className="space-y-4">
           <p className="text-sm text-gray-700 dark:text-white/80">{finding.detail}</p>
@@ -122,7 +127,7 @@ export default function OverviewTab({ data, onNavigate }: { data: Overview; onNa
         <Kpi label="Chair time used" value={percent(c.utilizationPercent)} sub={`${hours(c.occupiedMinutes)} of ${hours(c.availableMinutes)}`} icon={Gauge}
           tone={c.utilizationPercent === null ? 'default' : c.utilizationPercent >= 75 ? 'good' : c.utilizationPercent >= 50 ? 'warn' : 'bad'}
           progress={c.utilizationPercent} onClick={() => onNavigate('capacity')} />
-        <Kpi label="Approved production" value={compactUgx(p.netApprovedUGX)} sub={p.periodGoalUGX ? `Goal ${compactUgx(p.periodGoalUGX)} · ${percent(p.goalAchievedPercent)}` : 'Set goals in Clinical Production'}
+        <Kpi label="Value of completed treatments" value={compactUgx(p.netApprovedUGX)} sub={p.periodGoalUGX ? `Goal ${compactUgx(p.periodGoalUGX)} · ${percent(p.goalAchievedPercent)}` : 'Set goals in Treatment Performance'}
           icon={Wallet} tone={p.netApprovedUGX === 0 ? 'bad' : 'default'} progress={p.goalAchievedPercent} onClick={() => onNavigate('production')} />
         <Kpi label="Treatment acceptance" value={percent(data.treatment.acceptanceRatePercent)} sub={`${data.treatment.accepted} of ${data.treatment.presented} plans`} icon={Stethoscope}
           progress={data.treatment.acceptanceRatePercent} onClick={() => onNavigate('production')} />
@@ -173,7 +178,7 @@ export default function OverviewTab({ data, onNavigate }: { data: Overview; onNa
           <div className="overflow-x-auto">
             <table className="w-full min-w-[640px] text-left text-xs">
               <thead className="text-[11px] uppercase tracking-wide text-gray-500">
-                <tr><th className="py-2">Dentist</th><th>Chair time used</th><th>Available</th><th>Attended</th><th>No-shows</th><th>Cancelled</th><th>Absent days</th><th className="text-right">Approved production</th></tr>
+                <tr><th className="py-2">Dentist</th><th>Chair time used</th><th>Available</th><th>Attended</th><th>No-shows</th><th>Cancelled</th><th>Absent days</th><th className="text-right">Value of completed treatments</th></tr>
               </thead>
               <tbody className="divide-y divide-gray-100 dark:divide-white/10">
                 {data.doctors.map(d => (
@@ -198,3 +203,4 @@ export default function OverviewTab({ data, onNavigate }: { data: Overview; onNa
     </div>
   )
 }
+

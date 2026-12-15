@@ -20,7 +20,8 @@
 import { Router }    from 'express'
 import { prisma }    from '../../lib/prisma'
 import { runAgent }  from '../../services/agent/unified-agent'
-import { normalizePhone, phoneVariants } from '../../utils/phone'
+import { normalizePhone } from '../../utils/phone'
+import { contactConversation, notifyContactIdentityReview, resolveContactIdentity } from '../../services/contact-identity.service'
 
 const router = Router()
 
@@ -50,28 +51,12 @@ router.post('/llm', async (req, res) => {
       return res.json(openAiResponse('How can I help you today?', callId))
     }
 
-    console.log(`[VoiceLLM] call=${callId} mode=${agentMode} phone=${callerPhone} → "${userText.slice(0, 80)}"`)
-
-    // ── Look up or create conversation in DB ────────────────────────────────
-    let conversation = await prisma.aiConversation.findFirst({
-      where:   { phoneNumber: { in: phoneVariants(callerPhone) }, channel: 'VOICE', status: 'ACTIVE' },
-      orderBy: { createdAt: 'desc' },
-    }).catch(() => null)
-
-    if (!conversation) {
-      const patient = await prisma.patient.findFirst({
-        where: { phone: { in: phoneVariants(callerPhone) } },
-      }).catch(() => null)
-
-      conversation = await prisma.aiConversation.create({
-        data: {
-          patientId:    patient?.id ?? null,
-          channel:      'VOICE',
-          phoneNumber:  callerPhone,
-          status:       'ACTIVE',
-          agentEnabled: true,
-        },
-      }).catch(() => null)
+    const identity = await resolveContactIdentity(callerPhone)
+    const conversation = await contactConversation(identity, 'VOICE')
+    if (identity.requiresReview || !conversation.agentEnabled || conversation.status === 'HUMAN_TAKEOVER') {
+      await prisma.aiMessage.create({ data: { conversationId: conversation.id, role: 'USER', content: userText } })
+      await notifyContactIdentityReview(conversation.id)
+      return res.json(openAiResponse('A member of our team can help verify your details. Please contact reception on 0205477000.', callId))
     }
 
     // ── Run OpenAI agent ─────────────────────────────────────────────────────
@@ -84,8 +69,6 @@ router.post('/llm', async (req, res) => {
     })
 
     const replyText = agentResponse?.text ?? 'I\'m sorry, I didn\'t catch that. Could you repeat?'
-
-    console.log(`[VoiceLLM] reply="${replyText.slice(0, 80)}"`)
 
     // ── Save to conversation log ────────────────────────────────────────────
     if (conversation) {
