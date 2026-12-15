@@ -221,7 +221,7 @@ describe('Executive briefing narrative', () => {
       production: { approvedUGX: 0, pendingCount: 0, pendingUGX: 0, completedVisitsWithoutEntry: 1 },
     }))
     expect(b.hero.valueUGX).toBe(0)
-    expect(b.narrative.join(' ')).toMatch(/no completed treatment value has been recorded/)
+    expect(b.narrative.join(' ')).toMatch(/completed treatment records are incomplete, so goal progress cannot yet be confirmed/i)
     expect(b.narrative.join(' ')).toMatch(/1 completed visit still needs treatment recorded/)
   })
 
