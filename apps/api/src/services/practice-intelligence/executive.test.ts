@@ -213,6 +213,18 @@ describe('Executive briefing narrative', () => {
     expect(b.narrative.join(' ')).not.toMatch(/short of your daily goal|beating your daily goal|% achieved/i)
   })
 
+  it.each(['week', 'month'] as const)('keeps %s projections separate while completed treatment records are incomplete', period => {
+    const now = new Date('2026-12-15T09:00:00Z')
+    const b = computeBriefing(briefingInput({
+      range: periodRange(period, now), now,
+      appointments: [appt({ servicePriceUGX: 1_000_000, startAt: new Date('2026-12-20T07:00:00Z'), endAt: new Date('2026-12-20T08:00:00Z') })],
+      production: { approvedUGX: 480_000, pendingCount: 1, pendingUGX: 240_000, completedVisitsWithoutEntry: 2 },
+    }))
+    expect(b.narrative.join(' ')).toMatch(/kept separate from the recorded value/)
+    expect(b.narrative.join(' ')).not.toMatch(/bring you to|short of your goal|enough to reach your goal|need about/i)
+    expect(b.goal).toMatchObject({ achievedPercent: null, remainingUGX: null, projectedPercent: null })
+  })
+
   it('does not present scheduled value as production when nothing has been approved', () => {
     const now = new Date('2026-12-02T09:00:00Z')
     const b = computeBriefing(briefingInput({
