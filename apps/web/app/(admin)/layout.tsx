@@ -97,7 +97,7 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
   const isAdmin = user?.role === 'ADMIN'
 
   return <div className={cn('cc-admin-shell flex h-screen flex-col overflow-hidden', questrial.variable, dark ? 'bg-transparent' : 'bg-clinic-bg')}>
-    <div className={isAdmin ? 'hidden xl:block' : ''}>
+    <div className={isAdmin ? 'hidden lg:block' : ''}>
       <TopBar title={title} user={user} theme={theme} onThemeChange={(next, isDark) => { setTheme(next); setDark(isDark) }} install={pwaInstall} />
     </div>
     {isAdmin && (
@@ -111,7 +111,7 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
         profileButtonRef={profileBtnRef}
       />
     )}
-    <main className={cn('flex-1 overflow-y-auto p-4 lg:p-6', isAdmin && 'pb-24 xl:pb-6')}>{children}</main>
+    <main className={cn('flex-1 overflow-y-auto p-4 lg:p-6', isAdmin && 'pb-24 lg:pb-6')}>{children}</main>
     {isAdmin && <MobileBottomNav role="ADMIN" perms={{}} />}
     {isAdmin && profileOpen && (
       <MobileProfileSheet
