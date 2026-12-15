@@ -82,7 +82,7 @@ export default function MobileProfileSheet({ user, theme, onThemeChange, profile
   const showInstall = !install.isStandalone
 
   return (
-    <div className="xl:hidden fixed inset-0 z-[150]" onMouseDown={onClose}>
+    <div className="lg:hidden fixed inset-0 z-[150]" onMouseDown={onClose}>
       <div
         ref={menuRef}
         tabIndex={-1}
