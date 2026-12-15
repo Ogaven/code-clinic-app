@@ -1,3 +1,4 @@
+import { authorizeVoiceCallMetadata } from './voice-identity-token'
 import * as dgram         from 'dgram'
 import { spawn }          from 'child_process'
 import { writeFileSync, unlinkSync } from 'fs'
@@ -329,7 +330,7 @@ async function startBidirectionalVoiceCall(
   const convAI = createConvAISession({
     agentId,
     apiKey,
-    callMeta: { caller_phone: callerPhone, call_id: callId, ...extraCallMeta },
+    callMeta: authorizeVoiceCallMetadata({ ...extraCallMeta, caller_phone: callerPhone, call_id: callId }),
 
     onAgentAudio(pcm16kLE: Buffer) {
       // Agent TTS audio arrives as PCM 16kHz LE → downsample → PCMU → queue

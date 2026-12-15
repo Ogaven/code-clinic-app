@@ -1,3 +1,4 @@
+import { contactConversation, notifyContactIdentityReview, resolveContactIdentity } from '../../services/contact-identity.service'
 import { trackProviderUsage } from '../../lib/track-provider-usage'
 import { uploadFile } from '../../services/storage/r2'
 import { prisma } from '../../lib/prisma'
@@ -66,25 +67,14 @@ export async function startVoiceConversation(
   patientPhone: string,
   direction:    'inbound' | 'outbound',
 ): Promise<{ greeting: string; audioBuffer: Buffer | null }> {
-  // ── 1. Resolve patient ─────────────────────────────────────────────────────
-  const patient = await prisma.patient.findFirst({ where: { phone: patientPhone } })
-
-  // ── 2. Find or create VOICE conversation ──────────────────────────────────
-  let conversation = await prisma.aiConversation.findFirst({
-    where:   { phoneNumber: patientPhone, channel: 'VOICE', status: 'ACTIVE' },
-    orderBy: { createdAt: 'desc' },
-  })
-  if (!conversation) {
-    conversation = await prisma.aiConversation.create({
-      data: {
-        patientId:    patient?.id ?? null,
-        channel:      'VOICE',
-        phoneNumber:  patientPhone,
-        status:       'ACTIVE',
-        agentEnabled: true,
-      },
-    })
+  const identity = await resolveContactIdentity(patientPhone)
+  const conversation = await contactConversation(identity, 'VOICE')
+  if (identity.requiresReview || conversation.status === 'HUMAN_TAKEOVER' || !conversation.agentEnabled) {
+    await notifyContactIdentityReview(conversation.id)
+    const greeting = 'Please contact reception on 0205477000 so our team can verify your details.'
+    return { greeting, audioBuffer: await generateSpeech(greeting) }
   }
+  const patient = identity.patient
 
   // ── 3. Build greeting ─────────────────────────────────────────────────────
   const firstName = patient?.firstName ?? 'there'

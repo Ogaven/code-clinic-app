@@ -8,7 +8,7 @@ const { prismaMock, sendWhatsAppMessage } = vi.hoisted(() => ({
     reviewRequestLog: { findUnique: vi.fn(), findFirst: vi.fn(), create: vi.fn(), findMany: vi.fn().mockResolvedValue([]), update: vi.fn() },
     consentLog: { findFirst: vi.fn().mockResolvedValue(null) },
     patientConsent: { findFirst: vi.fn().mockResolvedValue(null) },
-    patient: { findFirst: vi.fn() },
+    patient: { findMany: vi.fn() },
     patientFeedback: { findUnique: vi.fn(), create: vi.fn() },
   },
   sendWhatsAppMessage: vi.fn().mockResolvedValue('wamid-1'),
@@ -115,15 +115,22 @@ describe('processDueReviewRequests — CRM_REVIEW_REQUEST_AUTOMATION_LIVE featur
   })
 })
 describe('captureReviewRatingReply', () => {
+  it('does not attribute a rating from a shared number to either patient', async () => {
+    prismaMock.patient.findMany.mockResolvedValue([{ id: 'p-1', isActive: true }, { id: 'p-2', isActive: true }])
+    expect(await captureReviewRatingReply('+256700000001', '5')).toBeNull()
+    expect(prismaMock.reviewRequestLog.findFirst).not.toHaveBeenCalled()
+    expect(prismaMock.patientFeedback.create).not.toHaveBeenCalled()
+  })
+
   it('ignores a bare rating when there is no recent sent review request', async () => {
-    prismaMock.patient.findFirst.mockResolvedValue({ id: 'p-1' })
+    prismaMock.patient.findMany.mockResolvedValue([{ id: 'p-1', isActive: true }])
     prismaMock.reviewRequestLog.findFirst.mockResolvedValue(null)
     expect(await captureReviewRatingReply('+256700000001', '5')).toBeNull()
     expect(prismaMock.patientFeedback.create).not.toHaveBeenCalled()
   })
 
   it('stores a recent WhatsApp rating and gives positive patients the configured Google CTA', async () => {
-    prismaMock.patient.findFirst.mockResolvedValue({ id: 'p-1' })
+    prismaMock.patient.findMany.mockResolvedValue([{ id: 'p-1', isActive: true }])
     prismaMock.reviewRequestLog.findFirst.mockResolvedValue({ appointmentId: 'appt-1' })
     prismaMock.patientFeedback.findUnique.mockResolvedValue(null)
     prismaMock.reviewRequestConfig.findFirst.mockResolvedValue({ gbpPlaceId: 'place-1', reviewLinkOverride: null })
@@ -134,7 +141,7 @@ describe('captureReviewRatingReply', () => {
   })
 
   it('stores low ratings without sending the patient to Google', async () => {
-    prismaMock.patient.findFirst.mockResolvedValue({ id: 'p-1' })
+    prismaMock.patient.findMany.mockResolvedValue([{ id: 'p-1', isActive: true }])
     prismaMock.reviewRequestLog.findFirst.mockResolvedValue({ appointmentId: 'appt-2' })
     prismaMock.patientFeedback.findUnique.mockResolvedValue(null)
     const reply = await captureReviewRatingReply('+256700000001', '2 stars')

@@ -1,3 +1,4 @@
+import { contactConversation, notifyContactIdentityReview, resolveContactIdentity } from '../../contact-identity.service'
 import { trackProviderUsage } from '../../../lib/track-provider-usage'
 import { runAgent } from '../unified-agent'
 import { sendMissedCallWhatsApp } from './whatsapp-channel'
@@ -52,7 +53,13 @@ export async function handleInboundCall(phoneNumber: string): Promise<string> {
   console.log(`[VOICE] Inbound call from ${phoneNumber}`)
 
   // Create AgentLog for this call
-  const patient = await prisma.patient.findFirst({ where: { phone: phoneNumber } })
+  const identity = await resolveContactIdentity(phoneNumber)
+  if (identity.requiresReview) {
+    const conversation = await contactConversation(identity, 'VOICE')
+    await notifyContactIdentityReview(conversation.id)
+    return 'Please contact reception on 0205477000 so our team can verify your details.'
+  }
+  const patient = identity.patient
   const agentLog = await prisma.agentLog.create({
     data: {
       patientId: patient?.id,
@@ -112,6 +119,15 @@ export async function triggerOutboundCall(queueItemId: string): Promise<void> {
     return
   }
 
+  const phone  = queueItem.patient.phone
+  const identity = await resolveContactIdentity(phone)
+  if (identity.patient?.id !== queueItem.patientId) {
+    const conversation = await contactConversation({ ...identity, patient: null, requiresReview: true }, 'VOICE')
+    await prisma.outboundQueue.update({ where: { id: queueItemId }, data: { status: 'ESCALATED', outcome: 'IDENTITY_REVIEW_REQUIRED' } })
+    await notifyContactIdentityReview(conversation.id)
+    return
+  }
+
   // Increment attempts and mark as CALLING
   await prisma.outboundQueue.update({
     where: { id: queueItemId },
@@ -133,7 +149,6 @@ export async function triggerOutboundCall(queueItemId: string): Promise<void> {
   }
 
   const callId = `outbound-${queueItemId}-${Date.now()}`
-  const phone  = queueItem.patient.phone
   const maxAttempts = 3
 
   // ── Build callMeta for ElevenLabs ConvAI ─────────────────────────────────

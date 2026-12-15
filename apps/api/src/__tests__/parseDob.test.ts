@@ -77,3 +77,10 @@ describe('parseDob — missing/malformed/unusable input', () => {
     expect(parseDob('15 June 1850')).toBeNull()
   })
 })
+
+it('rejects impossible dates, future dates and ambiguous numeric formats', () => {
+  expect(parseDob('2000-02-30')).toBeNull()
+  expect(parseDob('31 April 2000')).toBeNull()
+  expect(parseDob('2099-01-01')).toBeNull()
+  expect(parseDob('05/06/2000')).toBeNull()
+})

@@ -21,7 +21,7 @@ import { prisma } from '../lib/prisma'
 import { sendOrSimulate, isCrmFeatureLive } from './dry-run'
 import { sendSMS, isRealSmsProviderConfigured, isSmsChannelActive } from '../ai-suite/sms/sms.service'
 import { getChannelConsentStatus } from './consent-log.service'
-import { phoneVariants } from '../utils/phone'
+import { contactConversation, notifyContactIdentityReview, resolveContactIdentity } from '../services/contact-identity.service'
 
 export interface RecordMissedCallParams {
   provider: string // 'MOCK' until a real provider is connected
@@ -31,9 +31,7 @@ export interface RecordMissedCallParams {
 }
 
 export async function recordMissedCall(params: RecordMissedCallParams) {
-  const patient = await prisma.patient.findFirst({
-    where: { phone: { in: phoneVariants(params.fromNumber) } },
-  })
+  const identity = await resolveContactIdentity(params.fromNumber)
 
   const call = await prisma.callEvent.create({
     data: {
@@ -42,11 +40,16 @@ export async function recordMissedCall(params: RecordMissedCallParams) {
       fromNumber:     params.fromNumber,
       toNumber:       params.toNumber,
       status:         'MISSED',
-      patientId:      patient?.id ?? null,
-      textBackStatus: 'PENDING',
+      patientId:      identity.patient?.id ?? null,
+      textBackStatus: identity.requiresReview ? 'SKIPPED_IDENTITY_REVIEW' : 'PENDING',
     },
   })
 
+  if (identity.requiresReview) {
+    const conversation = await contactConversation(identity, 'VOICE')
+    await notifyContactIdentityReview(conversation.id)
+    return call
+  }
   await processTextBack(call.id)
   return call
 }

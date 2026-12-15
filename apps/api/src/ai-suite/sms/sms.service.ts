@@ -1,3 +1,5 @@
+import { getChannelConsentStatus } from '../../crm-automation/consent-log.service'
+import { contactConversation, notifyContactIdentityReview, resolveContactIdentity } from '../../services/contact-identity.service'
 import { getAgentReplyV2OpenAI } from '../agent/agent.service'
 import { isAgentEnabled } from '../takeover/takeover.service'
 import { prisma } from '../../lib/prisma'
@@ -96,32 +98,17 @@ export async function sendStaffSMS(to: string, message: string): Promise<void> {
 
 export async function processInboundSMS(from: string, text: string): Promise<void> {
   try {
-    // ── 1. Identify patient by phone ─────────────────────────────────────────
-    const patient = await prisma.patient.findFirst({
-      where: { phone: from },
-    })
-
-    // ── 2. Find or create active SMS conversation ─────────────────────────────
-    let conversation = await prisma.aiConversation.findFirst({
-      where: {
-        phoneNumber: from,
-        channel:     'SMS',
-        status:      'ACTIVE',
-      },
-      orderBy: { createdAt: 'desc' },
-    })
-
-    if (!conversation) {
-      conversation = await prisma.aiConversation.create({
-        data: {
-          patientId:    patient?.id ?? null,
-          channel:      'SMS',
-          phoneNumber:  from,
-          status:       'ACTIVE',
-          agentEnabled: true,
-        },
+    const identity = await resolveContactIdentity(from)
+    from = identity.phone
+    const stop = ['stop', 'unsubscribe', 'optout', 'opt out', 'opt-out'].includes(text.trim().toLowerCase())
+    if (stop && identity.candidates.length) {
+      await prisma.consentLog.createMany({
+        data: identity.candidates.map(({ id }) => ({
+          patientId: id, channel: 'SMS', status: 'OPT_OUT', source: 'INBOUND_KEYWORD',
+        })),
       })
     }
+    const conversation = await contactConversation(identity, 'SMS')
 
     // ── 3. Save inbound message ───────────────────────────────────────────────
     await prisma.aiMessage.create({
@@ -131,6 +118,13 @@ export async function processInboundSMS(from: string, text: string): Promise<voi
         content:        text,
       },
     })
+
+    if (identity.requiresReview) {
+      await notifyContactIdentityReview(conversation.id)
+      return
+    }
+    if (stop || text.trim().toLowerCase() === 'start') return
+    if (identity.patient && !await getChannelConsentStatus(identity.patient.id, 'SMS')) return
 
     // ── 4. Human takeover guard ───────────────────────────────────────────────
     const agentOn = await isAgentEnabled(conversation.id)

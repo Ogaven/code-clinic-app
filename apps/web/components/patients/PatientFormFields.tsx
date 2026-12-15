@@ -21,7 +21,7 @@ export interface PatientFormValues {
 }
 
 export const EMPTY_PATIENT_FORM: PatientFormValues = {
-  firstName: '', lastName: '', phone: '', email: '', gender: 'FEMALE', dob: '',
+  firstName: '', lastName: '', phone: '', email: '', gender: '', dob: '',
   address: '', district: '',
   nextOfKinName: '', nextOfKinPhone: '', nextOfKinRelation: '',
   allergies: '',
@@ -54,6 +54,7 @@ export function buildPatientRequestBody(form: PatientFormValues): Record<string,
   const body: Record<string, unknown> = { ...form }
   if (!body.email)             delete body.email
   if (!body.dob)               delete body.dob
+  if (!body.gender)            delete body.gender
   if (!body.nextOfKinPhone)    delete body.nextOfKinPhone
   if (!body.nextOfKinName)     delete body.nextOfKinName
   if (!body.nextOfKinRelation) delete body.nextOfKinRelation
@@ -90,6 +91,7 @@ export default function PatientFormFields({ form, setForm }: {
         <div>
           <label className="block text-xs font-bold text-gray-500 dark:text-white/50 uppercase tracking-wide mb-1">Gender</label>
           <select value={form.gender} onChange={e => setForm(f => ({ ...f, gender: e.target.value }))} className={inputCls}>
+            <option value="">Not recorded</option>
             <option value="FEMALE" className="dark:bg-gray-800">Female</option>
             <option value="MALE" className="dark:bg-gray-800">Male</option>
           </select>

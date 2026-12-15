@@ -1,3 +1,4 @@
+import { validPatientDob } from '../utils/patient-integrity'
 // Core find-or-create logic for the public walk-in / pre-visit intake form
 // (POST /pre-visit/submit in routes/previsit.ts). Pulled out of the route so
 // it can be unit-tested directly against a mocked PrismaClient without
@@ -83,6 +84,12 @@ export async function submitWalkInIntake(
   prisma: TxCapablePrisma,
   input: WalkInIntakeInput,
 ): Promise<WalkInIntakeResult> {
+  if (input.dob) {
+    const iso = input.dob.slice(0, 10)
+    if ((input.dob !== iso && input.dob !== iso + 'T00:00:00.000Z') || !validPatientDob(iso)) {
+      throw new Error('PATIENT_DOB_INVALID')
+    }
+  }
   const normalizedPhone = normalizePhone(input.phone)
 
   return prisma.$transaction(async (tx: any) => {
@@ -117,6 +124,12 @@ export async function submitWalkInIntake(
         ? matching[0]
         : null
 
+    if (!existing && matching.length > 0) {
+      throw new Error('PATIENT_IDENTITY_REVIEW')
+    }
+    if (existing?.isActive === false) {
+      throw new Error('PATIENT_IDENTITY_REVIEW')
+    }
     if (!existing) {
       const created = await tx.patient.create({
         data: {

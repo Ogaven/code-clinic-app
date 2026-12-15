@@ -1,3 +1,4 @@
+import { normalizedName, patientPhoneCandidates } from '../../utils/patient-integrity'
 import { prisma } from '../../lib/prisma'
 import { normalizePhone, phoneVariants } from '../../utils/phone'
 import { createEscalation } from '../../services/agent/guards/escalation'
@@ -251,15 +252,24 @@ export async function createAppointment(
   const normalizedPhone = normalizePhone(phone)
   let resolvedPatientId = patientId
   if (!resolvedPatientId) {
-    let patient = await prisma.patient.findFirst({
-      where: { phone: { in: phoneVariants(normalizedPhone) } },
-    })
+    const matches = await patientPhoneCandidates(prisma, normalizedPhone)
+    if (matches.length > 1 || (matches.length === 1 && (!matches[0].isActive || !patientFirstName ||
+      normalizedName(matches[0].firstName) !== normalizedName(patientFirstName)))) {
+      throw new Error('Patient identity needs verification by clinic staff before booking.')
+    }
+    let patient = matches[0]
     if (!patient) {
-      patient = await prisma.patient.create({
-        data: { firstName: patientFirstName ?? 'WhatsApp', lastName: 'Patient', phone: normalizedPhone },
+      // New contact creation is serialized with manual registration and intake.
+      patient = await prisma.$transaction(async tx => {
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${normalizedPhone}))`
+        if ((await patientPhoneCandidates(tx, normalizedPhone)).length) throw new Error('Patient identity changed. Please verify with clinic staff.')
+        return tx.patient.create({ data: { firstName: patientFirstName ?? 'WhatsApp', lastName: 'Patient', phone: normalizedPhone } })
       })
     }
     resolvedPatientId = patient.id
+  } else {
+    const patient = await prisma.patient.findUnique({ where: { id: resolvedPatientId } })
+    if (!patient?.isActive || (normalizedPhone && !phoneVariants(normalizedPhone).includes(patient.phone)) || (patientFirstName && normalizedName(patient.firstName) !== normalizedName(patientFirstName))) throw new Error('Patient identity needs verification before booking.')
   }
 
   const service = await prisma.service.findUnique({ where: { id: serviceId } })
@@ -380,7 +390,8 @@ export async function cancelAppointment(appointmentId: string) {
 // ── getNextAppointment ────────────────────────────────────────────────────────
 
 export async function getNextAppointment(phone: string) {
-  const patient = await prisma.patient.findFirst({ where: { phone } })
+  const matches = await patientPhoneCandidates(prisma, phone)
+  const patient = matches.length === 1 && matches[0].isActive ? matches[0] : null
   if (!patient) return null
   return prisma.appointment.findFirst({
     where: {

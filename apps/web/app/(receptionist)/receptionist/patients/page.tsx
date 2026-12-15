@@ -426,15 +426,6 @@ export default function PatientsPage() {
               <p className="text-xs text-gray-400 dark:text-white/40">{filtered.length} of {patients.length} shown</p>
             </div>
             <div className="flex items-center gap-1.5 sm:gap-2">
-              {/* Bulk delete button */}
-              {selectedIds.size > 0 && (
-                <button
-                  onClick={() => setShowBulkDeleteModal(true)}
-                  className="flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold bg-red-500 hover:bg-red-600 text-white transition-all">
-                  <Trash2 size={13} />
-                  Delete Selected ({selectedIds.size})
-                </button>
-              )}
               {/* Import CSV */}
               <input ref={csvInputRef} type="file" accept=".csv" className="hidden" onChange={handleCSVImport} />
               <button
