@@ -1,3 +1,4 @@
+import { verifyVoiceCallMetadata } from './voice-identity-token'
 // ── voice-llm.routes.ts ───────────────────────────────────────────────────────
 // OpenAI-compatible chat completions endpoint consumed by ElevenLabs ConvAI
 // as the custom LLM for voice calls.
@@ -34,6 +35,10 @@ router.post('/llm', async (req, res) => {
       messages?:             Array<{ role: string; content: string }>
       stream?:               boolean
       custom_llm_extra_body?: Record<string, string>
+    }
+
+    if (!verifyVoiceCallMetadata(body.custom_llm_extra_body)) {
+      return res.status(403).json({ error: 'Unverified voice session' })
     }
 
     // ── Extract per-session metadata injected by sip.service / voice-channel ──

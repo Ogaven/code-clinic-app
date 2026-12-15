@@ -119,6 +119,15 @@ export async function triggerOutboundCall(queueItemId: string): Promise<void> {
     return
   }
 
+  const phone  = queueItem.patient.phone
+  const identity = await resolveContactIdentity(phone)
+  if (identity.patient?.id !== queueItem.patientId) {
+    const conversation = await contactConversation({ ...identity, patient: null, requiresReview: true }, 'VOICE')
+    await prisma.outboundQueue.update({ where: { id: queueItemId }, data: { status: 'ESCALATED', outcome: 'IDENTITY_REVIEW_REQUIRED' } })
+    await notifyContactIdentityReview(conversation.id)
+    return
+  }
+
   // Increment attempts and mark as CALLING
   await prisma.outboundQueue.update({
     where: { id: queueItemId },
@@ -140,7 +149,6 @@ export async function triggerOutboundCall(queueItemId: string): Promise<void> {
   }
 
   const callId = `outbound-${queueItemId}-${Date.now()}`
-  const phone  = queueItem.patient.phone
   const maxAttempts = 3
 
   // ── Build callMeta for ElevenLabs ConvAI ─────────────────────────────────

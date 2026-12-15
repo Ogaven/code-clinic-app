@@ -18,12 +18,12 @@ export async function routeAgentContext(
     const queueItem = await prisma.outboundQueue.findUnique({
       where: { id: outboundQueueId },
     })
-    if (!queueItem) throw new Error(`OutboundQueue item not found: ${outboundQueueId}`)
+    if (!patient || !queueItem || queueItem.patientId !== patient.id) throw new Error('Outbound patient identity could not be verified')
 
     let appointment = null
     if (queueItem.appointmentId) {
       appointment = await prisma.appointment.findUnique({
-        where: { id: queueItem.appointmentId },
+        where: { id: queueItem.appointmentId, patientId: patient.id },
         include: {
           doctor: { include: { user: { select: { firstName: true, lastName: true } } } },
           service: { select: { name: true } },

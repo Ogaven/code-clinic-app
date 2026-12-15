@@ -16,6 +16,7 @@ vi.mock('../services/agent/unified-agent', () => ({ runAgent: vi.fn(async () => 
 import { processInboundSMS } from '../ai-suite/sms/sms.service'
 import { runAgent } from '../services/agent/unified-agent'
 import { getAgentReplyV2OpenAI } from '../ai-suite/agent/agent.service'
+import { authorizeVoiceCallMetadata } from '../ai-suite/voice/voice-identity-token'
 import voiceLlm from '../ai-suite/voice/voice-llm.routes'
 import { recordMissedCall } from '../crm-automation/missed-call.service'
 import { prisma } from '../lib/prisma'
@@ -90,7 +91,10 @@ it('isolates shared and inactive contacts from existing linked history and retai
  })))
  await processInboundSMS(phone, 'STOP')
  await processInboundSMS(phone, 'START')
- const voice = await call('/voice/llm', 'POST', { custom_llm_extra_body: { caller_phone: phone }, messages: [{ role: 'user', content: 'My appointments?' }] })
+ const voiceRequest = { custom_llm_extra_body: authorizeVoiceCallMetadata({ caller_phone: phone, call_id: 'synthetic-call' }), messages: [{ role: 'user', content: 'My appointments?' }] }
+ const forgedVoice = await call('/voice/llm', 'POST', { ...voiceRequest, custom_llm_extra_body: { ...voiceRequest.custom_llm_extra_body, caller_phone: '+256700009999' } })
+ expect(forgedVoice.status).toBe(403)
+ const voice = await call('/voice/llm', 'POST', voiceRequest)
  expect(voice.result.choices[0].message.content).toContain('verify')
  expect(runAgent).not.toHaveBeenCalled()
  expect(getAgentReplyV2OpenAI).not.toHaveBeenCalled()
