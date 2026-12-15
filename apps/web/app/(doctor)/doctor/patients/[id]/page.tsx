@@ -656,6 +656,7 @@ function TreatmentPlanTab({ patientId, token }: { patientId: string; token: stri
   const [showAdd, setShowAdd] = useState(false)
   const [appointments, setAppointments] = useState<any[]>([])
   const [addError, setAddError] = useState<string | null>(null)
+  const [treatmentError, setTreatmentError] = useState<string | null>(null)
   const emptyForm = { serviceId: '', toothNumber: '', quantity: 1, costPerUnit: 0, discount: 0, notes: '', status: 'Planned', followUpAt: '', followUpReason: '' }
   const [form, setForm] = useState(emptyForm)
   const [editingId, setEditingId] = useState<string | null>(null)
@@ -689,19 +690,29 @@ function TreatmentPlanTab({ patientId, token }: { patientId: string; token: stri
   const handleStatusChange = async (planId: string, status: string) => {
     const plan = plans.find(p => p.id === planId)
     if (!plan) return
-    await fetch(`/api-proxy/clinical/patients/${patientId}/treatment-plans/${planId}`, {
-      method: 'PUT', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-      body: JSON.stringify({ ...plan, status }),
-    })
-    setPlans(prev => prev.map(p => p.id === planId ? { ...p, status } : p))
+    setTreatmentError(null)
+    try {
+      const res = await fetch(`/api-proxy/clinical/patients/${patientId}/treatment-plans/${planId}`, {
+        method: 'PUT', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ ...plan, status }),
+      })
+      const result = await res.json().catch(() => null)
+      if (!res.ok) { setTreatmentError(result?.error || 'Treatment was not updated. Please try again.'); return }
+      setPlans(prev => prev.map(p => p.id === planId ? result : p))
+    } catch { setTreatmentError('Treatment was not updated. Check your connection and try again.') }
   }
 
   const handleDelete = async (planId: string) => {
     if (!confirm('Remove this treatment?')) return
-    await fetch(`/api-proxy/clinical/patients/${patientId}/treatment-plans/${planId}`, {
-      method: 'DELETE', headers: { Authorization: `Bearer ${token}` },
-    })
-    setPlans(prev => prev.filter(p => p.id !== planId))
+    setTreatmentError(null)
+    try {
+      const res = await fetch(`/api-proxy/clinical/patients/${patientId}/treatment-plans/${planId}`, {
+        method: 'DELETE', headers: { Authorization: `Bearer ${token}` },
+      })
+      const result = await res.json().catch(() => null)
+      if (!res.ok) { setTreatmentError(result?.error || 'Treatment could not be removed.'); return }
+      setPlans(prev => prev.filter(p => p.id !== planId))
+    } catch { setTreatmentError('Treatment could not be removed. Check your connection and try again.') }
   }
 
   function handleStartEdit(p: any) {
@@ -721,10 +732,10 @@ function TreatmentPlanTab({ patientId, token }: { patientId: string; token: stri
         method: 'PUT', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
         body: JSON.stringify(editForm),
       })
-      if (!res.ok) return
-      const updated = await res.json()
-      setPlans(prev => prev.map(p => p.id === editingId ? updated : p))
-    } catch { return }
+      const result = await res.json().catch(() => null)
+      if (!res.ok) { setTreatmentError(result?.error || 'Treatment changes were not saved.'); return }
+      setPlans(prev => prev.map(p => p.id === editingId ? result : p))
+    } catch { setTreatmentError('Treatment changes were not saved. Check your connection and try again.'); return }
     setEditingId(null)
   }
 
@@ -754,6 +765,7 @@ function TreatmentPlanTab({ patientId, token }: { patientId: string; token: stri
 
   return (
     <div className="space-y-4">
+      {treatmentError && <div role="alert" className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">{treatmentError}</div>}
       <div className="flex justify-end">
         <button onClick={() => setShowAdd(true)} className="flex items-center gap-2 px-4 py-2 text-sm font-medium text-white bg-blue-600 rounded-lg hover:bg-blue-700">
           <Plus size={14} /> Add Treatment
