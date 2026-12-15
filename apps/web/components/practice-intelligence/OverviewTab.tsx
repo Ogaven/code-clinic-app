@@ -100,6 +100,7 @@ export default function OverviewTab({ data, onNavigate }: { data: Overview; onNa
   const a = data.appointments
   const c = data.capacity
   const p = data.production
+  const productionIncomplete = p.completedVisitsWithoutProduction > 0 || p.pendingApprovalCount > 0
   const maxStage = Math.max(1, ...STAGES.map(([k]) => data.appointments.stageCounts[k] ?? 0))
 
   async function runExplain() {
@@ -127,8 +128,9 @@ export default function OverviewTab({ data, onNavigate }: { data: Overview; onNa
         <Kpi label="Chair time used" value={percent(c.utilizationPercent)} sub={`${hours(c.occupiedMinutes)} of ${hours(c.availableMinutes)}`} icon={Gauge}
           tone={c.utilizationPercent === null ? 'default' : c.utilizationPercent >= 75 ? 'good' : c.utilizationPercent >= 50 ? 'warn' : 'bad'}
           progress={c.utilizationPercent} onClick={() => onNavigate('capacity')} />
-        <Kpi label="Value of completed treatments" value={compactUgx(p.netApprovedUGX)} sub={p.periodGoalUGX ? `Goal ${compactUgx(p.periodGoalUGX)} · ${percent(p.goalAchievedPercent)}` : 'Set goals in Treatment Performance'}
-          icon={Wallet} tone={p.netApprovedUGX === 0 ? 'bad' : 'default'} progress={p.goalAchievedPercent} onClick={() => onNavigate('production')} />
+        <Kpi label="Value of completed treatments" value={p.netApprovedUGX > 0 ? compactUgx(p.netApprovedUGX) : productionIncomplete ? 'Awaiting details' : compactUgx(0)}
+          sub={productionIncomplete ? `${p.netApprovedUGX > 0 ? 'Recorded so far · ' : ''}${p.completedVisitsWithoutProduction + p.pendingApprovalCount} treatment ${p.completedVisitsWithoutProduction + p.pendingApprovalCount === 1 ? 'record needs' : 'records need'} attention` : p.periodGoalUGX ? `Goal ${compactUgx(p.periodGoalUGX)} · ${percent(p.goalAchievedPercent)}` : 'Set goals in Treatment Performance'}
+          icon={Wallet} tone={productionIncomplete ? 'warn' : p.netApprovedUGX === 0 ? 'bad' : 'default'} progress={productionIncomplete ? null : p.goalAchievedPercent} onClick={() => onNavigate('production')} />
         <Kpi label="Treatment acceptance" value={percent(data.treatment.acceptanceRatePercent)} sub={`${data.treatment.accepted} of ${data.treatment.presented} plans`} icon={Stethoscope}
           progress={data.treatment.acceptanceRatePercent} onClick={() => onNavigate('production')} />
         <Kpi label="No-shows · cancellations" value={`${a.noShows} · ${a.cancellations}`} sub={`${a.rescheduled} rescheduled · ${a.lateCancellations} late cancels`} icon={UserX}

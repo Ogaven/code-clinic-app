@@ -102,6 +102,7 @@ export function ProductionQueue({ items, onRecorded }: { items: QueueItem[]; onR
 export default function ProductionTab({ data, reload }: { data: Overview; reload: () => void }) {
   const p = data.production
   const t = data.treatment
+  const productionIncomplete = p.completedVisitsWithoutProduction > 0 || p.pendingApprovalCount > 0
   const [error] = useState('')
   const rows = p.byDay.map(d => ({ day: d.day.slice(5), Completed: d.actual, Goal: d.goal ?? 0 }))
   return (
@@ -110,8 +111,10 @@ export default function ProductionTab({ data, reload }: { data: Overview; reload
       <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
         <Kpi label="Completed Treatment Value" value={compactUgx(p.netApprovedUGX)} sub="Recorded completed treatments" icon={Wallet} tone={p.netApprovedUGX > 0 ? 'good' : 'bad'} />
         <Kpi label="Period goal" value={p.periodGoalUGX === null ? 'Not set' : compactUgx(p.periodGoalUGX)} sub={p.goalsConfigured ? 'From Business Goals' : 'Set in Business Goals'} icon={Target} />
-        <Kpi label="Goal achieved" value={percent(p.goalAchievedPercent)} icon={Goal} progress={p.goalAchievedPercent}
-          tone={p.goalAchievedPercent === null ? 'default' : p.goalAchievedPercent >= 90 ? 'good' : p.goalAchievedPercent >= 60 ? 'warn' : 'bad'} />
+        <Kpi label="Goal progress" value={productionIncomplete ? 'Waiting for details' : percent(p.goalAchievedPercent)}
+          sub={productionIncomplete ? 'Complete the listed treatment records before comparing with the goal' : undefined}
+          icon={Goal} progress={productionIncomplete ? null : p.goalAchievedPercent}
+          tone={productionIncomplete || p.goalAchievedPercent === null ? 'default' : p.goalAchievedPercent >= 90 ? 'good' : p.goalAchievedPercent >= 60 ? 'warn' : 'bad'} />
         <Kpi label="Older records to review" value={`${p.pendingApprovalCount}`} sub="Created before direct recording" icon={BadgeCheck} tone={p.pendingApprovalCount ? 'warn' : 'default'} />
         <Kpi label="Visits not recorded" value={`${p.completedVisitsWithoutProduction}`} sub={`of ${p.completedVisits} completed visits`} icon={ClipboardList} tone={p.completedVisitsWithoutProduction ? 'warn' : 'good'} />
         <Kpi label="Treatment acceptance" value={percent(t.acceptanceRatePercent)} sub={`${t.accepted} of ${t.presented} plans · ${compactUgx(t.acceptedValueUGX)}`} icon={Stethoscope} progress={t.acceptanceRatePercent} />
@@ -132,7 +135,7 @@ export default function ProductionTab({ data, reload }: { data: Overview; reload
             </ComposedChart>
           </ResponsiveContainer>
         </div>
-        <p className="mt-2 text-[11px] text-gray-500">Completed treatment values are recorded on the day treatment is completed. Payments received are reported separately.</p>
+        <p className="mt-2 text-[11px] text-gray-500">{productionIncomplete ? `The chart shows UGX ${Math.round(p.netApprovedUGX).toLocaleString('en-US')} recorded so far. Goal progress remains provisional until ${p.completedVisitsWithoutProduction + p.pendingApprovalCount} treatment ${p.completedVisitsWithoutProduction + p.pendingApprovalCount === 1 ? 'record is' : 'records are'} complete.` : 'Completed treatment values are recorded on the day treatment is completed.'} Payments received are reported separately.</p>
       </Panel>
 
       <div className="grid gap-4 xl:grid-cols-2">
