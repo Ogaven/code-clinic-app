@@ -123,4 +123,14 @@ async function main() {
     }))
   } finally { await db.$disconnect() }
 }
-main().catch(() => { console.error('Historical reconciliation query unavailable'); process.exitCode = 1 })
+main().catch(error => {
+  // Schema/client diagnostics only: remove connection strings and control
+  // characters before the message reaches CI. No record values are included.
+  const raw = error instanceof Error ? error.message : String(error)
+  const safe = raw
+    .replace(/postgres(?:ql)?:\/\/[^\s]+/gi, '[database connection redacted]')
+    .replace(/[\r\n\t]+/g, ' ')
+    .slice(0, 800)
+  console.error(`Historical reconciliation query unavailable: ${safe}`)
+  process.exitCode = 1
+})
