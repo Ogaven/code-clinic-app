@@ -232,6 +232,9 @@ describe('Deterministic briefings', () => {
     const incomplete = computeBriefing(input({ production: { approvedUGX: 0, pendingCount: 0, pendingUGX: 0, completedVisitsWithoutEntry: 3 } }))
     expect(incomplete.production.status).toBe('INCOMPLETE')
     expect(middayBriefing(incomplete).body).toContain('This figure is not final: 3 completed visits still need treatment recorded')
+    expect(middayBriefing(incomplete).title).toBe('Midday: treatment value not confirmed')
+    expect(endOfDayBriefing(incomplete, { overdueTasks: 0 }).body).toContain('the result against the goal cannot be confirmed yet')
+    expect(endOfDayBriefing(incomplete, { overdueTasks: 0 }).body).not.toMatch(/short of your daily goal|above your daily goal/)
     const zero = computeBriefing(input({ production: { approvedUGX: 0, pendingCount: 0, pendingUGX: 0, completedVisitsWithoutEntry: 0 } }))
     expect(zero.production.status).toBe('ZERO')
     expect(endOfDayBriefing(zero, { overdueTasks: 0 }).body).toContain('genuine zero')
@@ -285,10 +288,20 @@ describe('Event rules', () => {
     expect(out.find(m => m.rule === 'goal-achieved-daily' && m.audience === 'RECEPTION')!.body).not.toMatch(/UGX/)
     expect(evaluateRules(snapshot(), DEFAULT_SCHEDULE).some(m => m.rule === 'goal-achieved-daily')).toBe(false)
   })
+  it('never declares an achievement or shortfall while treatment records are incomplete', () => {
+    const incompleteAboveGoal = computeBriefing(input({ production: { approvedUGX: 5_600_000, pendingCount: 1, pendingUGX: 300_000, completedVisitsWithoutEntry: 2 } }))
+    const above = evaluateRules(snapshot({ today: incompleteAboveGoal }), DEFAULT_SCHEDULE)
+    expect(above.some(m => m.rule === 'goal-achieved-daily')).toBe(false)
+
+    const incompleteBelowGoal = computeBriefing(input({ production: { approvedUGX: 1_200_000, pendingCount: 1, pendingUGX: 300_000, completedVisitsWithoutEntry: 2 } }))
+    const below = evaluateRules(snapshot({ today: incompleteBelowGoal }), DEFAULT_SCHEDULE)
+    expect(below.some(m => m.rule === 'shortfall-day')).toBe(false)
+  })
   it('raises a production shortfall only after midday and beyond the threshold', () => {
-    expect(evaluateRules(snapshot(), DEFAULT_SCHEDULE).find(m => m.rule === 'shortfall-day')?.priority).toBe('HIGH')
-    expect(evaluateRules(snapshot({ minuteOfDay: 9 * 60 }), DEFAULT_SCHEDULE).some(m => m.rule === 'shortfall-day')).toBe(false)
-    expect(evaluateRules(snapshot(), normaliseSchedule({ thresholds: { shortfallPercent: 90 } })).some(m => m.rule === 'shortfall-day')).toBe(false)
+    const confirmedLow = computeBriefing(input({ production: { approvedUGX: 1_200_000, pendingCount: 0, pendingUGX: 0, completedVisitsWithoutEntry: 0 } }))
+    expect(evaluateRules(snapshot({ today: confirmedLow }), DEFAULT_SCHEDULE).find(m => m.rule === 'shortfall-day')?.priority).toBe('HIGH')
+    expect(evaluateRules(snapshot({ today: confirmedLow, minuteOfDay: 9 * 60 }), DEFAULT_SCHEDULE).some(m => m.rule === 'shortfall-day')).toBe(false)
+    expect(evaluateRules(snapshot({ today: confirmedLow }), normaliseSchedule({ thresholds: { shortfallPercent: 90 } })).some(m => m.rule === 'shortfall-day')).toBe(false)
   })
   it('escalates unconfirmed appointments for tomorrow late in the afternoon', () => {
     expect(evaluateRules(snapshot(), DEFAULT_SCHEDULE).find(m => m.rule === 'unconfirmed-tomorrow')?.priority).toBe('NORMAL')

@@ -59,7 +59,7 @@ export function evaluateRules(s: Snapshot, schedule: Schedule): Addressed[] {
   // ── Achievements: goals reached ──────────────────────────────────────────
   for (const [b, noun, period] of [[t, 'daily', 'today'], [s.week, 'weekly', 'week'], [s.month, 'monthly', 'month']] as const) {
     const goal = b.goal.businessUGX
-    if (!goal || goal <= 0 || b.production.approvedUGX < goal) continue
+    if (!goal || goal <= 0 || b.production.status === 'INCOMPLETE' || b.production.approvedUGX < goal) continue
     const above = b.production.approvedUGX - goal
     out.push({
       audience: 'MANAGEMENT', category: 'ACHIEVEMENTS', priority: 'NORMAL',
@@ -85,14 +85,14 @@ export function evaluateRules(s: Snapshot, schedule: Schedule): Addressed[] {
 
   // ── Significant production shortfall (from midday, while there is time to act) ─
   const goal = t.goal.businessUGX
-  if (openToday && goal && goal > 0 && s.minuteOfDay >= NOON && !t.sessionsOver && t.production.approvedUGX < goal) {
+  if (openToday && goal && goal > 0 && t.production.status !== 'INCOMPLETE' && s.minuteOfDay >= NOON && !t.sessionsOver && t.production.approvedUGX < goal) {
     const projected = t.goal.projectedUGX
     const gapPct = Math.round(((goal - projected) / goal) * 100)
     if (gapPct >= th.shortfallPercent) {
       out.push({
         audience: 'MANAGEMENT', category: 'BUSINESS', priority: 'HIGH',
         title: `Today is tracking ${gapPct}% below the treatment value goal`,
-        body: `Value of completed treatments is ${ugx(t.production.approvedUGX)} and booked treatments still ahead is ${ugx(t.scheduled.aheadUGX)}, which would bring today to ${ugx(projected)}: ${ugx(goal - projected)} below the daily goal of ${ugx(goal)}.${t.capacity.freeMinutesRemaining >= 30 ? ` ${hoursText(t.capacity.freeMinutesRemaining)} of dentist time is still open.` : ''}${t.production.status === 'INCOMPLETE' ? ' Some completed visits are not recorded yet, so the real figure may be higher.' : ''}`,
+        body: `Value of completed treatments is ${ugx(t.production.approvedUGX)} and booked treatments still ahead is ${ugx(t.scheduled.aheadUGX)}, which would bring today to ${ugx(projected)}: ${ugx(goal - projected)} below the daily goal of ${ugx(goal)}.${t.capacity.freeMinutesRemaining >= 30 ? ` ${hoursText(t.capacity.freeMinutesRemaining)} of dentist time is still open.` : ''}`,
         pushBody: "Today's treatment value is tracking below goal.",
         href: piHref('briefing', 'today'), rule: 'shortfall-day', scope: t.startDate, fingerprint: String(Math.floor(gapPct / 10) * 10), cooldownHours: 4,
         context: {

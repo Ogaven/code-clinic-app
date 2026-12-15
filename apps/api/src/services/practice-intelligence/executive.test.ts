@@ -6,7 +6,7 @@ import {
 import { computeBriefing, scheduledTreatmentValue, type BriefingAppointment, type BriefingInput } from './briefing'
 import { periodRange } from './periods'
 import { attributeOutcomes, summariseImpact, type ImpactAppointment, type ImpactTask } from './impact'
-import { classifyQuestion, SUGGESTED_QUESTIONS } from './advisor'
+import { answerDeterministic, classifyQuestion, SUGGESTED_QUESTIONS } from './advisor'
 
 // Synthetic data only.
 const admin = { id: 'admin-1', name: 'Synthetic Manager' }
@@ -285,6 +285,25 @@ describe('Ask Your Advisor routing', () => {
   it('routes each suggested question to a deterministic answer', () => {
     expect(SUGGESTED_QUESTIONS.map(classifyQuestion)).toEqual(['yesterday', 'month-goal', 'below-target', 'dentist-time', 'focus', 'impact'])
     expect(classifyQuestion('Should we open on Sundays?')).toBe('unknown')
+  })
+
+  it('does not tell management that an incomplete treatment figure missed its goal', () => {
+    const b = computeBriefing(briefingInput({
+      production: { approvedUGX: 480_000, pendingCount: 4, pendingUGX: 19_640_000, completedVisitsWithoutEntry: 37 },
+    }))
+    const answer = answerDeterministic('below-target', { briefing: b })!
+    expect(answer.answer.join(' ')).toContain('I cannot confirm a shortfall or say the goal was missed yet')
+    expect(answer.figures[0]).toMatchObject({ label: 'Completed treatment value recorded so far', value: 'UGX 480,000' })
+  })
+
+  it('marks the leading dentist as provisional while completed treatment records are incomplete', () => {
+    const b = computeBriefing(briefingInput({
+      production: { approvedUGX: 480_000, pendingCount: 1, pendingUGX: 240_000, completedVisitsWithoutEntry: 2 },
+    }))
+    const answer = answerDeterministic('top-treatment-dentist', { briefing: b, dentists: [
+      { name: 'Dr Synthetic', productionUGX: 480_000, utilizationPercent: 50, availableMinutes: 480, occupiedMinutes: 240, overruns: 0, timedVisits: 1, medianProcedureMinutes: 30, medianBookedMinutes: 30 },
+    ] })!
+    expect(answer.answer.join(' ')).toContain('this ranking is provisional')
   })
 })
 

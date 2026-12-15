@@ -91,8 +91,9 @@ export function answerDeterministic(intent: AdvisorIntent, ctx: {
 }): AdvisorAnswer | null {
   const b = ctx.briefing
   const period: PeriodKey = b.period
+  const incomplete = b.production.status === 'INCOMPLETE'
   const goalFigures = [
-    { label: b.hero.label, value: b.hero.kind === 'production' && b.production.status === 'INCOMPLETE' && b.hero.valueUGX === 0 ? 'Not yet available' : ugxText(b.hero.valueUGX) },
+    { label: incomplete ? 'Completed treatment value recorded so far' : b.hero.label, value: incomplete && b.hero.valueUGX === 0 ? 'Not yet available' : ugxText(b.hero.valueUGX) },
     ...(b.goal.businessUGX !== null ? [{ label: `${b.label} goal`, value: ugxText(b.goal.businessUGX) }] : []),
   ]
   switch (intent) {
@@ -108,7 +109,7 @@ export function answerDeterministic(intent: AdvisorIntent, ctx: {
         .sort((a, z) => z.productionUGX! - a.productionUGX!)
       return {
         intent, period, answer: [ranked.length
-          ? `${ranked[0].name} has the highest recorded completed treatment value, ${ugxText(ranked[0].productionUGX!)}.`
+          ? `${ranked[0].name} has the highest recorded completed treatment value, ${ugxText(ranked[0].productionUGX!)}.${incomplete ? ' Some completed treatment records are still incomplete, so this ranking is provisional.' : ''}`
           : 'There is no confirmed completed treatment value to rank for this period.'],
         figures: [], links: [{ label: 'Team performance', section: 'dentists', period }], basis: 'CLINIC_RECORDS',
       }
@@ -128,6 +129,10 @@ export function answerDeterministic(intent: AdvisorIntent, ctx: {
     case 'month-goal': {
       const answer: string[] = []
       if (b.goal.businessUGX === null) answer.push("There is no monthly treatment value goal set yet, so I can't say whether you're on track. Set one in Business Goals.")
+      else if (incomplete) {
+        answer.push(`${ugxText(b.production.approvedUGX)} is recorded so far, but ${b.production.completedVisitsWithoutEntry} completed visit${b.production.completedVisitsWithoutEntry === 1 ? '' : 's'} and ${b.production.pendingCount} older record${b.production.pendingCount === 1 ? '' : 's'} still need attention.`)
+        answer.push(`I cannot confirm whether the monthly goal of ${ugxText(b.goal.businessUGX)} has been achieved until those records are resolved.`)
+      }
       else {
         const projected = b.goal.projectedUGX
         answer.push(`You've delivered ${ugxText(b.production.approvedUGX)} in completed treatment value this month, ${b.goal.achievedPercent ?? 0}% of your ${ugxText(b.goal.businessUGX)} goal.`)
@@ -146,6 +151,7 @@ export function answerDeterministic(intent: AdvisorIntent, ctx: {
       const answer: string[] = []
       const goalName = period === 'yesterday' ? "yesterday's goal" : period === 'today' ? "today's goal" : period === 'tomorrow' ? "tomorrow's goal" : period === 'week' ? "this week's goal" : "this month's goal"
       if (b.goal.businessUGX === null) answer.push('No treatment value goal is set, so there is no target to compare against yet.')
+      else if (incomplete) answer.push(`The recorded value is ${ugxText(b.production.approvedUGX)}, but treatment records are incomplete. I cannot confirm a shortfall or say the goal was missed yet.`)
       else if (b.production.approvedUGX >= b.goal.businessUGX) answer.push(`You are not below target: completed treatment value of ${ugxText(b.production.approvedUGX)} has already reached ${goalName}.`)
       else answer.push(`Completed treatment value is ${ugxText(b.production.approvedUGX)} against a goal of ${ugxText(b.goal.businessUGX)}. These factors are associated with the gap. They are evidence-backed associations, not proven causes:`)
       const factors: string[] = []
