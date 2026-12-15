@@ -38,7 +38,7 @@ export default function MobileHeader({
   return (
     <>
       <header
-        className="xl:hidden sticky top-0 z-30 flex items-center gap-2 border-b border-gray-100 bg-white/90 px-4 backdrop-blur-xl dark:border-white/8 dark:bg-[#08162f]/90"
+        className="lg:hidden sticky top-0 z-30 flex items-center gap-2 border-b border-gray-100 bg-white/90 px-4 backdrop-blur-xl dark:border-white/8 dark:bg-[#08162f]/90"
         style={{ paddingTop: 'env(safe-area-inset-top)', height: 'calc(56px + env(safe-area-inset-top))' }}
       >
         <button onClick={() => router.push(homeHref)} aria-label="Code Clinic home" className="flex-shrink-0">
@@ -124,7 +124,7 @@ function MobileSearchOverlay({ endpoint, onClose, onSelect }: {
   }
 
   return (
-    <div className="xl:hidden fixed inset-0 z-[120] flex flex-col bg-white dark:bg-[#08162f]" style={{ paddingTop: 'env(safe-area-inset-top)' }}>
+    <div className="lg:hidden fixed inset-0 z-[120] flex flex-col bg-white dark:bg-[#08162f]" style={{ paddingTop: 'env(safe-area-inset-top)' }}>
       <div className="flex items-center gap-2 border-b border-gray-100 px-4 py-3 dark:border-white/8">
         <Search size={18} className="flex-shrink-0 text-gray-400" />
         <input
