@@ -26,13 +26,15 @@ async function main() {
         where: { deliveredAt: { gte: dec9Start, lt: dec9End }, approvalStatus: 'PENDING', kind: 'DELIVERY' },
         select: {
           id: true, patientId: true, amountUGX: true, deliveredAt: true, createdAt: true,
-          treatmentPlan: { select: { id: true, status: true, quantity: true, costPerUnit: true, discount: true, updatedAt: true,
-            service: { select: { name: true } }, doctor: { select: { user: { select: { firstName: true, lastName: true } } } },
+          treatmentPlan: { select: { id: true, status: true, quantity: true, costPerUnit: true, discount: true, updatedAt: true, serviceId: true,
+            doctor: { select: { user: { select: { firstName: true, lastName: true } } } },
             appointments: { select: { id: true, status: true, startAt: true, doctorId: true }, orderBy: { startAt: 'asc' } } } },
           appointment: { select: { id: true, status: true, startAt: true, treatmentPlanId: true,
             service: { select: { name: true } }, doctor: { select: { user: { select: { firstName: true, lastName: true } } } } } },
         }, orderBy: { amountUGX: 'asc' },
       })
+      const serviceIds = [...new Set(pending.map(entry => entry.treatmentPlan?.serviceId).filter(Boolean))]
+      const services = serviceIds.length ? await tx.service.findMany({ where: { id: { in: serviceIds } }, select: { id: true, name: true } }) : []
       const updatedPlans = await tx.treatmentPlan.findMany({
         where: { status: 'Completed', updatedAt: { gte: dec9Start, lt: dec9End } },
         select: { id: true, status: true, quantity: true, costPerUnit: true, discount: true, updatedAt: true,
@@ -58,8 +60,9 @@ async function main() {
             appointments: { select: { id: true, status: true, startAt: true } } },
         }),
       ])
-      return { pending, updatedPlans, missingDec9, missingDec10, historicalPlans }
+      return { pending, services, updatedPlans, missingDec9, missingDec10, historicalPlans }
     })
+    const serviceNames = new Map(result.services.map(service => [service.id, service.name]))
     const evidenceRows = result.pending.map((entry, index) => {
       const plan = entry.treatmentPlan
       const planValue = valueOf(plan)
@@ -71,7 +74,7 @@ async function main() {
       return {
         record: `December-9-${String(index + 1).padStart(2, '0')}`,
         reference: ref('entry', entry.id),
-        procedure: plan?.service?.name ?? entry.appointment?.service?.name ?? 'Procedure not linked',
+        procedure: (plan?.serviceId ? serviceNames.get(plan.serviceId) : null) ?? entry.appointment?.service?.name ?? 'Procedure not linked',
         existingValueUGX: entry.amountUGX,
         verifiedPlanValueUGX: planValue,
         discrepancyUGX: planValue === null ? null : entry.amountUGX - planValue,
