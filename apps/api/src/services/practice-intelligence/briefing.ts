@@ -281,7 +281,9 @@ export function computeBriefing(input: BriefingInput) {
       narrative.push(status === 'INCOMPLETE'
         ? `Completed treatment records for ${span} are incomplete, so progress against the ${noun} goal cannot yet be confirmed.`
         : `So far ${span} you've completed treatments worth ${ugxText(approved)}${achieved}.`)
-      if (businessGoal && approved >= businessGoal && status !== 'INCOMPLETE') {
+      if (status === 'INCOMPLETE') {
+        if (ahead.totalUGX > 0) narrative.push(`Booked treatment worth ${ugxText(ahead.totalUGX)} is still ahead. It is kept separate from the recorded value until the missing treatment details are completed.`)
+      } else if (businessGoal && approved >= businessGoal) {
         mood = 'good'
         narrative.push(`You've already reached your ${noun} goal — congratulations!`)
       } else if (ahead.totalUGX > 0) {
