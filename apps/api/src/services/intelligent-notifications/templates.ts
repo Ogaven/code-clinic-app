@@ -85,16 +85,17 @@ export function morningBriefing(b: Briefing): Message {
 
 export function middayBriefing(b: Briefing): Message {
   const goal = b.goal.businessUGX
+  const confirmed = b.production.status !== 'INCOMPLETE'
   const body = sentence([
     `Midday check-in: ${count(b.attendance.attended, 'patient')} ${b.attendance.attended === 1 ? 'has' : 'have'} attended so far, and ${ugx(b.production.approvedUGX)} in completed treatments has been recorded`
-      + (goal ? ` — ${b.goal.achievedPercent ?? 0}% of today's goal of ${ugx(goal)}.` : '.'),
+      + (goal && confirmed ? ` — ${b.goal.achievedPercent ?? 0}% of today's goal of ${ugx(goal)}.` : '.'),
     productionCaveat(b),
     b.patients.appointmentsAhead > 0 ? `${count(b.patients.appointmentsAhead, 'appointment')} ${b.patients.appointmentsAhead === 1 ? 'remains' : 'remain'} this afternoon, with ${ugx(b.scheduled.aheadUGX)} of scheduled treatment still ahead.` : 'No further appointments are booked today.',
     b.opportunities.length > 0 && `Needs attention: ${topOpportunities(b, 2).join('; ')}.`,
   ])
   return {
     category: 'PRACTICE_INTELLIGENCE', priority: 'NORMAL', briefing: 'midday',
-    title: goal ? `Midday: ${b.goal.achievedPercent ?? 0}% of today's goal recorded` : `Midday: ${count(b.attendance.attended, 'patient')} seen so far`,
+    title: goal && confirmed ? `Midday: ${b.goal.achievedPercent ?? 0}% of today's goal recorded` : confirmed ? `Midday: ${count(b.attendance.attended, 'patient')} seen so far` : 'Midday: treatment value not confirmed',
     body, pushBody: 'Your midday progress update is ready.',
     href: piHref('briefing', 'today'), rule: 'briefing-midday', scope: b.startDate, fingerprint: 'sent',
     context: {
@@ -102,7 +103,7 @@ export function middayBriefing(b: Briefing): Message {
       why: 'Half-way through the day there is still time to act on gaps.',
       facts: [
         fact('Patients attended so far', String(b.attendance.attended)), fact('Value of completed treatments', ugx(b.production.approvedUGX)),
-        fact('Progress towards goal', goal ? `${b.goal.achievedPercent ?? 0}% of ${ugx(goal)}` : 'No goal set'),
+        fact('Progress towards goal', goal ? (confirmed ? `${b.goal.achievedPercent ?? 0}% of ${ugx(goal)}` : 'Not confirmed — treatment records are incomplete') : 'No goal set'),
         fact('Remaining appointments', String(b.patients.appointmentsAhead)), fact('Treatment records', b.production.status === 'INCOMPLETE' ? 'Incomplete' : 'Up to date'),
       ],
       links: [link("Today's briefing", piHref('briefing', 'today')), link('Treatment Performance', piHref('production', 'today')), link('Action Centre', piHref('actions', 'today'))],
@@ -153,7 +154,9 @@ export function endOfDayBriefing(b: Briefing, extra: { overdueTasks: number }): 
   if (extra.overdueTasks > 0) todo.push(`${count(extra.overdueTasks, 'staff task')} overdue`)
   const body = sentence([
     `Today ${count(b.attendance.attended, 'patient')} attended${b.attendance.noShows ? ` and ${count(b.attendance.noShows, 'patient')} missed ${b.attendance.noShows === 1 ? 'their appointment' : 'their appointments'}` : ''}${att ? ` (${att})` : ''}.`,
-    goal ? (approved >= goal
+    b.production.status === 'INCOMPLETE'
+      ? `Completed treatment records are incomplete. ${ugx(approved)} is recorded so far, but the result against the goal cannot be confirmed yet.`
+      : goal ? (approved >= goal
       ? `Value of completed treatments was ${ugx(approved)}, ${ugx(approved - goal)} above your daily goal of ${ugx(goal)}. Well done!`
       : `Value of completed treatments was ${ugx(approved)}, ${ugx(goal - approved)} short of your daily goal of ${ugx(goal)} (${b.goal.achievedPercent ?? 0}%).`)
       : `Value of completed treatments was ${ugx(approved)}.`,
@@ -163,7 +166,7 @@ export function endOfDayBriefing(b: Briefing, extra: { overdueTasks: number }): 
   ])
   return {
     category: 'PRACTICE_INTELLIGENCE', priority: 'NORMAL', briefing: 'endOfDay',
-    title: goal ? `Today's results: ${b.goal.achievedPercent ?? 0}% of goal approved` : `Today's results: ${count(b.attendance.attended, 'patient')} seen`,
+    title: b.production.status === 'INCOMPLETE' ? "Today's treatment value is not confirmed" : goal ? `Today's results: ${b.goal.achievedPercent ?? 0}% of goal approved` : `Today's results: ${count(b.attendance.attended, 'patient')} seen`,
     body, pushBody: "Today's end-of-day summary is ready.",
     href: piHref('briefing', 'today'), rule: 'briefing-end-of-day', scope: b.startDate, fingerprint: 'sent',
     context: {
@@ -195,7 +198,7 @@ export function periodSummary(kind: 'weekly' | 'monthly', last: Briefing, prior:
   const approved = last.production.approvedUGX
   const trend = trendText(approved, prior.production.approvedUGX)
   const achievements: string[] = []
-  if (goal && approved >= goal) achievements.push(`${kind === 'weekly' ? 'weekly' : 'monthly'} treatment value goal achieved`)
+  if (goal && last.production.status !== 'INCOMPLETE' && approved >= goal) achievements.push(`${kind === 'weekly' ? 'weekly' : 'monthly'} treatment value goal achieved`)
   if (last.treatment.acceptanceRatePercent !== null && prior.treatment.acceptanceRatePercent !== null && last.treatment.acceptanceRatePercent > prior.treatment.acceptanceRatePercent) {
     achievements.push(`treatment acceptance improved from ${prior.treatment.acceptanceRatePercent}% to ${last.treatment.acceptanceRatePercent}%`)
   }
@@ -205,7 +208,7 @@ export function periodSummary(kind: 'weekly' | 'monthly', last: Briefing, prior:
   if (last.attendance.attended > prior.attendance.attended && prior.attendance.attended > 0) achievements.push(`${last.attendance.attended - prior.attendance.attended} more patients attended than the ${noun} before`)
   const priorities = topOpportunities(current)
   const body = sentence([
-    `Last ${noun} you delivered ${ugx(approved)} in completed treatments${goal ? ` — ${last.goal.achievedPercent ?? 0}% of the ${ugx(goal)} goal` : ''}${trend ? `, ${trend} the ${noun} before` : ''}.`,
+    `Last ${noun} ${last.production.status === 'INCOMPLETE' ? `${ugx(approved)} was recorded so far in completed treatments` : `you delivered ${ugx(approved)} in completed treatments`}${goal && last.production.status !== 'INCOMPLETE' ? ` — ${last.goal.achievedPercent ?? 0}% of the ${ugx(goal)} goal` : ''}${trend && last.production.status !== 'INCOMPLETE' ? `, ${trend} the ${noun} before` : ''}.`,
     productionCaveat(last),
     `${count(last.attendance.attended, 'patient')} attended${attendanceText(last) ? ` (${attendanceText(last)})` : ''}${last.patients.newPatients ? `, and ${count(last.patients.newPatients, 'new patient')} registered` : ''}.`,
     last.treatment.acceptanceRatePercent !== null && `Treatment acceptance was ${last.treatment.acceptanceRatePercent}% (${last.treatment.accepted} of ${last.treatment.presented} plans).`,
@@ -215,7 +218,9 @@ export function periodSummary(kind: 'weekly' | 'monthly', last: Briefing, prior:
   ])
   return {
     category: 'BUSINESS', priority: 'NORMAL', briefing: kind,
-    title: `${kind === 'weekly' ? 'Weekly' : 'Monthly'} summary: ${ugx(approved)} approved${goal ? ` (${last.goal.achievedPercent ?? 0}% of goal)` : ''}`,
+    title: last.production.status === 'INCOMPLETE'
+      ? `${kind === 'weekly' ? 'Weekly' : 'Monthly'} summary: treatment value not confirmed`
+      : `${kind === 'weekly' ? 'Weekly' : 'Monthly'} summary: ${ugx(approved)} recorded${goal ? ` (${last.goal.achievedPercent ?? 0}% of goal)` : ''}`,
     body, pushBody: `Your ${kind} business summary is ready.`,
     href: piHref('briefing', kind === 'weekly' ? 'week' : 'month'), rule: `briefing-${kind}`, scope: last.startDate, fingerprint: 'sent',
     context: {
