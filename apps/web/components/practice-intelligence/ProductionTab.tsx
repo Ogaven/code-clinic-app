@@ -76,28 +76,24 @@ export function RecordProductionDrawer({ item, onClose, onSaved }: { item: Queue
   )
 }
 
-export function ProductionQueue({ items, onRecorded }: { items: QueueItem[]; onRecorded: () => void }) {
-  const [active, setActive] = useState<QueueItem | null>(null)
-  const [done, setDone] = useState<Set<string>>(new Set())
-  const remaining = items.filter(i => !done.has(i.id))
+export function ProductionQueue({ items }: { items: QueueItem[]; onRecorded: () => void }) {
   return (
     <>
-      {remaining.length === 0 ? <p className="text-xs text-gray-500">Every completed visit in this period has a treatment record.</p> : (
+      <p className="mb-3 text-xs text-gray-600 dark:text-white/70">Completing a treatment in the treatment plan automatically records its agreed value. Do not enter the amount again. Review these visits only if the treatment details are still missing.</p>
+      {items.length === 0 ? <p className="text-xs text-gray-500">Every completed visit in this period has a treatment record.</p> : (
         <ul className="divide-y divide-gray-100 rounded-xl border border-gray-100 dark:divide-white/10 dark:border-white/10">
-          {remaining.slice(0, 50).map(item => (
+          {items.slice(0, 50).map(item => (
             <li key={item.id} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs">
-              <Link href={item.href} className="min-w-0 flex-1 truncate text-gray-700 hover:text-cyan-700 dark:text-white/80">{item.label}</Link>
-              <Link href={item.href} className="rounded-lg bg-cyan-600 px-2.5 py-1 font-semibold text-white hover:bg-cyan-700">Open visit</Link>
+              <span className="min-w-0 flex-1 break-words text-gray-700 dark:text-white/80">{item.label}</span>
+              <Link href={item.href} className="rounded-lg bg-cyan-600 px-2.5 py-1 font-semibold text-white hover:bg-cyan-700">Review visit</Link>
             </li>
           ))}
         </ul>
       )}
-      {remaining.length > 50 && <p className="mt-2 text-[11px] text-gray-500">Showing 50 of {remaining.length}.</p>}
-      <RecordProductionDrawer item={active} onClose={() => setActive(null)} onSaved={() => { if (active) setDone(prev => new Set(prev).add(active.id)); onRecorded() }} />
+      {items.length > 50 && <p className="mt-2 text-[11px] text-gray-500">Showing 50 of {items.length}.</p>}
     </>
   )
 }
-
 
 export default function ProductionTab({ data, reload }: { data: Overview; reload: () => void }) {
   const p = data.production
