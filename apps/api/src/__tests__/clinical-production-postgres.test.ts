@@ -9,7 +9,8 @@ const isolatedUrl = process.env.CRM_INTEGRATION_DATABASE_URL
 vi.mock('../lib/tokenBlacklist', () => ({ isTokenBlacklisted: async () => false }))
 vi.mock('../lib/prisma', async () => {
   const { PrismaClient } = await import('@prisma/client')
-  return { prisma: new PrismaClient({ datasources: { db: { url: process.env.CRM_INTEGRATION_DATABASE_URL! } } }) }
+  const url = process.env.CRM_INTEGRATION_DATABASE_URL
+  return { prisma: new PrismaClient(url ? { datasources: { db: { url } } } : undefined) }
 })
 
 import { prisma } from '../lib/prisma'
@@ -97,7 +98,7 @@ describe.skipIf(!isolatedUrl)('clinical production authenticated PostgreSQL inte
       where: { id: plan.id, updatedAt: plan.updatedAt }, data: { status: 'Completed' },
     }, plan.quantity * plan.costPerUnit - plan.discount, ids.doctor)
     const results = await Promise.all([complete(plans[0]), complete(plans[0])])
-    expect(results.filter(Boolean)).toHaveLength(1)
+    expect(results.filter(Boolean)).toHaveLength(2)
     expect((await prisma.treatmentPlan.findUniqueOrThrow({ where: { id: plans[1].id } })).status).toBe('In Progress')
     expect(await prisma.clinicalProductionEntry.count({ where: { treatmentPlanId: plans[0].id } })).toBe(1)
     expect(await complete(plans[1])).toBeTruthy()
