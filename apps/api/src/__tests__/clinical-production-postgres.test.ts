@@ -9,8 +9,7 @@ const isolatedUrl = process.env.CRM_INTEGRATION_DATABASE_URL
 vi.mock('../lib/tokenBlacklist', () => ({ isTokenBlacklisted: async () => false }))
 vi.mock('../lib/prisma', async () => {
   const { PrismaClient } = await import('@prisma/client')
-  const url = process.env.CRM_INTEGRATION_DATABASE_URL
-  return { prisma: new PrismaClient(url ? { datasources: { db: { url } } } : undefined) }
+  return { prisma: new PrismaClient({ datasources: { db: { url: process.env.CRM_INTEGRATION_DATABASE_URL! } } }) }
 })
 
 import { prisma } from '../lib/prisma'
