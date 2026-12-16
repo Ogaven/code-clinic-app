@@ -32,7 +32,14 @@ export async function recordCompletedTreatment(
     // procedure. Preserve its value and approval state; clinical completion
     // must still be possible.
     if (conflicting) {
-      if (conflicting.sourceKey === `treatment-completed:${existing.id}`) return null
+      // Completion is idempotent. A retry can arrive after the first request
+      // committed (double-click, slow network or client retry). The automatic
+      // ledger row and plan update are written in the same transaction, so
+      // return the completed plan instead of telling the dentist to record it
+      // again or surfacing a misleading conflict.
+      if (conflicting.sourceKey === `treatment-completed:${existing.id}`) {
+        return tx.treatmentPlan.findUnique({ where: { id: existing.id } })
+      }
       const updated = await tx.treatmentPlan.update(update)
       await tx.auditLog.create({ data: {
         userId, action: 'UPDATE', resource: 'CLINICAL_PRODUCTION', resourceId: conflicting.id,

@@ -97,7 +97,7 @@ describe.skipIf(!isolatedUrl)('clinical production authenticated PostgreSQL inte
       where: { id: plan.id, updatedAt: plan.updatedAt }, data: { status: 'Completed' },
     }, plan.quantity * plan.costPerUnit - plan.discount, ids.doctor)
     const results = await Promise.all([complete(plans[0]), complete(plans[0])])
-    expect(results.filter(Boolean)).toHaveLength(1)
+    expect(results.filter(Boolean)).toHaveLength(2)
     expect((await prisma.treatmentPlan.findUniqueOrThrow({ where: { id: plans[1].id } })).status).toBe('In Progress')
     expect(await prisma.clinicalProductionEntry.count({ where: { treatmentPlanId: plans[0].id } })).toBe(1)
     expect(await complete(plans[1])).toBeTruthy()
