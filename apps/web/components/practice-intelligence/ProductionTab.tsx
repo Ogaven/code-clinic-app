@@ -87,7 +87,7 @@ export function ProductionQueue({ items, onRecorded }: { items: QueueItem[]; onR
           {remaining.slice(0, 50).map(item => (
             <li key={item.id} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs">
               <Link href={item.href} className="min-w-0 flex-1 truncate text-gray-700 hover:text-cyan-700 dark:text-white/80">{item.label}</Link>
-              <button type="button" onClick={() => setActive(item)} className="rounded-lg bg-cyan-600 px-2.5 py-1 font-semibold text-white hover:bg-cyan-700">Record delivery</button>
+              <Link href={item.href} className="rounded-lg bg-cyan-600 px-2.5 py-1 font-semibold text-white hover:bg-cyan-700">Open visit</Link>
             </li>
           ))}
         </ul>
@@ -139,7 +139,8 @@ export default function ProductionTab({ data, reload }: { data: Overview; reload
       </Panel>
 
       <div className="grid gap-4 xl:grid-cols-2">
-        <Panel title="Completed visits needing a treatment record" icon={ClipboardCheck}>
+        <Panel title="Visits needing treatment-plan review" icon={ClipboardCheck}>
+          <p className="mb-3 text-xs text-gray-600 dark:text-white/70">Complete the actual procedure in the patient’s treatment plan. Its agreed value is recorded automatically; do not enter it again. Only visits without a reliable treatment record need review.</p>
           <ProductionQueue items={data.completedWithoutProduction} onRecorded={reload} />
         </Panel>
         <div className="space-y-4">
