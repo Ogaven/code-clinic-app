@@ -35,6 +35,7 @@ async function main() {
             deliveredAt: true, sourceKey: true, approvalStatus: true,
             treatmentPlan: { select: { id: true, status: true, quantity: true, costPerUnit: true, discount: true, doctorId: true,
               appointments: { where: { startAt: { gte: start, lt: end } }, select: { id: true, patientId: true, doctorId: true, startAt: true, departedAt: true, status: true } } } },
+          },
         }),
       ])
       return { appointments, entries }
