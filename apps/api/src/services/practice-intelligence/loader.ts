@@ -124,7 +124,7 @@ export async function loadOverviewInput(db: Db, args: { startDate: string; endDa
     }),
     db.clinicalProductionEntry.findMany({
       where: { approvalStatus: 'APPROVED', deliveredAt: { gte: start, lt: end } },
-      select: { deliveredAt: true, amountUGX: true, appointmentId: true, kind: true, appointment: { select: { doctorId: true } }, treatmentPlan: { select: { doctorId: true } } },
+      select: { deliveredAt: true, amountUGX: true, appointmentId: true, treatmentPlanId: true, patientId: true, sourceKey: true, kind: true, appointment: { select: { doctorId: true } }, treatmentPlan: { select: { doctorId: true } } },
     }),
     db.clinicalProductionEntry.count({ where: { approvalStatus: 'PENDING' } }),
     db.clinicalProductionEntry.findMany({
@@ -143,6 +143,16 @@ export async function loadOverviewInput(db: Db, args: { startDate: string; endDa
   const resolved = goalsForRange(args.startDate, args.endDate, store, goals, closures)
   const dayGoals = new Map(resolved.days.map(d => [d.day, d.businessGoalUGX]))
   const statusEvents = await loadStatusEvents(db, appointments.map(a => a.id), new Date(start.getTime() - 30 * 86_400_000))
+  // An automatic completion may precede appointment checkout. Recognize its
+  // existing approved value only when the same plan, patient, dentist and
+  // Kampala day identify exactly one visit. Never infer value.
+  const recordedVisitIds = new Set(entryLinks.map(e => e.appointmentId!).filter(Boolean))
+  for (const entry of production) {
+    if (entry.appointmentId || !entry.treatmentPlanId || entry.kind !== 'DELIVERY' || entry.amountUGX <= 0 || entry.sourceKey !== `treatment-completed:${entry.treatmentPlanId}`) continue
+    const day = new Date(entry.deliveredAt.getTime() + 3 * 3600000).toISOString().slice(0, 10)
+    const matches = appointments.filter(a => a.treatmentPlanId === entry.treatmentPlanId && a.patientId === entry.patientId && a.doctorId === entry.treatmentPlan?.doctorId && new Date(a.startAt.getTime() + 3 * 3600000).toISOString().slice(0, 10) === day)
+    if (matches.length === 1) recordedVisitIds.add(matches[0].id)
+  }
   return {
     startDate: args.startDate, endDate: args.endDate, now: args.now, doctorId: args.doctorId,
     doctors, appointments, statusEvents,
@@ -154,7 +164,7 @@ export async function loadOverviewInput(db: Db, args: { startDate: string; endDa
       doctorId: p.appointment?.doctorId ?? p.treatmentPlan?.doctorId ?? null,
     })),
     pendingProductionCount,
-    productionEntryAppointmentIds: new Set(entryLinks.map(e => e.appointmentId!).filter(Boolean)),
+    productionEntryAppointmentIds: recordedVisitIds,
     goals,
     dayGoals,
     treatmentPlans: plans.map(p => ({
