@@ -7,25 +7,33 @@ import { handleNewLeadCreated } from './lead-intake.service'
 import { phoneVariants } from '../utils/phone'
 
 const router = Router()
-const sources = ['WHATSAPP','FACEBOOK','INSTAGRAM','FACEBOOK_COMMENT','INSTAGRAM_COMMENT','WEBSITE','VOICE','SMS']
+import { enquiryConversationScope, enquiryDateRange, enquiryOverview } from './enquiry-overview.service'
 function sourceFor(channel: string) { return channel.replace('_COMMENT', '') }
 function validPhone(c: { channel: string; phoneNumber: string }) {
   return ['WHATSAPP','VOICE','SMS'].includes(c.channel) && /^\+?[0-9]{9,15}$/.test(c.phoneNumber)
 }
+router.get('/enquiries/overview', requireAuth, adminAndReceptionist, async (_req, res) => {
+  try { res.json(await enquiryOverview()) }
+  catch { res.status(500).json({error:'Could not load enquiry totals'}) }
+})
 router.get('/enquiries', requireAuth, adminAndReceptionist, async (req, res) => {
   try {
     const category = String(req.query.category || 'PENDING')
     if (!['PENDING', ...ENQUIRY_CATEGORIES].includes(category)) return res.status(400).json({ error: 'Invalid category' })
     const page = Math.max(1, Math.min(10000, Math.floor(Number(req.query.page) || 1)))
     const conversationId = typeof req.query.conversationId === 'string' ? req.query.conversationId : undefined
-    const where = { channel: { in: sources }, ...(conversationId ? { id: conversationId } : { enquiryCategory: category }), messages: { some: { role: 'USER' } } }
+    let dates
+    try { dates = enquiryDateRange(req.query.dateFrom, req.query.dateTo) }
+    catch { return res.status(400).json({ error: 'Invalid date range' }) }
+    const where = { ...enquiryConversationScope(conversationId ? undefined : dates), ...(conversationId ? { id: conversationId } : { enquiryCategory: category }) }
+    const historicalWhere = { acquisitionCategory: category, ...(dates ? { createdAt: dates } : {}) }
     const [total, conversations, historicalTotal, historical] = await Promise.all([
       prisma.aiConversation.count({ where }),
       prisma.aiConversation.findMany({ where, orderBy: [{ updatedAt: 'desc' }, { id: 'asc' }], skip: (page-1)*25, take: 25,
         select: { id: true, channel: true, phoneNumber: true, patientId: true, displayName: true, waDisplayName: true, archivedAt: true, updatedAt: true, enquiryCategory: true,
           messages: { where: { role: 'USER' }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: 8, select: { id:true, content:true, createdAt:true } } } }),
-      prisma.lead.count({ where: { acquisitionCategory: category } }),
-      prisma.lead.findMany({ where: { acquisitionCategory: category }, orderBy: [{ createdAt: 'desc' }, { id: 'asc' }], skip: (page-1)*25, take: 25,
+      prisma.lead.count({ where: historicalWhere }),
+      prisma.lead.findMany({ where: historicalWhere, orderBy: [{ createdAt: 'desc' }, { id: 'asc' }], skip: (page-1)*25, take: 25,
         select: { id:true, name:true, phone:true, source:true, lastMessage:true, status:true, acquisitionCategory:true, updatedAt:true } }),
     ])
     res.json({ total, historicalTotal, page, conversations: conversations.map(c => ({ ...c, suggestion: suggestEnquiry(c.messages.map(m=>m.content), !!c.patientId) })), historical: historical.map(l=>({...l, suggestion:suggestEnquiry([l.lastMessage || ''])})) })

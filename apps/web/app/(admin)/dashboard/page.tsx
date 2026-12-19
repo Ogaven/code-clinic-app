@@ -11,6 +11,7 @@ import { cn, formatUGX, getGreeting, kampalaMonthToDateLabel } from '@/lib/utils
 import { readTheme, applyTheme } from '@/lib/theme'
 import Avatar from '@/components/ui/Avatar'
 import InfoTooltip from '@/components/ui/InfoTooltip'
+import GrowthCrmCard from '@/components/receptionist/GrowthCrmCard'
 import ExecutiveBriefing from '@/components/practice-intelligence/ExecutiveBriefing'
 
 // Dashboard finance figures use recorded sources only; no demonstration balances.
@@ -51,12 +52,6 @@ interface AiSnapshot {
 }
 interface MiniPatient { id: string; firstName: string; lastName: string; avatarUrl?: string | null }
 interface SatisfactionSummary { total: number; averageRating: number | null; satisfiedCount: number; satisfactionPct: number | null }
-interface GrowthCrmRevenue {
-  funnel: { leadCount: number; contactedCount: number; qualifiedCount: number; convertedCount: number; bookedCount: number; attendedCount: number; treatmentAcceptedCount: number; payingClientCount: number }
-  revenue: { treatmentValueUGX: number; invoicedUGX: number; collectedUGX: number }
-  ambiguousPatientCount: number
-}
-
 const PIPELINE_STATUSES = [
   { key: 'Planned', label: 'Planned', color: '#1D4ED8' },
   { key: 'In Progress', label: 'In Progress', color: '#D97706' },
@@ -222,13 +217,11 @@ export default function DashboardPage() {
   const [aiSnapshot, setAiSnapshot] = useState<AiSnapshot | null>(null)
   const [avatars, setAvatars] = useState<Record<string, MiniPatient[]>>({})
   const [reviewerPhotos, setReviewerPhotos] = useState<{ reviewId: string; name: string; url: string }[]>([])
-  const [growthRevenue, setGrowthRevenue] = useState<GrowthCrmRevenue | null>(null)
   const [practiceFinancial, setPracticeFinancial] = useState<{ invoicedUGX: number; collectedUGX: number; invoicesCount: number; paymentsCount: number } | null>(null)
   const [practiceFinancialError, setPracticeFinancialError] = useState(false)
   const [clinicalProduction, setClinicalProduction] = useState<{ netClinicalProductionUGX: number; deliveryCount: number; reversalCount: number; adjustmentCount: number } | null>(null)
   const [satisfaction, setSatisfaction] = useState<SatisfactionSummary | null>(null)
   const [googleRating, setGoogleRating] = useState<{ averageRating: number; totalReviewCount: number } | null>(null)
-  const [growthPeriod, setGrowthPeriod] = useState<'today' | 'week' | 'month' | 'year' | 'all'>('month')
   const [dashError, setDashError] = useState(false)
 
   useEffect(() => {
@@ -344,28 +337,6 @@ export default function DashboardPage() {
 
 
   }, [])
-
-  useEffect(() => {
-    const token = localStorage.getItem('cc_token')
-    if (!token) return
-    const now = new Date()
-    const local = new Date(now.toLocaleString('en-US', { timeZone: 'Africa/Kampala' }))
-    const start = new Date(local)
-    start.setHours(0, 0, 0, 0)
-    if (growthPeriod === 'week') { const day = start.getDay(); start.setDate(start.getDate() - (day === 0 ? 6 : day - 1)) }
-    if (growthPeriod === 'month') start.setDate(1)
-    if (growthPeriod === 'year') start.setMonth(0, 1)
-    const qs = new URLSearchParams()
-    if (growthPeriod !== 'all') {
-      qs.set('dateFrom', new Date(start.getTime() - 3 * 60 * 60 * 1000).toISOString())
-      qs.set('dateTo', now.toISOString())
-    }
-    const suffix = qs.toString() ? '?' + qs.toString() : ''
-    fetch('/api-proxy/crm-automation/reports/acquisition-revenue' + suffix, { headers: { Authorization: 'Bearer ' + token } })
-      .then(r => r.ok ? r.json() : null)
-      .then(d => { if (d?.funnel && d?.revenue) setGrowthRevenue(d) })
-      .catch(() => {})
-  }, [growthPeriod])
 
   // Read-only, current Kampala calendar month. Not a clinical production metric.
   useEffect(() => {
@@ -601,64 +572,7 @@ export default function DashboardPage() {
           </p>}
         </div>
 
-        {/* Growth & CRM — lifecycle and revenue are intentionally separate.
-            Paying Client requires a real positive Payment row; CONVERTED alone
-            is never presented as proof of payment. */}
-        <Link href="/crm" className="flex flex-col justify-between rounded-2xl p-4 text-white shadow-sm transition hover:-translate-y-0.5" style={{ background: 'linear-gradient(135deg,#0c1e50,#1A237E 45%,#29ABE2)' }}>
-          <div className="flex items-center justify-between">
-            <div>
-              <p className="text-[11px] font-bold uppercase tracking-wide text-blue-100">Growth &amp; CRM</p>
-              <p className="mt-0.5 text-[9px] text-blue-200/70">Enquiry → contact → intent → appointment → payment</p>
-            </div>
-            <span className="flex items-center gap-1 text-[10px] font-bold text-white/90">Open CRM <ArrowUpRight size={12} /></span>
-          </div>
-
-          <div className="mt-3 flex flex-wrap gap-1">
-            {(['today', 'week', 'month', 'year', 'all'] as const).map(p => (
-              <button key={p} type="button" onClick={(e) => { e.preventDefault(); setGrowthPeriod(p) }} className={"rounded-full px-2 py-1 text-[9px] font-bold transition " + (growthPeriod === p ? "bg-white text-[#1A237E]" : "bg-white/10 text-blue-100 hover:bg-white/20")}>
-                {p === 'all' ? 'All Time' : p[0].toUpperCase() + p.slice(1)}
-              </button>
-            ))}
-          </div>
-
-          <div className="my-2.5 grid grid-cols-2 gap-1.5">
-            {[
-              { label: 'Leads', value: growthRevenue?.funnel.leadCount },
-              { label: 'Contacted', value: growthRevenue?.funnel.contactedCount },
-              { label: 'Qualified', value: growthRevenue?.funnel.qualifiedCount },
-              { label: 'Appointments', value: growthRevenue?.funnel.bookedCount },
-              { label: 'Converted', value: growthRevenue?.funnel.convertedCount },
-              { label: 'Paying Clients', value: growthRevenue?.funnel.payingClientCount },
-            ].map(item => (
-              <div key={item.label} className="rounded-xl bg-white/10 px-2.5 py-2">
-                <p className="text-[9px] font-medium text-blue-100">{item.label}</p>
-                <p className="mt-0.5 text-base font-extrabold text-white">{item.value ?? '—'}</p>
-              </div>
-            ))}
-          </div>
-
-          <div className="space-y-1 border-t border-white/15 pt-2 text-[9px] text-blue-100">
-            <div className="flex items-center justify-between gap-3">
-              <span>Contact rate</span>
-              <strong className="text-white">{growthRevenue && growthRevenue.funnel.leadCount > 0 ? `${((growthRevenue.funnel.contactedCount / growthRevenue.funnel.leadCount) * 100).toFixed(1)}%` : '—'}</strong>
-            </div>
-            <div className="flex items-center justify-between gap-3">
-              <span>Lead → appointment</span>
-              <strong className="text-white">{growthRevenue && growthRevenue.funnel.leadCount > 0 ? `${((growthRevenue.funnel.bookedCount / growthRevenue.funnel.leadCount) * 100).toFixed(1)}%` : '—'}</strong>
-            </div>
-            <div className="flex items-center justify-between gap-3">
-              <span>Lead → paying client</span>
-              <strong className="text-white">{growthRevenue && growthRevenue.funnel.leadCount > 0 ? `${((growthRevenue.funnel.payingClientCount / growthRevenue.funnel.leadCount) * 100).toFixed(1)}%` : '—'}</strong>
-            </div>
-            <div className="flex items-center justify-between gap-3">
-              <span>Collected from attributable leads</span>
-              <strong className="text-white">{growthRevenue ? formatUGX(growthRevenue.revenue.collectedUGX) : '—'}</strong>
-            </div>
-          </div>
-          {growthRevenue && growthRevenue.ambiguousPatientCount > 0 && (
-            <p className="mt-1.5 text-[8px] leading-tight text-amber-200">{growthRevenue.ambiguousPatientCount} ambiguous patient link(s) excluded from financial attribution.</p>
-          )}
-        </Link>
+        <GrowthCrmCard basePath="/leads" />
       </div>
 
       {/* ═══ ROW 3 — Patients Overview | Upcoming Appointments | Utilization AI Summary ═══ */}

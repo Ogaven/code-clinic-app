@@ -89,7 +89,8 @@ const NAV: NavLink[] = [
     { label: 'Dashboard', href: '/receptionist/crm', permKey: 'leads' },
     { label: 'Treatment Pipeline', href: '/receptionist/treatment-pipeline', permKey: 'treatmentPipeline' },
     { label: 'Leads', href: '/receptionist/leads', permKey: 'leads', children: [
-      { label: 'Pipeline', href: '/receptionist/leads', permKey: 'leads' },
+      { label: 'Conversation classification', href: '/receptionist/leads/review', permKey: 'leads' },
+      { label: 'New patient pipeline', href: '/receptionist/leads', permKey: 'leads' },
       { label: 'Needs Attention', href: '/receptionist/crm/needs-attention', permKey: 'leads' },
       { label: 'Sources', href: '/receptionist/crm/sources', permKey: 'leads' },
       { label: 'Campaigns', href: '/receptionist/campaigns', permKey: 'campaigns' },
