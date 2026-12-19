@@ -502,34 +502,37 @@ export default function DashboardPage() {
       </div>
 
       {/* ═══ ROW 2 — Patient Satisfaction | Financial Snapshot | CRM Growth ═══ */}
-      <div className="grid grid-cols-1 gap-3 xl:grid-cols-[0.85fr_1.6fr_0.85fr]">
+      <div className="grid grid-cols-1 items-start gap-3 lg:grid-cols-2 xl:grid-cols-[0.8fr_1.15fr_1.25fr]">
 
         {/* Google rating is fetched from the authorized Business Profile; internal feedback stays separate. */}
-        <Link href="/crm/reviews" className="block min-w-0 rounded-2xl border border-gray-100 bg-white p-5 shadow-sm transition hover:border-blue-200 hover:shadow-md dark:border-white/10 dark:bg-white/5" aria-label="Open Google patient reviews">
+        <Link href="/crm/reviews" data-testid="dashboard-satisfaction" className="block min-w-0 self-start rounded-2xl border border-gray-100 bg-white p-4 shadow-sm transition hover:border-blue-200 hover:shadow-md dark:border-white/10 dark:bg-white/5" aria-label="Open Google patient reviews">
           <div className="flex items-center justify-between gap-3">
             <p className="text-[11px] font-bold uppercase tracking-wide text-gray-700 dark:text-white">Patient Satisfaction</p>
             <span className="text-[10px] font-semibold text-blue-700 dark:text-blue-300">View reviews ↗</span>
           </div>
           <p className="mt-1 text-[10px] text-gray-500">Google Business Profile</p>
-          <div className="mt-5 flex flex-col items-center">
-            <div className="relative w-full max-w-[280px]" role="img" aria-label={googleRating ? `Google rating ${googleRating.averageRating.toFixed(1)} out of 5` : 'Google rating unavailable'}>
+          <div className="mt-2 flex flex-col items-center">
+            <div className="relative w-full max-w-[230px]" role="img" aria-label={googleRating ? `Google rating ${googleRating.averageRating.toFixed(1)} out of 5` : 'Google rating unavailable'}>
               <svg viewBox="0 0 240 145" className="w-full" aria-hidden="true">
                 <path d="M 25 120 A 95 95 0 0 1 215 120" fill="none" stroke="#e5e7eb" strokeWidth="26" strokeLinecap="round" />
                 <path d="M 25 120 A 95 95 0 0 1 215 120" fill="none" stroke="#1d4ed8" strokeWidth="26" strokeLinecap="round" pathLength="100"
                   strokeDasharray={`${Math.max(0, Math.min(100, (googleRating?.averageRating ?? 0) * 20))} 100`} />
               </svg>
-              <div className="absolute inset-x-0 bottom-[20px] text-center">
-                <p className="text-6xl font-black tracking-tighter leading-none text-clinic-navy dark:text-white">{googleRating ? googleRating.averageRating.toFixed(1) : '—'}<span className="text-base font-medium text-gray-400"> / 5</span></p>
+              <div className="absolute inset-x-0 bottom-[16px] text-center">
+                <p className="text-5xl font-black tracking-tighter leading-none text-clinic-navy dark:text-white">{googleRating ? googleRating.averageRating.toFixed(1) : '—'}<span className="text-base font-medium text-gray-400"> / 5</span></p>
               </div>
             </div>
-            <p className="-mt-1 text-2xl leading-none tracking-wide text-amber-500" aria-hidden="true">★★★★★</p>
+            <div className="-mt-1 relative text-2xl leading-none tracking-wide text-gray-300" aria-hidden="true">
+              ★★★★★
+              <span className="absolute inset-y-0 left-0 overflow-hidden whitespace-nowrap text-amber-500" style={{width: `${Math.max(0, Math.min(100, (googleRating?.averageRating ?? 0) * 20))}%`}}>★★★★★</span>
+            </div>
             <p className="mt-2 text-xs font-semibold text-gray-600 dark:text-gray-300">{googleRating ? `${googleRating.totalReviewCount} Google reviews` : 'Google reviews unavailable'}</p>
             {/* Public Google reviewer portraits; never substitute clinic patient photos. */}
             {reviewerPhotos.length > 0 && (
-              <div className="mt-3 flex items-center justify-center" aria-label="Photos of Google reviewers">
+              <div className="mt-2 flex items-center justify-center" aria-label="Photos of Google reviewers">
                 <div className="flex -space-x-3">
                   {reviewerPhotos.map(review => (
-                    <img key={review.reviewId} src={review.url} alt={review.name} title={review.name} referrerPolicy="no-referrer" className="h-14 w-14 flex-shrink-0 rounded-full border-[3px] border-white object-cover shadow-sm dark:border-slate-800" />
+                    <img key={review.reviewId} src={review.url} alt={review.name} title={review.name} referrerPolicy="no-referrer" className="h-10 w-10 flex-shrink-0 rounded-full border-[2px] border-white object-cover shadow-sm dark:border-slate-800" />
                   ))}
                 </div>
               </div>
@@ -539,31 +542,33 @@ export default function DashboardPage() {
 
         {/* Live, recorded activity only. Expenses and net income require a
             separately verified ledger source; never infer them from invoices. */}
-        <div className="min-w-0 rounded-2xl border border-gray-100 bg-white p-4 shadow-sm dark:border-white/10 dark:bg-white/5">
-          <div className="mb-3 flex items-center justify-between gap-2">
-            <p className="text-[11px] font-bold uppercase tracking-wide text-gray-700 dark:text-slate-200">Financial Snapshot — recorded activity</p>
+        <div data-testid="dashboard-financial" className="min-w-0 self-start rounded-2xl border border-gray-100 bg-white p-4 shadow-sm dark:border-white/10 dark:bg-white/5">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <p className="text-[11px] font-bold uppercase tracking-wide text-gray-700 dark:text-slate-200">Financial snapshot</p>
             <span className="text-[10px] text-gray-500">Kampala month to date</span>
           </div>
           {user?.role !== 'ADMIN' ? (
             <p className="text-sm text-gray-500">Financial activity is available to clinic administrators.</p>
           ) : practiceFinancial ? (
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <div className="rounded-xl border border-gray-100 bg-slate-50 p-4 dark:border-white/10 dark:bg-white/5">
-                <p className="text-xl font-extrabold text-clinic-navy dark:text-white">{formatUGX(practiceFinancial.invoicedUGX)}</p>
-                <p className="text-xs text-gray-500">Invoiced (excluding drafts and cancellations)</p>
+            <div className="grid grid-cols-2 gap-2">
+              <div className="rounded-xl border border-gray-100 bg-slate-50 p-3 dark:border-white/10 dark:bg-white/5">
+                <p className="text-base font-extrabold break-words text-clinic-navy dark:text-white">{formatUGX(practiceFinancial.invoicedUGX)}</p>
+                <p className="text-xs text-gray-500">Invoiced · {practiceFinancial.invoicesCount.toLocaleString()} invoices</p>
               </div>
-              <div className="rounded-xl border border-gray-100 bg-slate-50 p-4 dark:border-white/10 dark:bg-white/5">
-                <p className="text-xl font-extrabold text-clinic-navy dark:text-white">{formatUGX(practiceFinancial.collectedUGX)}</p>
-                <p className="text-xs text-gray-500">Payments collected</p>
+              <div className="rounded-xl border border-gray-100 bg-slate-50 p-3 dark:border-white/10 dark:bg-white/5">
+                <p className="text-base font-extrabold break-words text-clinic-navy dark:text-white">{practiceFinancial.paymentsCount > 0 ? formatUGX(practiceFinancial.collectedUGX) : "—"}</p>
+                <p className="text-xs text-gray-500">Recorded payments</p>
+                <p className="mt-0.5 text-[10px] text-gray-500 dark:text-slate-300">{practiceFinancial.paymentsCount > 0 ? `${practiceFinancial.paymentsCount.toLocaleString()} payment records` : "No payment records this month"}</p>
               </div>
-              <div className="rounded-xl border border-gray-100 bg-slate-50 p-4 dark:border-white/10 dark:bg-white/5">
-                <p className="text-lg font-bold text-clinic-navy dark:text-white">
+              <div className="rounded-xl border border-gray-100 bg-slate-50 p-3 dark:border-white/10 dark:bg-white/5">
+                <p className="text-base font-bold break-words text-clinic-navy dark:text-white">
                   {clinicalProduction ? formatUGX(clinicalProduction.netClinicalProductionUGX) : 'Unavailable'}
                 </p>
-                <p className="text-xs text-gray-500">Completed Treatment Value</p>
+                <p className="text-xs text-gray-500">Completed treatment value</p>
+                {clinicalProduction && <p className="mt-0.5 text-[10px] text-gray-500 dark:text-slate-300">{clinicalProduction.deliveryCount.toLocaleString()} recorded deliveries</p>}
               </div>
-              <div className="rounded-xl border border-gray-100 bg-slate-50 p-4 dark:border-white/10 dark:bg-white/5">
-                <p className="text-lg font-bold text-gray-500">Not yet verified</p>
+              <div className="rounded-xl border border-gray-100 bg-slate-50 p-3 dark:border-white/10 dark:bg-white/5">
+                <p className="text-base font-bold break-words text-gray-500">Not verified</p>
                 <p className="text-xs text-gray-500">Expenses and net income</p>
               </div>
             </div>

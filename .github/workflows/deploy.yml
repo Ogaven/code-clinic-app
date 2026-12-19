@@ -96,6 +96,11 @@ jobs:
         run: |
           ssh "$DEPLOY_USER@$DEPLOY_HOST" "cd /var/www/codeclinic && node -" < scripts/practice-reconciliation-20261215-16.cjs
 
+      - name: Read-only dashboard aggregate verification
+        continue-on-error: true
+        run: |
+          ssh "$DEPLOY_USER@$DEPLOY_HOST" "cd /var/www/codeclinic && node -" < scripts/deploy/dashboard-counts-readonly.cjs
+
   deploy-api:
     # Both release scripts use the same server-side deployment lock. Wait for
     # the web release to finish instead of racing and aborting API deployment.
