@@ -46,6 +46,16 @@ jobs:
           DATABASE_URL=$DB pnpm --filter database exec prisma db push --skip-generate
           DATABASE_URL=$DB node scripts/demo/treatment-stage1-demo-seed.cjs
           psql "$DB" -v ON_ERROR_STOP=1 -c "INSERT INTO appointments (id, \"patientId\", \"doctorId\", \"serviceId\", \"startAt\", \"endAt\", \"updatedAt\") SELECT gen_random_uuid()::text, 'demo-patient-due-today', d.id, s.id, now(), now() + interval '30 minutes', now() FROM doctors d JOIN users u ON u.id=d.\"userId\" CROSS JOIN services s WHERE u.email='demo.dentist@codeclinic-demo.invalid' LIMIT 1"
+          psql "$DB" -v ON_ERROR_STOP=1 <<'SQL'
+          INSERT INTO ai_conversations (id, channel, "phoneNumber", "enquiryCategory", "updatedAt") VALUES
+            ('dashboard-test-pending', 'WEBSITE', 'synthetic-pending', 'PENDING', now()),
+            ('dashboard-test-service', 'WEBSITE', 'synthetic-service', 'ADMIN_ENQUIRY', now());
+          INSERT INTO ai_messages (id, "conversationId", role, content) VALUES
+            ('dashboard-test-msg1', 'dashboard-test-pending', 'USER', 'Synthetic enquiry'),
+            ('dashboard-test-msg2', 'dashboard-test-service', 'USER', 'Synthetic service enquiry');
+          INSERT INTO leads (id, source, "acquisitionCategory", "updatedAt") VALUES
+            ('dashboard-test-legacy', 'WEBSITE', 'PENDING', now());
+          SQL
       - name: Build the web app
         run: cd apps/web && API_URL=http://localhost:4100 NEXT_PUBLIC_APP_ENV=staging NEXT_TELEMETRY_DISABLED=1 ./node_modules/.bin/next build >/dev/null
       - name: Start API and web (no provider credentials)

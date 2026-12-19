@@ -47,7 +47,8 @@ interface LeadPatientLink {
   acquisitionCategory?: string
 }
 
-const OPEN_LEAD_REACHED = (toStage: string) => ({ stageHistory: { some: { toStage } } })
+// Current explicit stage and audited stage history are both evidence; never infer skipped intermediate stages.
+const OPEN_LEAD_REACHED = (toStage: string) => ({ OR: [{ status: toStage }, { stageHistory: { some: { toStage } } }] })
 
 function matchesFilters(link: LeadPatientLink, filters: AttributionFilters): boolean {
   if (link.acquisitionCategory && link.acquisitionCategory !== 'NEW_PATIENT') return false
@@ -118,6 +119,7 @@ export interface AcquisitionRevenueReport {
     contactedCount: number
     qualifiedCount: number
     convertedCount: number
+    linkedPatientCount: number
     bookedCount: number
     attendedCount: number
     treatmentAcceptedCount: number
@@ -179,6 +181,7 @@ export async function buildAcquisitionRevenueReport(filters: AttributionFilters 
       contactedCount,
       qualifiedCount,
       convertedCount,
+      linkedPatientCount: patientIds.length,
       bookedCount: bookedPatientIds.size,
       attendedCount: attendedPatientIds.size,
       treatmentAcceptedCount,

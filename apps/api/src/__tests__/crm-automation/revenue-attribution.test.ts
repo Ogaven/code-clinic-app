@@ -49,6 +49,7 @@ describe('buildAcquisitionRevenueReport — single-linking-lead attribution', ()
 
     expect(report.funnel.bookedCount).toBe(1)
     expect(report.funnel.convertedCount).toBe(1)
+    expect(report.funnel.linkedPatientCount).toBe(1)
     expect(report.funnel.attendedCount).toBe(1)
     expect(report.funnel.payingClientCount).toBe(1)
     expect(report.revenue.treatmentValueUGX).toBe(190_000) // 100000*2 - 10000
@@ -66,6 +67,7 @@ describe('buildAcquisitionRevenueReport — single-linking-lead attribution', ()
     const report = await buildAcquisitionRevenueReport({ source: 'FACEBOOK' })
 
     expect(report.ambiguousPatientCount).toBe(1)
+    expect(report.funnel.linkedPatientCount).toBe(0)
     expect(report.revenue.invoicedUGX).toBe(0)
     expect(report.revenue.collectedUGX).toBe(0)
     // p1 was never in the "clean" patient set at all, so the revenue sums
@@ -94,6 +96,14 @@ describe('buildAcquisitionRevenueReport — single-linking-lead attribution', ()
     const report = await buildAcquisitionRevenueReport()
     expect(report.funnel.bookedCount).toBe(1)
     expect(report.funnel.attendedCount).toBe(0)
+  })
+
+  it('uses explicit current stage or stage history without assuming skipped stages', async () => {
+    await buildAcquisitionRevenueReport()
+    expect(prismaMock.lead.count).toHaveBeenCalledWith({ where: { AND: [
+      { acquisitionCategory: 'NEW_PATIENT' },
+      { OR: [{ status: 'CONTACTED' }, { stageHistory: { some: { toStage: 'CONTACTED' } } }] },
+    ] } })
   })
 
   it('always includes an explanatory methodology note', async () => {
