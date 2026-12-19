@@ -1,3 +1,4 @@
+import { enquiryDateRange, enquiryOverview } from '../crm-automation/enquiry-overview.service'
 // ─────────────────────────────────────────────────────────────────────────
 // CRM Automation routes (Part V — server-side RBAC on every route below;
 // the existing per-user `permissions` JSON blob is client-side/advisory only
@@ -562,6 +563,22 @@ router.get('/reports/acquisition-revenue', requireAuth, adminAndReceptionist, as
     dateFrom: dateFrom ? new Date(dateFrom) : undefined,
     dateTo:   dateTo ? new Date(dateTo) : undefined,
   }))
+})
+
+router.get('/reports/enquiry-overview', requireAuth, adminAndReceptionist, async (req: Request, res: Response) => {
+  let dates
+  try { dates = enquiryDateRange(req.query.dateFrom, req.query.dateTo) }
+  catch { return res.status(400).json({ error: 'Invalid date range' }) }
+  try {
+    const [enquiries, report] = await Promise.all([
+      enquiryOverview(dates),
+      buildAcquisitionRevenueReport({ dateFrom: dates?.gte, dateTo: dates?.lte }),
+    ])
+    res.json({ ...report, enquiries })
+  } catch (error) {
+    console.error('[Enquiry overview]', error)
+    res.status(500).json({ error: 'Could not load patient enquiries' })
+  }
 })
 
 router.get('/reports/acquisition-revenue-by/:dimension', requireAuth, accountsOrAdmin, async (req: Request, res: Response) => {

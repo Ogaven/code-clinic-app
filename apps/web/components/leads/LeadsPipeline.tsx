@@ -6,6 +6,7 @@ import {
   Phone, Mail, MessageSquare, ExternalLink, Clock, Tag,
 } from 'lucide-react'
 import { cn } from '@/lib/utils'
+import Link from 'next/link'
 import { slaBadge, LeadAutomationPanel } from '@/components/leads/LeadAutomationStatus'
 import { LEAD_SOURCES, resolveInitialSourceFilter } from '@/lib/leadsSourceFilter'
 
@@ -99,7 +100,7 @@ const SOURCE_STYLE: Record<string, string> = {
   OTHER:     'bg-gray-100 text-gray-600 dark:bg-white/10 dark:text-white/60',
 }
 const SOURCE_LABEL: Record<string, string> = {
-  WHATSAPP: 'WhatsApp', FACEBOOK: 'Facebook', INSTAGRAM: 'Instagram', WEBSITE: 'Website',
+  VOICE: 'Phone', SMS: 'SMS', WHATSAPP: 'WhatsApp', FACEBOOK: 'Facebook', INSTAGRAM: 'Instagram', WEBSITE: 'Website',
   QUIZ: 'Quiz', SCOREAPP: 'ScoreApp', FACEBOOK_LEAD_AD: 'FB Lead Ad', WALKIN: 'Walk-in', OTHER: 'Other',
 }
 const STATUS_STYLE: Record<string, string> = {
@@ -207,13 +208,15 @@ function findMatchedConversation(lead: Lead, conversations: ConversationSummary[
 // record already used for currentUserId — DELETE /crm/leads/:id is
 // ADMIN-only server-side (apps/api/src/routes/crm.ts), so hiding the button
 // for non-admins is purely supplementary, not the real enforcement.
-export default function LeadsPipeline({ inboxPath, initialLeadId, initialSource }: { inboxPath: string; initialLeadId?: string | null; initialSource?: string | null }) {
+export default function LeadsPipeline({ inboxPath, initialLeadId, initialSource, initialConversation }: { inboxPath: string; initialLeadId?: string | null; initialSource?: string | null; initialConversation?: string | null }) {
   const API   = '/api-proxy'
   const token = typeof window !== 'undefined' ? localStorage.getItem('cc_token') : null
   const authH = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }
 
   const [leads,      setLeads]      = useState<Lead[]>([])
   const [loading,    setLoading]    = useState(true)
+  const [loadError, setLoadError] = useState(false)
+  const [reviewTotals, setReviewTotals] = useState<{pending:number;historicalPending:number}|null>(null)
   const [search,     setSearch]     = useState('')
   // Sources -> Pipeline drill-down: seeds the SAME srcFilter state the
   // existing source-pill buttons already set, from ?source=X on the
@@ -475,18 +478,29 @@ export default function LeadsPipeline({ inboxPath, initialLeadId, initialSource 
 
   const load = useCallback(async () => {
     setLoading(true)
+    setLoadError(false)
     try {
       const params = new URLSearchParams()
       if (srcFilter !== 'all') params.set('source', srcFilter)
       if (search.trim())       params.set('q', search.trim())
       const r = await fetch(`${API}/crm/leads?${params}`, { headers: authH as any })
+      if (!r.ok) throw new Error("Unavailable")
       const d = await r.json()
-      setLeads(Array.isArray(d) ? d : [])
-    } catch { setLeads([]) }
+      if (!Array.isArray(d)) throw new Error("Unavailable")
+      setLeads(d)
+    } catch { setLeads([]); setLoadError(true) }
     setLoading(false)
   }, [srcFilter, search, token]) // eslint-disable-line
 
   useEffect(() => { load() }, [load])
+  useEffect(() => {
+    if (!token) return
+    const c = new AbortController()
+    fetch(API+'/crm/enquiries/overview', {headers:authH as any,cache:'no-store',signal:c.signal})
+      .then(r=>r.ok?r.json():null).then(d=>{if(!c.signal.aborted)setReviewTotals(d)})
+      .catch(()=>{if(!c.signal.aborted)setReviewTotals(null)})
+    return ()=>c.abort()
+  },[token]) // eslint-disable-line
 
   // Deep-link support: CRM Dashboard / Needs Attention / Follow-ups pages
   // link here with ?open=<leadId> so staff land straight in the drawer
@@ -699,7 +713,7 @@ export default function LeadsPipeline({ inboxPath, initialLeadId, initialSource 
           week's, or the full all-time dataset. */}
       <div className="flex items-center justify-between flex-wrap gap-3">
         <div>
-          <h1 className="text-xl font-semibold text-gray-800 dark:text-white">Leads Pipeline</h1>
+          <h1 className="text-xl font-semibold text-gray-800 dark:text-white">New Patient Enquiries</h1>
           <p className="text-xs text-gray-400 mt-0.5">
             {loading
               ? 'Loading…'
@@ -730,11 +744,16 @@ export default function LeadsPipeline({ inboxPath, initialLeadId, initialSource 
       {/* Historical reconciliation runs through protected backend workflows.
           Legacy manual scan/review cards are intentionally removed from the leads dashboard. */}
 
+      <div className="rounded-2xl border border-sky-200 bg-white dark:bg-white/5 p-4 flex items-center justify-between gap-3 flex-wrap">
+        <div><h2 className="font-semibold">Conversation classification</h2><p className="text-sm text-gray-500">Only confirmed new-patient enquiries appear in this pipeline. Earlier enquiries and unreviewed conversations are preserved separately.</p><p className="mt-1 text-sm font-semibold text-sky-700 dark:text-sky-300">{reviewTotals ? `${reviewTotals.pending.toLocaleString()} conversations and ${reviewTotals.historicalPending.toLocaleString()} earlier records need review (all time; may overlap).` : "Review totals unavailable or loading."}</p></div>
+        <Link href={(inboxPath.startsWith('/receptionist')?'/receptionist/leads':'/leads')+'/review'+(initialConversation?'?conversationId='+encodeURIComponent(initialConversation):'')} className="rounded-xl bg-sky-600 px-4 py-2 text-white text-sm font-semibold">Review conversations</Link>
+      </div>
+
       {/* Pipeline summary */}
       <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
         <div className="bg-white dark:bg-white/5 rounded-2xl border border-gray-100 dark:border-white/10 p-3.5">
           <p className="text-[10px] font-black uppercase tracking-widest text-gray-400 dark:text-white/40">All</p>
-          <p className="text-xl font-black text-gray-800 dark:text-white mt-0.5">{loading ? '…' : filteredLeads.length}</p>
+          <p className="text-xl font-black text-gray-800 dark:text-white mt-0.5">{loading || loadError ? '—' : filteredLeads.length}</p>
         </div>
         {STATUSES.map(s => (
           <div key={s} className="bg-white dark:bg-white/5 rounded-2xl border border-gray-100 dark:border-white/10 p-3.5">
@@ -742,7 +761,7 @@ export default function LeadsPipeline({ inboxPath, initialLeadId, initialSource 
               <span className="w-1.5 h-1.5 rounded-full flex-shrink-0" style={{ background: STATUS_DOT[s] }} />
               {STAGE_LABEL[s]}
             </p>
-            <p className="text-xl font-black text-gray-800 dark:text-white mt-0.5">{loading ? '…' : stageCounts[s]}</p>
+            <p className="text-xl font-black text-gray-800 dark:text-white mt-0.5">{loading || loadError ? '—' : stageCounts[s]}</p>
           </div>
         ))}
       </div>
@@ -797,12 +816,14 @@ export default function LeadsPipeline({ inboxPath, initialLeadId, initialSource 
         <div className="flex items-center justify-center gap-2 p-16 text-gray-300 dark:text-white/20">
           <RefreshCw size={18} className="animate-spin" /> Loading…
         </div>
+      ) : loadError ? (
+        <div role="alert" className="rounded-2xl bg-white p-6 text-center text-sm text-red-600">Could not load patient enquiries. <button onClick={load} className="underline">Try again</button></div>
       ) : filteredLeads.length === 0 ? (
         <div className="flex flex-col items-center justify-center p-16 text-gray-300 dark:text-white/20 bg-white dark:bg-white/5 rounded-2xl border border-gray-100 dark:border-white/10">
           <UserCheck size={36} className="mb-3 opacity-30" />
-          <p className="text-sm font-medium">No leads found</p>
+          <p className="text-sm font-medium">No confirmed enquiries in this view</p>
           <p className="text-xs mt-1">
-            {leads.length > 0 ? 'No leads match the current owner filter' : 'New enquiries via WhatsApp, Facebook, or Instagram appear here automatically'}
+            {leads.length > 0 ? 'No leads match the current owner filter' : 'Earlier and incoming enquiries may still need classification. Open Conversation classification to review them.'}
           </p>
         </div>
       ) : (

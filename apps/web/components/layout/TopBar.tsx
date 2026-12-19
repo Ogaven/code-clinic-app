@@ -56,7 +56,8 @@ const NAV: NavLink[] = [
   { label: 'CRM', children: [
     { label: 'Dashboard', href: '/crm' },
     { label: 'Leads', href: '/leads', children: [
-      { label: 'Pipeline', href: '/leads' },
+      { label: 'Conversation classification', href: '/leads/review' },
+      { label: 'New patient pipeline', href: '/leads' },
       { label: 'Needs Attention', href: '/crm/needs-attention' },
       { label: 'Sources', href: '/crm/sources' },
       { label: 'Campaigns', href: '/campaigns' },
@@ -65,12 +66,12 @@ const NAV: NavLink[] = [
       { label: 'Reports', href: '/crm/reports' },
     ] },
     { label: 'Patient Engagement', href: '/crm/recall', children: [
-      { label: 'Recall', href: '/crm/recall' },
+      { label: 'Routine Check-ups', href: '/crm/recall' },
       { label: 'Treatment Follow-up', href: '/crm/treatment-followup' },
       { label: 'Treatment Scheduling', href: '/crm/treatment-scheduling' },
       { label: 'Waitlist', href: '/waitlist' },
       { label: 'Reviews', href: '/crm/reviews' },
-      { label: 'Collections', href: '/crm/collections' },
+      { label: 'Payment Follow-up', href: '/crm/collections' },
     ] },
     { label: 'Settings', href: '/admin/crm-automation' },
   ] },
@@ -121,7 +122,7 @@ function timeAgo(value: string) {
 }
 
 const navItemCls = (active: boolean) => cn(
-  'flex h-full items-center rounded-full px-3.5 text-[13px] tracking-[-0.01em] transition-all focus:outline-none focus:ring-2 focus:ring-cyan-400/50',
+  'flex h-full items-center whitespace-nowrap rounded-full px-2 text-xs xl:px-3.5 xl:text-[13px] tracking-[-0.01em] transition-all focus:outline-none focus:ring-2 focus:ring-cyan-400/50',
   active
     ? 'bg-white font-semibold text-clinic-navy shadow-[0_1px_2px_rgba(15,23,42,0.06),0_4px_10px_rgba(15,23,42,0.10)] dark:bg-white/[0.14] dark:text-white'
     : 'font-medium text-gray-500 hover:bg-white/70 hover:text-clinic-navy dark:text-slate-300 dark:hover:bg-white/10 dark:hover:text-white',
@@ -211,12 +212,12 @@ export default function TopBar({ title, user, theme, onThemeChange, install }: T
 
   return (
     <>
-      <div className="sticky top-0 z-40 flex flex-shrink-0 items-center gap-3 px-4 py-3 lg:px-6">
+      <div className="sticky top-0 z-40 flex flex-shrink-0 flex-wrap items-center gap-x-3 gap-y-1 px-4 py-2 lg:px-6 xl:flex-nowrap xl:py-3">
         <Link href={user?.role === 'ACCOUNTS' ? '/accounts/dashboard' : '/dashboard'} className="flex w-[128px] flex-shrink-0 items-center" aria-label="Code Clinic home">
           <Image src="/logo.png" alt="Code Clinic" width={118} height={38} className="object-contain dark:brightness-0 dark:invert" priority />
         </Link>
 
-        <nav className="mx-auto hidden h-12 items-center gap-0.5 rounded-full border border-white/70 bg-white/60 px-2.5 shadow-[0_8px_28px_rgba(15,23,42,0.08)] backdrop-blur-2xl dark:border-white/10 dark:bg-white/[0.06] xl:flex" aria-label="Primary navigation">
+        <nav className="order-last mx-auto hidden h-10 w-full justify-center items-center gap-0.5 lg:flex xl:order-none xl:h-12 xl:w-auto rounded-full border border-white/70 bg-white/60 px-2.5 shadow-[0_8px_28px_rgba(15,23,42,0.08)] backdrop-blur-2xl dark:border-white/10 dark:bg-white/[0.06]" aria-label="Primary navigation">
           {navItems.map(item => (
             <div key={item.label} className="group/item relative h-full" tabIndex={item.children ? 0 : undefined} onMouseLeave={() => setDismissedNav(null)} onClickCapture={() => { if (item.children) setDismissedNav(item.label) }}>
               {item.href ? (
@@ -236,7 +237,7 @@ export default function TopBar({ title, user, theme, onThemeChange, install }: T
             {user.avatarUrl ? <img src={user.avatarUrl} alt="" className="h-9 w-9 rounded-full object-cover object-top" /> : <span className="grid h-9 w-9 place-items-center rounded-full bg-gradient-to-br from-clinic-navy to-clinic-blue text-[11px] font-bold text-white">{initials}</span>}
             <span className="hidden min-w-0 lg:block"><span className="block max-w-[110px] truncate text-xs font-semibold text-gray-800 dark:text-white">{user.firstName} {user.lastName}</span><span className="block text-[10px] text-gray-400">{roleLabels[user.role] || user.role}</span></span>
           </button>}
-          <button className={cn(iconButton, 'xl:hidden')} onClick={() => setMenuOpen(true)} title="Open navigation"><Menu size={19} /></button>
+          <button className={cn(iconButton, 'lg:hidden')} onClick={() => setMenuOpen(true)} title="Open navigation"><Menu size={19} /></button>
         </div>
         <span className="sr-only">{title}</span>
       </div>

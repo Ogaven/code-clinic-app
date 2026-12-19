@@ -1,3 +1,5 @@
+import { patientPhoneCandidates, samePatientName, lockPatientPhone, uniqueActivePatientForPhone } from '../../utils/patient-integrity'
+import { normalizePhone } from '../../utils/phone'
 import { sendWhatsAppMessage } from '../whatsapp/whatsapp.service'
 import { prisma } from '../../lib/prisma'
 
@@ -15,8 +17,14 @@ export async function triggerLeadNurture(
   const [firstName, ...rest] = name.trim().split(/\s+/)
   const lastName = rest.length > 0 ? rest.join(' ') : firstName
 
-  let patient = await prisma.patient.findFirst({ where: { phone } })
-  if (!patient) patient = await prisma.patient.create({ data: { phone, firstName, lastName } })
+  phone = normalizePhone(phone)
+  const patient = await prisma.$transaction(async tx => {
+    await lockPatientPhone(tx, phone)
+    const candidates = await patientPhoneCandidates(tx, phone)
+    if (candidates.length) return candidates.length === 1 && candidates[0].isActive && samePatientName(candidates[0], { firstName, lastName }) ? candidates[0] : null
+    return tx.patient.create({ data: { phone, firstName, lastName } })
+  })
+  if (!patient) return
 
   let conversation = await prisma.aiConversation.findFirst({
     where:   { phoneNumber: phone, channel: 'WHATSAPP', status: 'ACTIVE' },
@@ -66,7 +74,7 @@ export async function scheduleFollowUpSequence(
   name:      string,
   quizTopic: string,
 ): Promise<void> {
-  const patient = await prisma.patient.findFirst({ where: { phone } })
+  const patient = await uniqueActivePatientForPhone(prisma, phone)
   if (!patient) {
     console.warn(`[LeadNurture] Patient not found for ${phone} — skipping follow-up schedule`)
     return

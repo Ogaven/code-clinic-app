@@ -42,7 +42,7 @@ router.post('/entries', requireAuth, adminOnly, async (req, res) => {
       }
       const [patient, appointment, treatmentPlan] = await Promise.all([
         tx.patient.findUnique({ where: { id: input.patientId }, select: { id: true } }),
-        input.appointmentId ? tx.appointment.findUnique({ where: { id: input.appointmentId }, select: { patientId: true, status: true } }) : null,
+        input.appointmentId ? tx.appointment.findUnique({ where: { id: input.appointmentId }, select: { patientId: true, status: true, treatmentPlanId: true } }) : null,
         input.treatmentPlanId ? tx.treatmentPlan.findUnique({ where: { id: input.treatmentPlanId }, select: { patientId: true } }) : null,
       ])
       if (!patient || (input.appointmentId && !appointment) || (input.treatmentPlanId && !treatmentPlan) ||
@@ -51,6 +51,27 @@ router.post('/entries', requireAuth, adminOnly, async (req, res) => {
       }
       if (input.kind === 'DELIVERY' && appointment && !['COMPLETED', 'DEPARTED', 'SESSION_COMPLETE', 'READY_CHECKOUT'].includes(appointment.status)) {
         return { status: 400, error: 'Linked appointment must have a completed clinical session' }
+      }
+      if (input.kind === 'DELIVERY') {
+        if (input.treatmentPlanId && appointment?.treatmentPlanId && appointment.treatmentPlanId !== input.treatmentPlanId) return { status: 400, error: 'Appointment and treatment links do not match' }
+        const linkedPlan = input.treatmentPlanId ?? appointment?.treatmentPlanId
+        const duplicateFilters = [
+          ...(input.appointmentId ? [{ appointmentId: input.appointmentId }] : []),
+          ...(linkedPlan ? [{ treatmentPlanId: linkedPlan }, { appointment: { treatmentPlanId: linkedPlan } }] : []),
+        ]
+        if (duplicateFilters.length === 0) {
+          const localDay = new Date(deliveredAt.getTime() + 3 * 3600000).toISOString().slice(0, 10)
+          const dayStart = new Date(localDay + 'T00:00:00+03:00')
+          const conflict = await tx.clinicalProductionEntry.findFirst({ where: { patientId: input.patientId, kind: 'DELIVERY', treatmentPlanId: { not: null }, approvalStatus: { in: ['PENDING', 'APPROVED'] }, deliveredAt: { gte: dayStart, lt: new Date(dayStart.getTime() + 86400000) } }, select: { id: true } })
+          if (conflict) return { status: 409, error: 'Link the manual record to the correct procedure or visit to avoid double counting.' }
+        }
+        if (duplicateFilters.length > 0) {
+          const duplicate = await tx.clinicalProductionEntry.findFirst({
+            where: { patientId: input.patientId, kind: 'DELIVERY', approvalStatus: { in: ['APPROVED', 'PENDING'] }, OR: duplicateFilters },
+            select: { id: true },
+          })
+          if (duplicate) return { status: 409, error: 'A treatment record already exists for this procedure or visit' }
+        }
       }
       if (input.kind !== 'DELIVERY') {
         const original = await tx.clinicalProductionEntry.findUnique({ where: { id: input.originalEntryId! } })
@@ -70,6 +91,10 @@ router.post('/entries', requireAuth, adminOnly, async (req, res) => {
         patientId: input.patientId, appointmentId: input.appointmentId, treatmentPlanId: input.treatmentPlanId,
         deliveredAt, amountUGX: input.amountUGX, kind: input.kind, originalEntryId: input.originalEntryId,
         sourceKey: input.sourceKey, note: input.note.trim(), recordedById: req.user!.id,
+        ...(input.kind === 'DELIVERY' ? {
+          approvalStatus: 'APPROVED', approvedById: req.user!.id, approvedAt: new Date(),
+          approvalNote: 'Recorded directly by an authorized administrator.',
+        } : {}),
       } })
       await tx.auditLog.create({ data: {
         userId: req.user!.id, action: 'CREATE', resource: 'CLINICAL_PRODUCTION', resourceId: entry.id,
@@ -152,6 +177,26 @@ router.post('/entries/:id/decision', requireAuth, adminOnly, async (req, res) =>
       if (!entry) return { status: 404, error: 'Entry not found' }
       if (entry.approvalStatus !== 'PENDING') return { status: 409, error: 'Entry already reviewed' }
       if (entry.recordedById === req.user!.id) return { status: 403, error: 'Recorder cannot approve or reject their own entry' }
+      if (entry.kind === 'DELIVERY' && parsed.data.decision === 'APPROVED' &&
+          entry.sourceKey?.startsWith('treatment-completed:')) {
+        const day = new Date(entry.deliveredAt.getTime() + 3 * 3600000).toISOString().slice(0, 10)
+        const start = new Date(day + 'T00:00:00+03:00')
+        const candidates = await tx.clinicalProductionEntry.findMany({
+          where: {
+            id: { not: entry.id }, patientId: entry.patientId, kind: 'DELIVERY',
+            approvalStatus: { in: ['APPROVED', 'PENDING'] },
+            treatmentPlanId: null, OR: [{ appointmentId: null }, { appointment: { treatmentPlanId: null } }],
+            deliveredAt: { gte: start, lt: new Date(start.getTime() + 86400000) },
+          },
+          select: { approvalStatus: true, amountUGX: true, corrections: {
+            where: { approvalStatus: 'APPROVED' }, select: { amountUGX: true },
+          } },
+        })
+        if (candidates.some(candidate => candidate.approvalStatus === 'PENDING' ||
+            candidate.amountUGX + candidate.corrections.reduce((sum, correction) => sum + correction.amountUGX, 0) !== 0)) {
+          return { status: 409, error: 'Review the unidentified manual treatment record first to avoid counting it twice.' }
+        }
+      }
       if (entry.kind !== 'DELIVERY' && parsed.data.decision === 'APPROVED') {
         const original = await tx.clinicalProductionEntry.findUnique({ where: { id: entry.originalEntryId! } })
         if (!original || original.approvalStatus !== 'APPROVED') {
@@ -212,3 +257,4 @@ router.get('/entries/pending', requireAuth, adminOnly, async (_req, res) => {
 })
 
 export default router
+

@@ -9,9 +9,12 @@ import type { PeriodKey } from './periods'
  */
 export type AdvisorIntent =
   | 'yesterday' | 'today' | 'tomorrow' | 'week' | 'month-goal' | 'below-target' | 'dentist-time' | 'focus' | 'impact'
-  | 'satisfaction' | 'fill-time' | 'unknown'
+  | 'satisfaction' | 'fill-time' | 'payments' | 'top-treatment-dentist' | 'figure-source' | 'unknown'
 
 const RULES: Array<{ intent: AdvisorIntent; test: RegExp }> = [
+  { intent: 'payments', test: /money.*(received|collected)|payments? (received|collected)|how much.*paid/i },
+  { intent: 'top-treatment-dentist', test: /(dentist|doctor).*(completed|delivered).*(most|highest)|(most|highest).*(completed treatment|treatment value)/i },
+  { intent: 'figure-source', test: /where.*figure.*(from|come)|how.*(figure|value).*calculat/i },
   { intent: 'impact', test: /(value|benefit|roi|worth|deliver|impact).*(practice intelligence|intelligence|advisor|this (tool|system))|intelligence.*(deliver|value|impact)/i },
   { intent: 'below-target', test: /\bwhy\b.*(below|behind|short|miss|under|low)|(below|behind).*(target|goal)/i },
   { intent: 'satisfaction', test: /satisf|feedback|review|rating|patient experience|happier/i },
@@ -32,7 +35,7 @@ export function classifyQuestion(question: string): AdvisorIntent {
 
 export const INTENT_PERIOD: Record<AdvisorIntent, PeriodKey> = {
   yesterday: 'yesterday', today: 'today', tomorrow: 'tomorrow', week: 'week', 'month-goal': 'month',
-  'below-target': 'month', 'dentist-time': 'week', focus: 'today', impact: 'month', satisfaction: 'month', 'fill-time': 'today', unknown: 'month',
+  'below-target': 'month', 'dentist-time': 'week', focus: 'today', impact: 'month', satisfaction: 'month', 'fill-time': 'today', payments: 'today', 'top-treatment-dentist': 'week', 'figure-source': 'today', unknown: 'month',
 }
 
 /**
@@ -53,7 +56,7 @@ export function periodFor(intent: AdvisorIntent, question: string): PeriodKey {
 export const SUGGESTED_QUESTIONS = [
   'How did we perform yesterday?',
   "Are we on track to achieve this month's goal?",
-  'Why are we below our production target?',
+  'Why are we below our completed treatment value goal?',
   "How can we make better use of our dentists' time?",
   'Which opportunities should our team focus on today?',
   'What value has Practice Intelligence delivered this month?',
@@ -69,7 +72,7 @@ export type AdvisorAnswer = {
   basis: 'CLINIC_RECORDS' | 'AI_FROM_AGGREGATES'
 }
 
-type DentistRow = { name: string; utilizationPercent: number | null; availableMinutes: number; occupiedMinutes: number; overruns: number; timedVisits: number; medianProcedureMinutes: number | null; medianBookedMinutes: number | null }
+type DentistRow = { name: string; productionUGX?: number; utilizationPercent: number | null; availableMinutes: number; occupiedMinutes: number; overruns: number; timedVisits: number; medianProcedureMinutes: number | null; medianBookedMinutes: number | null }
 type ImpactLite = {
   attribution: { appointmentsRecovered: number; slotsFilled: number; hoursFilled: number; treatmentsBooked: number; patientsReactivated: number; deliveredValueUGX: number; collectedUGX: number | null; remindedAttended: number }
   activity: { recommendationsCreated: number; approved: number; completed: number; medianHoursToDecision: number | null; medianHoursToComplete: number | null }
@@ -88,11 +91,34 @@ export function answerDeterministic(intent: AdvisorIntent, ctx: {
 }): AdvisorAnswer | null {
   const b = ctx.briefing
   const period: PeriodKey = b.period
+  const incomplete = b.production.status === 'INCOMPLETE'
   const goalFigures = [
-    { label: b.hero.label, value: ugxText(b.hero.valueUGX) },
+    { label: incomplete ? 'Completed treatment value recorded so far' : b.hero.label, value: incomplete && b.hero.valueUGX === 0 ? 'Not yet available' : ugxText(b.hero.valueUGX) },
     ...(b.goal.businessUGX !== null ? [{ label: `${b.label} goal`, value: ugxText(b.goal.businessUGX) }] : []),
   ]
   switch (intent) {
+    case 'payments':
+      return {
+        intent, period, answer: [b.collections.recorded
+          ? `Payments received in this period total ${ugxText(b.collections.collectedUGX)}.`
+          : 'Payments received cannot be confirmed from the available records.'],
+        figures: [], links: [{ label: 'Financial performance', section: 'financial', period }], basis: 'CLINIC_RECORDS',
+      }
+    case 'top-treatment-dentist': {
+      const ranked = [...(ctx.dentists ?? [])].filter(d => typeof d.productionUGX === 'number' && d.productionUGX > 0)
+        .sort((a, z) => z.productionUGX! - a.productionUGX!)
+      return {
+        intent, period, answer: [ranked.length
+          ? `${ranked[0].name} has the highest recorded completed treatment value, ${ugxText(ranked[0].productionUGX!)}.${incomplete ? ' Some completed treatment records are still incomplete, so this ranking is provisional.' : ''}`
+          : 'There is no confirmed completed treatment value to rank for this period.'],
+        figures: [], links: [{ label: 'Team performance', section: 'dentists', period }], basis: 'CLINIC_RECORDS',
+      }
+    }
+    case 'figure-source':
+      return {
+        intent, period, answer: ['Completed treatment value comes from recorded treatment procedures and approved corrections, using the completion date. Booked treatment estimates and payments received are reported separately. Older incomplete records need review.'],
+        figures: [], links: [{ label: 'Completed treatment records', section: 'production', period }], basis: 'CLINIC_RECORDS',
+      }
     case 'yesterday': case 'today': case 'tomorrow': case 'week':
       return {
         intent, period, answer: [...b.narrative, ...b.notes.slice(0, 1)],
@@ -102,16 +128,20 @@ export function answerDeterministic(intent: AdvisorIntent, ctx: {
       }
     case 'month-goal': {
       const answer: string[] = []
-      if (b.goal.businessUGX === null) answer.push("There is no monthly production goal set yet, so I can't say whether you're on track. Set one in Business Goals.")
+      if (b.goal.businessUGX === null) answer.push("There is no monthly treatment value goal set yet, so I can't say whether you're on track. Set one in Business Goals.")
+      else if (incomplete) {
+        answer.push(`${ugxText(b.production.approvedUGX)} is recorded so far, but ${b.production.completedVisitsWithoutEntry} completed visit${b.production.completedVisitsWithoutEntry === 1 ? '' : 's'} and ${b.production.pendingCount} older record${b.production.pendingCount === 1 ? '' : 's'} still need attention.`)
+        answer.push(`I cannot confirm whether the monthly goal of ${ugxText(b.goal.businessUGX)} has been achieved until those records are resolved.`)
+      }
       else {
         const projected = b.goal.projectedUGX
-        answer.push(`You've delivered ${ugxText(b.production.approvedUGX)} in approved production this month, ${b.goal.achievedPercent ?? 0}% of your ${ugxText(b.goal.businessUGX)} goal.`)
+        answer.push(`You've delivered ${ugxText(b.production.approvedUGX)} in completed treatment value this month, ${b.goal.achievedPercent ?? 0}% of your ${ugxText(b.goal.businessUGX)} goal.`)
         if (b.production.approvedUGX >= b.goal.businessUGX) answer.push("You've already reached this month's goal with completed, approved treatment. Congratulations!")
         else answer.push(projected >= b.goal.businessUGX
           ? `Including treatment already scheduled (${ugxText(b.scheduled.aheadUGX)}), you are on track to reach it, if those visits go ahead and are completed.`
           : `Including treatment already scheduled (${ugxText(b.scheduled.aheadUGX)}), you'd reach ${ugxText(projected)}, leaving a gap of ${ugxText(b.goal.businessUGX - projected)}.`)
         if (b.production.approvedUGX < b.goal.businessUGX && b.goal.remainingWorkingDays > 0) {
-          answer.push(`That means about ${ugxText((b.goal.businessUGX - b.production.approvedUGX) / b.goal.remainingWorkingDays)} of approved production per working day for the remaining ${b.goal.remainingWorkingDays} days.`)
+          answer.push(`That means about ${ugxText((b.goal.businessUGX - b.production.approvedUGX) / b.goal.remainingWorkingDays)} of completed treatment value per working day for the remaining ${b.goal.remainingWorkingDays} days.`)
         }
         if (b.unscheduled.totalCount > 0) answer.push(`${b.unscheduled.totalCount} patients have unscheduled treatment worth ${ugxText(b.unscheduled.totalUGX)}. Booking some of it is the most direct way to close the gap.`)
       }
@@ -120,12 +150,13 @@ export function answerDeterministic(intent: AdvisorIntent, ctx: {
     case 'below-target': {
       const answer: string[] = []
       const goalName = period === 'yesterday' ? "yesterday's goal" : period === 'today' ? "today's goal" : period === 'tomorrow' ? "tomorrow's goal" : period === 'week' ? "this week's goal" : "this month's goal"
-      if (b.goal.businessUGX === null) answer.push('No production goal is set, so there is no target to compare against yet.')
-      else if (b.production.approvedUGX >= b.goal.businessUGX) answer.push(`You are not below target: approved production of ${ugxText(b.production.approvedUGX)} has already reached ${goalName}.`)
-      else answer.push(`Approved production is ${ugxText(b.production.approvedUGX)} against a goal of ${ugxText(b.goal.businessUGX)}. These factors are associated with the gap. They are evidence-backed associations, not proven causes:`)
+      if (b.goal.businessUGX === null) answer.push('No treatment value goal is set, so there is no target to compare against yet.')
+      else if (incomplete) answer.push(`The recorded value is ${ugxText(b.production.approvedUGX)}, but treatment records are incomplete. I cannot confirm a shortfall or say the goal was missed yet.`)
+      else if (b.production.approvedUGX >= b.goal.businessUGX) answer.push(`You are not below target: completed treatment value of ${ugxText(b.production.approvedUGX)} has already reached ${goalName}.`)
+      else answer.push(`Completed treatment value is ${ugxText(b.production.approvedUGX)} against a goal of ${ugxText(b.goal.businessUGX)}. These factors are associated with the gap. They are evidence-backed associations, not proven causes:`)
       const factors: string[] = []
-      if (b.production.completedVisitsWithoutEntry > 0) factors.push(`${b.production.completedVisitsWithoutEntry} completed visits have no production recorded, so delivered work is missing from the figures.`)
-      if (b.production.pendingCount > 0) factors.push(`${b.production.pendingCount} production entries (${ugxText(b.production.pendingUGX)}) are waiting for approval.`)
+      if (b.production.completedVisitsWithoutEntry > 0) factors.push(`${b.production.completedVisitsWithoutEntry} completed visits have no treatment records, so delivered work is missing from the figures.`)
+        if (b.production.pendingCount > 0) factors.push(`${b.production.pendingCount} older treatment records (${ugxText(b.production.pendingUGX)}) still need review.`)
       if (b.capacity.utilisationPercent !== null && b.capacity.utilisationPercent < 75) factors.push(`Only ${b.capacity.utilisationPercent}% of available dentist time was booked.`)
       if (b.capacity.lostToAbsenceMinutes >= 120) factors.push(`${h(b.capacity.lostToAbsenceMinutes)} of normal dentist time was unavailable (absences, blocked time or closures).`)
       if (b.attendance.noShows > 0) factors.push(`${b.attendance.noShows} patients missed appointments.`)
@@ -133,7 +164,7 @@ export function answerDeterministic(intent: AdvisorIntent, ctx: {
       if (b.unscheduled.acceptedCount > 0) factors.push(`${b.unscheduled.acceptedCount} accepted treatments (${ugxText(b.unscheduled.acceptedUGX)}) are not scheduled.`)
       for (const f of (ctx.findings ?? []).slice(0, 2)) factors.push(`${f.title}: ${f.metric}.`)
       if (!factors.length && b.goal.businessUGX !== null && b.production.approvedUGX < b.goal.businessUGX) factors.push('No single factor stands out in the records. The gap may reflect case mix or timing.')
-      return { intent, period, answer: [...answer, ...factors.map(f => `• ${f}`)], figures: goalFigures, links: [{ label: 'Performance board', section: 'performance', period }, { label: 'Clinical production', section: 'production', period }, { label: 'Data quality', section: 'data-quality', period }], basis: 'CLINIC_RECORDS' }
+      return { intent, period, answer: [...answer, ...factors.map(f => `• ${f}`)], figures: goalFigures, links: [{ label: 'Performance board', section: 'performance', period }, { label: 'Treatment Performance', section: 'production', period }, { label: 'Records Needing Attention', section: 'data-quality', period }], basis: 'CLINIC_RECORDS' }
     }
     case 'dentist-time': {
       const rows = (ctx.dentists ?? []).filter(d => d.availableMinutes > 0)
@@ -200,10 +231,10 @@ export function answerDeterministic(intent: AdvisorIntent, ctx: {
         `This month, ${i.activity.recommendationsCreated} recommendations were raised, ${i.activity.approved} approved and ${i.activity.completed} completed.`,
         `Directly linked outcomes: ${a.treatmentsBooked} unscheduled treatments booked, ${a.slotsFilled} open slots filled (${a.hoursFilled} h), ${a.patientsReactivated} patients reactivated, ${a.appointmentsRecovered} missed or at-risk appointments recovered, and ${a.remindedAttended} reminded patients who attended.`,
         `Approved treatment value delivered after these recommendations: ${ugxText(a.deliveredValueUGX)}.`,
-        a.collectedUGX === null ? 'Collections cannot be linked yet because payments are not recorded in Code Clinic.' : `Payments collected on those visits: ${ugxText(a.collectedUGX)}.`,
+        a.collectedUGX === null ? 'Payments received cannot be linked yet because payment records are not captured in Code Clinic.' : `Payments received for those visits: ${ugxText(a.collectedUGX)}.`,
         `Open recommendations carry ${ugxText(i.potential.openRecommendationValueUGX)} of potential treatment value. This is not earned revenue.`,
       ]
-      return { intent, period, answer, figures: [{ label: 'Delivered value (approved)', value: ugxText(a.deliveredValueUGX) }, { label: 'Hours filled', value: `${a.hoursFilled} h` }], links: [{ label: 'Intelligence Impact', section: 'impact', period: 'month' }], basis: 'CLINIC_RECORDS' }
+      return { intent, period, answer, figures: [{ label: 'Completed Treatment Value', value: ugxText(a.deliveredValueUGX) }, { label: 'Available dentist time filled', value: `${a.hoursFilled} h` }], links: [{ label: 'Business Impact', section: 'impact', period: 'month' }], basis: 'CLINIC_RECORDS' }
     }
     default:
       return null
@@ -232,3 +263,4 @@ export function aggregateContext(b: Briefing) {
     collectionsRecorded: b.collections.recorded,
   }
 }
+

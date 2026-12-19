@@ -65,7 +65,7 @@ export function shouldStopLeadNurture(lead: { status: string; convertedToPatient
 
 export async function processDueScheduledTouches(limit = 200): Promise<{ processed: number; sent: number; dryRun: number; skipped: number }> {
   const due = (await prisma.scheduledTouch.findMany({
-    where:   { status: 'PENDING', scheduledFor: { lte: new Date() } },
+    where:   { status: 'PENDING', scheduledFor: { lte: new Date() }, enrollment: { OR: [{ leadId:null }, { lead: { acquisitionCategory:'NEW_PATIENT' } }] } },
     take:    limit,
     include: { enrollment: true, touchTemplate: { include: { sequence: true } }, patient: true },
   })) as DueTouch[]
@@ -88,8 +88,12 @@ export async function processDueScheduledTouches(limit = 200): Promise<{ process
     if (touch.enrollment.leadId) {
       const currentLead = await prisma.lead.findUnique({
         where: { id: touch.enrollment.leadId },
-        select: { status: true, convertedToPatientId: true },
+        select: { status: true, convertedToPatientId: true, acquisitionCategory: true },
       })
+      if (currentLead?.acquisitionCategory && currentLead.acquisitionCategory !== 'NEW_PATIENT') {
+        skipped++
+        continue
+      }
       if (shouldStopLeadNurture(currentLead)) {
         await prisma.$transaction(async tx => {
           await tx.scheduledTouch.updateMany({

@@ -1,3 +1,4 @@
+import { patientPhoneCandidates } from '../../utils/patient-integrity'
 import { validateVerifiedTemplate } from './verified-templates'
 import { claimWhatsAppSend } from './outbound-claim'
 import { hasOpenWhatsAppWindow, WhatsAppWindowClosedError } from './customer-service-window'
@@ -12,7 +13,7 @@ import { normalizePhone, phoneVariants } from '../../utils/phone'
 import { hasOutboundConsent } from '../scheduler/guardian-routing.service'
 import { classifyConfirmationReply, findPendingConfirmation, applyConfirmationReply } from './confirmation-reply.service'
 import { sendPushToUser } from '../../services/push.service'
-import { findOrCreateLeadForChannel } from '../../crm-automation/lead-intake.service'
+import { recordVerifiedConversationInbound } from '../../crm-automation/verified-conversation-intake'
 import { exitActiveEnrollments } from '../../crm-automation/automation-events.service'
 import { getClinicEscalationWhatsAppNumber } from '../../config/escalation-config'
 
@@ -50,10 +51,8 @@ function classifyMessage(body: string): string {
 function logOutboundMessage(to: string, body: string, templateType: string): void {
   ;(async () => {
     try {
-      const patient = await prisma.patient.findFirst({
-        where: { phone: { in: phoneVariants(to) } },
-        select: { id: true },
-      })
+      const candidates = await patientPhoneCandidates(prisma, to)
+      const patient = candidates.length === 1 ? candidates[0] : null
       await prisma.botMessageLog.create({
         data: {
           patientId:     patient?.id ?? null,
@@ -80,8 +79,11 @@ function logAgentMessageToConversation(to: string, content: string, wamid?: stri
     try {
       const from = to.startsWith('+') ? to : `+${to}`
 
+      const candidates = await patientPhoneCandidates(prisma, from)
+      if (candidates.length > 1 || candidates.some(candidate => !candidate.isActive)) return
+      const patient = candidates[0] ?? null
       let conversation = await prisma.aiConversation.findFirst({
-        where:   { phoneNumber: from, channel: 'WHATSAPP', status: 'ACTIVE' },
+        where:   { phoneNumber: from, patientId: patient?.id ?? null, channel: 'WHATSAPP', status: 'ACTIVE' },
         orderBy: { createdAt: 'desc' },
       })
 
@@ -89,6 +91,7 @@ function logAgentMessageToConversation(to: string, content: string, wamid?: stri
         const recentConv = await prisma.aiConversation.findFirst({
           where: {
             phoneNumber: from,
+            patientId: patient?.id ?? null,
             channel:     'WHATSAPP',
             updatedAt:   { gte: new Date(Date.now() - 48 * 60 * 60 * 1000) },
           },
@@ -100,9 +103,6 @@ function logAgentMessageToConversation(to: string, content: string, wamid?: stri
             data:  { status: 'ACTIVE' },
           })
         } else {
-          const patient = await prisma.patient.findFirst({
-            where: { phone: { in: phoneVariants(from) } },
-          })
           conversation = await prisma.aiConversation.create({
             data: {
               patientId:    patient?.id ?? null,
@@ -206,9 +206,40 @@ async function processInboundLocked(from: string, text: string, wamid: string, p
 
   try {
     // ── 1. Identify patient by phone number ──────────────────────────────────
-    const patient = await prisma.patient.findFirst({
-      where: { phone: { in: phoneVariants(from) } },
-    })
+    const matches = await patientPhoneCandidates(prisma, from)
+    if (matches.length > 1 || (matches.length === 1 && !matches[0].isActive)) {
+      // A STOP opts this shared contact channel out; it does not identify a patient.
+      // Conservatively suppress WhatsApp automation for every linked record.
+      if (['stop', 'unsubscribe', 'optout', 'opt out', 'opt-out'].includes(text.trim().toLowerCase())) {
+        await prisma.$transaction(async tx => {
+          for (const candidate of matches) {
+            await tx.consentLog.create({ data: { patientId: candidate.id, channel: 'WHATSAPP', status: 'OPT_OUT', source: 'INBOUND_KEYWORD' } })
+          }
+        })
+      }
+      // Keep ambiguous inbound messages in a separate unlinked staff inbox.
+      // Do not attach a message to a guessed patient or consult patient history.
+      let inbox = await prisma.aiConversation.findFirst({
+        where: { phoneNumber: from, channel: 'WHATSAPP', patientId: null, status: 'HUMAN_TAKEOVER' },
+        orderBy: { createdAt: 'desc' },
+      })
+      if (!inbox) {
+        inbox = await prisma.aiConversation.create({
+          data: { phoneNumber: from, channel: 'WHATSAPP', patientId: null, status: 'HUMAN_TAKEOVER', agentEnabled: false },
+        })
+      }
+      await prisma.aiMessage.create({
+        data: { conversationId: inbox.id, role: 'USER', content: text, metadata: metadata || undefined, wamid: wamid || undefined },
+      })
+      await notifyStaffInApp({
+        title: 'Patient identity review required',
+        body: 'An incoming message requires staff to verify which patient is contacting the clinic.',
+        pushBody: 'Patient identity review required.',
+        href: role => role === 'RECEPTIONIST' ? '/receptionist/ai-suite/inbox' : '/ai-suite/inbox',
+      })
+      return
+    }
+    const patient = matches[0] ?? null
 
     // CRM Automation (Part D) — any real inbound message from a known patient
     // is evidence they're reachable and engaged; stop every active CRM
@@ -261,6 +292,7 @@ async function processInboundLocked(from: string, text: string, wamid: string, p
     let conversation = await prisma.aiConversation.findFirst({
       where: {
         phoneNumber: from,
+        patientId: patient?.id ?? null,
         channel:     'WHATSAPP',
         status:      { in: ['ACTIVE', 'HUMAN_TAKEOVER'] },
       },
@@ -273,6 +305,7 @@ async function processInboundLocked(from: string, text: string, wamid: string, p
       const recentConv = await prisma.aiConversation.findFirst({
         where: {
           phoneNumber: from,
+          patientId: patient?.id ?? null,
           channel:     'WHATSAPP',
           updatedAt:   { gte: new Date(Date.now() - 48 * 60 * 60 * 1000) },
         },
@@ -297,21 +330,29 @@ async function processInboundLocked(from: string, text: string, wamid: string, p
       }
     }
 
+    // ── 3. Save inbound message before calling the agent ─────────────────────
+    await prisma.aiMessage.create({
+      data: {
+        conversationId: conversation.id,
+        role:           'USER',
+        content:        text,
+        metadata:       metadata || undefined,
+        wamid:          wamid || undefined,
+      },
+    })
+    // Bump updatedAt so inbox sorts this conversation to the top
+    await prisma.aiConversation.update({
+      where: { id: conversation.id },
+      data:  { updatedAt: new Date() },
+    })
+
     // ── 2b. Create or update Lead for unknown contacts ───────────────────────
     // Routed through the single lead-creation orchestration entry point
     // (Part K) — acknowledgement is skipped here because Sarah (the AI
     // agent) already replies to this same inbound message in real time
     // through the normal pipeline; sending a second "thanks for reaching
     // out" would be a duplicate.
-    if (!patient && !classifyNonPatientEnquiry(text)) {
-      await findOrCreateLeadForChannel({
-        where:      { phone: from, status: { notIn: ['CONVERTED', 'LOST'] } },
-        createData: { phone: from, source: 'WHATSAPP', status: 'NEW', stage: 'NEW', lastMessage: text },
-        onExistingMessage: text,
-        intakeOptions: { skipAcknowledgement: true },
-        // The lead just messaged us on WhatsApp — real operational contact-origin evidence.
-        contactEvidence: { channel: 'WHATSAPP', source: 'INBOUND_MESSAGE' },
-      })
+    if (await recordVerifiedConversationInbound(conversation.id, text)) {
       // Alert staff for EVERY lead message so they can follow up in real-time.
       // This is the highest-volume staff WhatsApp send in the app (fires per
       // lead message) and previously had no template/window guard at all --
@@ -346,22 +387,6 @@ async function processInboundLocked(from: string, text: string, wamid: string, p
         }
       })()
     }
-
-    // ── 3. Save inbound message before calling the agent ─────────────────────
-    await prisma.aiMessage.create({
-      data: {
-        conversationId: conversation.id,
-        role:           'USER',
-        content:        text,
-        metadata:       metadata || undefined,
-        wamid:          wamid || undefined,
-      },
-    })
-    // Bump updatedAt so inbox sorts this conversation to the top
-    await prisma.aiConversation.update({
-      where: { id: conversation.id },
-      data:  { updatedAt: new Date() },
-    })
 
     // Notify staff of new or unattended conversations (fire-and-forget)
     const patientName = patient ? `${patient.firstName} ${patient.lastName}` : from

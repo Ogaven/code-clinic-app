@@ -17,7 +17,9 @@ import {
   detectCrmQualifyingIntent,
 } from '../crm-automation/lead-stage.service'
 
+import conversationReviewRoutes from '../crm-automation/conversation-review.routes'
 const router = Router()
+router.use(conversationReviewRoutes)
 
 // ── Leads ────────────────────────────────────────────────────────
 // CRM lead routes are ADMIN/RECEPTIONIST only — the only two roles with a
@@ -31,7 +33,7 @@ const router = Router()
 router.get('/leads', requireAuth, adminAndReceptionist, async (req: Request, res: Response) => {
   try {
     const { source, status, q } = req.query
-    const where: any = {}
+    const where: any = { acquisitionCategory: 'NEW_PATIENT' }
     if (source && source !== 'all') where.source = String(source)
     if (status && status !== 'all') where.status = String(status)
     if (q) {

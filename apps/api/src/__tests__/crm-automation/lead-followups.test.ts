@@ -39,14 +39,15 @@ describe('buildLeadFollowUpSummary — buckets Task rows by due date, joins Lead
     }
   })
 
-  it('does not fabricate a lead name when the linked lead no longer exists', async () => {
+  it('excludes tasks with no verified acquisition record', async () => {
     leadFindMany.mockResolvedValue([])
     taskFindMany
       .mockResolvedValueOnce([{ id: 't-orphan', title: 'Call back', description: null, dueAt: new Date(), status: 'OPEN', assignedToId: null, entityId: 'lead-missing' }])
       .mockResolvedValueOnce([]).mockResolvedValueOnce([]).mockResolvedValueOnce([])
 
     const summary = await buildLeadFollowUpSummary()
-    expect(summary.dueToday[0]).toMatchObject({ leadName: null, leadPhone: null })
+    expect(summary.dueToday).toEqual([])
+    expect(leadFindMany).toHaveBeenCalledWith(expect.objectContaining({where:expect.objectContaining({acquisitionCategory:'NEW_PATIENT'})}))
   })
 })
 

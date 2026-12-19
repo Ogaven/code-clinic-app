@@ -1,10 +1,13 @@
+import { uniqueActivePatientForPhone } from '../../utils/patient-integrity'
 import { prisma } from '../../lib/prisma'
 
 // ── Load full patient context by phone number ──────────────────
 
 export async function loadPatientContext(phoneNumber: string) {
-  const patient = await prisma.patient.findFirst({
-    where: { phone: phoneNumber },
+  const identity = await uniqueActivePatientForPhone(prisma, phoneNumber)
+  if (!identity) return null
+  const patient = await prisma.patient.findUnique({
+    where: { id: identity.id },
     include: {
       appointments: {
         orderBy: { startAt: 'desc' },

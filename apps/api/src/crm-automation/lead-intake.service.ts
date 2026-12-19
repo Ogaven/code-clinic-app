@@ -164,6 +164,7 @@ export async function findOrCreateLeadForChannel(params: FindOrCreateLeadParams)
   const existing = await prisma.lead.findFirst({ where: params.where, orderBy: { createdAt: 'desc' } })
 
   if (existing) {
+    if (existing.acquisitionCategory && existing.acquisitionCategory !== 'NEW_PATIENT') return { lead: existing, isNew: false }
     const updateData: Prisma.LeadUpdateInput = {}
     if (params.onExistingMessage !== undefined) updateData.lastMessage = params.onExistingMessage
     if (params.onExistingNameIfMissing && !existing.name) updateData.name = params.onExistingNameIfMissing

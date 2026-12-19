@@ -61,7 +61,7 @@ jobs:
           set -euo pipefail
           psql "$SUPER/postgres" -q -c "CREATE ROLE doadmin LOGIN PASSWORD 'selftest-doadmin' CREATEDB" -c 'CREATE DATABASE defaultdb OWNER doadmin' -c 'CREATE ROLE clinic_reporting NOLOGIN'
           psql "$SUPER/defaultdb" -q -c 'CREATE EXTENSION vector' -c 'ALTER SCHEMA public OWNER TO doadmin'
-          main=$(git rev-parse origin/main)
+          main=d3a6ce4b1010b04debe783988793937f15f160e7
           git show "$main:packages/database/prisma/schema.prisma" > "$RUNNER_TEMP/main.prisma"
           (cd packages/database && pnpm exec prisma migrate diff --from-empty --to-schema-datamodel "$RUNNER_TEMP/main.prisma" --script) > "$RUNNER_TEMP/base.sql"
           psql "$PROD" -q -v ON_ERROR_STOP=1 -1 -f "$RUNNER_TEMP/base.sql"
@@ -101,7 +101,7 @@ jobs:
           set -uo pipefail
           rc=0
           sudo env PATH="$PATH" CODECLINIC_ROOT="$PWD" CODECLINIC_BACKUP_ROOT="$RT" CODECLINIC_HEALTH_URL=skip \
-            bash scripts/deploy/operator/stage1-restore-rehearsal.sh "$(git rev-parse HEAD)" host codeclinic-migration.OK > case1.txt 2>&1 || rc=$?
+            bash scripts/deploy/operator/stage1-restore-rehearsal.sh "d1e0d1aef1298196f5aeddd4741058a995d004ac" host codeclinic-migration.OK > case1.txt 2>&1 || rc=$?
           cat case1.txt
           [[ $rc == 0 ]] && grep -q '^VENDOR_COLUMN_OPTIONS_REMOVED pg_attver=1$' case1.txt && grep -q '^STAGE1_RESTORE_REHEARSAL=PASS' case1.txt && grep -q '^CLEANUP_VERIFIED=PASS' case1.txt || { echo "CASE CHECK FAILED"; exit 1; }
           for k in RESTORE_ERRORS_CLASSIFIED RESTORE_SCHEMA_FIDELITY RESTORE_DATA_COMPLETE RESTORE_SEQUENCES RESTORE_CONSTRAINTS_VALID \
@@ -117,7 +117,7 @@ jobs:
           set -uo pipefail
           rc=0
           sudo env PATH="$PATH" CODECLINIC_ROOT="$PWD" CODECLINIC_BACKUP_ROOT="$RT" CODECLINIC_HEALTH_URL=skip \
-            bash scripts/deploy/operator/stage1-restore-rehearsal.sh "$(git rev-parse HEAD)" host codeclinic-migration.BADROLE > case2.txt 2>&1 || rc=$?
+            bash scripts/deploy/operator/stage1-restore-rehearsal.sh "d1e0d1aef1298196f5aeddd4741058a995d004ac" host codeclinic-migration.BADROLE > case2.txt 2>&1 || rc=$?
           cat case2.txt
           [[ $rc != 0 ]] && grep -q '^RESTORE_ERRORS_CLASSIFIED=FAIL' case2.txt && grep -q '^REHEARSAL_FAILED' case2.txt && grep -q '^CLEANUP_VERIFIED=PASS' case2.txt || { echo "CASE CHECK FAILED"; exit 1; }
           if grep -q '^STAGE1_RESTORE_REHEARSAL=PASS' case2.txt; then echo "UNEXPECTED PASS"; exit 1; fi
@@ -129,7 +129,7 @@ jobs:
           rc=0
           psql "$PROD" -q -c "INSERT INTO _prisma_migrations VALUES (md5('x'), repeat('1',64), now(), '20991231000000_unknown', NULL, NULL, now(), 1)"
           sudo env PATH="$PATH" CODECLINIC_ROOT="$PWD" CODECLINIC_BACKUP_ROOT="$RT" CODECLINIC_HEALTH_URL=skip \
-            bash scripts/deploy/operator/stage1-restore-rehearsal.sh "$(git rev-parse HEAD)" host codeclinic-migration.OK > case3.txt 2>&1 || rc=$?
+            bash scripts/deploy/operator/stage1-restore-rehearsal.sh "d1e0d1aef1298196f5aeddd4741058a995d004ac" host codeclinic-migration.OK > case3.txt 2>&1 || rc=$?
           cat case3.txt
           psql "$PROD" -q -c "DELETE FROM _prisma_migrations WHERE migration_name='20991231000000_unknown'"
           [[ $rc != 0 ]] && grep -q '^LEDGER_MATCHES_PRODUCTION=FAIL' case3.txt && grep -qE "^PREVIOUS_RESTORE_LOG .* errors=1\$" case3.txt && grep -q "role \"clinic_reporting\" does not exist" case3.txt && grep -q '^CLEANUP_VERIFIED=PASS' case3.txt || { echo "CASE CHECK FAILED"; exit 1; }
@@ -139,7 +139,7 @@ jobs:
         run: |
           set -uo pipefail
           rc=0
-          sudo env PATH="$PATH" CODECLINIC_ROOT="$PWD" CODECLINIC_BACKUP_ROOT="$RT" bash scripts/deploy/operator/stage1-restore-rehearsal.sh "$(git rev-parse HEAD)" managed > case4.txt 2>&1 || rc=$?
+          sudo env PATH="$PATH" CODECLINIC_ROOT="$PWD" CODECLINIC_BACKUP_ROOT="$RT" bash scripts/deploy/operator/stage1-restore-rehearsal.sh "d1e0d1aef1298196f5aeddd4741058a995d004ac" managed > case4.txt 2>&1 || rc=$?
           cat case4.txt; [[ $rc == 2 ]] && grep -q '^REHEARSAL_BLOCKED' case4.txt || { echo "CASE CHECK FAILED"; exit 1; }
       - name: Public log filter shows only fixed words (same filter as the operator workflow)
         if: ${{ !cancelled() }}

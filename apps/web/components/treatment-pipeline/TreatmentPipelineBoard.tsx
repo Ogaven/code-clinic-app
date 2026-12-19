@@ -205,6 +205,7 @@ export default function TreatmentPipelineBoard({
   const [outcomeNote, setOutcomeNote] = useState('')
   const [outcomeError, setOutcomeError] = useState('')
   const [savingOutcome, setSavingOutcome] = useState(false)
+  const [operationError, setOperationError] = useState('')
   const userRole = typeof window !== 'undefined' ? (JSON.parse(localStorage.getItem('cc_user') || '{}').role || '') : ''
   // Internal follow-up / hold scheduling modal — either a pending drag/move
   // into "On Hold" (pendingStatus set, nothing written yet) or an in-place
@@ -275,20 +276,26 @@ export default function TreatmentPipelineBoard({
     const plan = plans.find(p => p.id === planId)
     if (!plan) return
     const prevStatus = plan.status
+    setOperationError('')
 
     setPlans(prev => prev.map(p => p.id === planId
       ? { ...p, status: targetStatus, ...(followUp ?? {}) }
       : p))
 
     try {
-      await fetch(`${API}/pipeline/treatment/${planId}/status`, {
+      const response = await fetch(`${API}/pipeline/treatment/${planId}/status`, {
         method:  'PATCH',
         headers: authH as any,
         body:    JSON.stringify({ status: targetStatus, ...(followUp ?? {}) }),
       })
-    } catch {
+      if (!response.ok) {
+        const result = await response.json().catch(() => null)
+        throw new Error(result?.error || 'Treatment was not updated.')
+      }
+    } catch (error) {
       // Revert on failure
       setPlans(prev => prev.map(p => p.id === planId ? { ...p, status: prevStatus } : p))
+      setOperationError(error instanceof Error ? error.message : 'Treatment was not updated. Please try again.')
     }
   }
 
@@ -341,16 +348,22 @@ export default function TreatmentPipelineBoard({
   async function handleBulkStatus(status: string) {
     if (!status || selectedIds.size === 0) return
     setBulkLoading(true)
+    setOperationError('')
     const ids = Array.from(selectedIds)
-    setPlans(prev => prev.map(p => ids.includes(p.id) ? { ...p, status } : p))
-    setSelectedIds(new Set())
     try {
-      await fetch(`${API}/pipeline/treatment/bulk-status`, {
+      const response = await fetch(`${API}/pipeline/treatment/bulk-status`, {
         method:  'PATCH',
         headers: authH as any,
         body:    JSON.stringify({ ids, status }),
       })
-    } catch { load() }
+      const result = await response.json().catch(() => null)
+      if (!response.ok) throw new Error(result?.error || 'Treatments were not updated.')
+      setPlans(prev => prev.map(p => ids.includes(p.id) ? { ...p, status } : p))
+      setSelectedIds(new Set())
+    } catch (error) {
+      setOperationError(error instanceof Error ? error.message : 'Treatments were not updated. Please try again.')
+      await load()
+    }
     setBulkLoading(false)
   }
 
@@ -592,6 +605,7 @@ export default function TreatmentPipelineBoard({
       </div>
 
       {/* ── Filters ────────────────────────────────────────────────────── */}
+      {operationError && <div role="alert" className="rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700 dark:border-red-500/30 dark:bg-red-500/10 dark:text-red-200">{operationError}</div>}
       <div className="flex flex-col sm:flex-row gap-2.5 flex-shrink-0">
         <div className="relative flex-1 min-w-[180px]">
           <Search size={13} className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400 pointer-events-none" />

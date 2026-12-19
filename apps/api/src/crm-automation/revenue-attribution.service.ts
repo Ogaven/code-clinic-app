@@ -25,6 +25,7 @@
 // real but has no acquisition story to attach it to.
 // ─────────────────────────────────────────────────────────────────────────
 import { prisma } from '../lib/prisma'
+import { VERIFIED_ACQUISITION } from './conversation-classification'
 import { ATTENDED_STATUSES } from '../services/patient-analytics.service'
 import { normalizePhone, phoneVariants } from '../utils/phone'
 
@@ -43,11 +44,13 @@ interface LeadPatientLink {
   campaignId: string | null
   assignedTo: string | null
   createdAt: Date
+  acquisitionCategory?: string
 }
 
 const OPEN_LEAD_REACHED = (toStage: string) => ({ stageHistory: { some: { toStage } } })
 
 function matchesFilters(link: LeadPatientLink, filters: AttributionFilters): boolean {
+  if (link.acquisitionCategory && link.acquisitionCategory !== 'NEW_PATIENT') return false
   if (filters.source && link.source !== filters.source) return false
   if (filters.campaignId && link.campaignId !== filters.campaignId) return false
   if (filters.ownerId && link.assignedTo !== filters.ownerId) return false
@@ -63,9 +66,9 @@ function matchesFilters(link: LeadPatientLink, filters: AttributionFilters): boo
 async function loadLeadPatientLinks(): Promise<LeadPatientLink[]> {
   const leads = await prisma.lead.findMany({
     where:  { convertedToPatientId: { not: null } },
-    select: { id: true, convertedToPatientId: true, source: true, campaignId: true, assignedTo: true, createdAt: true },
+    select: { id: true, convertedToPatientId: true, source: true, campaignId: true, assignedTo: true, createdAt: true, acquisitionCategory: true },
   })
-  return leads.map(l => ({ leadId: l.id, patientId: l.convertedToPatientId!, source: l.source, campaignId: l.campaignId, assignedTo: l.assignedTo, createdAt: l.createdAt }))
+  return leads.map(l => ({ leadId: l.id, patientId: l.convertedToPatientId!, source: l.source, campaignId: l.campaignId, assignedTo: l.assignedTo, createdAt: l.createdAt, acquisitionCategory: l.acquisitionCategory }))
 }
 
 // Patient ids with exactly one linking lead that also matches `filters`, plus
@@ -130,7 +133,7 @@ export interface AcquisitionRevenueReport {
 }
 
 export async function buildAcquisitionRevenueReport(filters: AttributionFilters = {}): Promise<AcquisitionRevenueReport> {
-  const leadWhere: Record<string, unknown> = {}
+  const leadWhere: Record<string, unknown> = { ...VERIFIED_ACQUISITION }
   if (filters.source) leadWhere.source = filters.source
   if (filters.campaignId) leadWhere.campaignId = filters.campaignId
   if (filters.ownerId) leadWhere.assignedTo = filters.ownerId
@@ -218,7 +221,7 @@ export interface SourceOutcomeEvidence {
 // NOT mutate Lead status, create conversion history, or attribute revenue.
 export async function buildSourceOutcomeEvidence(source: string, start: Date, end: Date): Promise<SourceOutcomeEvidence> {
   const leads = await prisma.lead.findMany({
-    where: { source, createdAt: { gte: start, lt: end } },
+    where: { ...VERIFIED_ACQUISITION, source, createdAt: { gte: start, lt: end } },
     select: { id: true, phone: true, convertedToPatientId: true },
   })
 
@@ -311,6 +314,7 @@ export async function acquisitionRevenueByDimension(dimension: 'source' | 'campa
   let ambiguousPatientCount = 0
   for (const [patientId, links] of byPatient) {
     if (links.length > 1) { ambiguousPatientCount++; continue }
+    if (!matchesFilters(links[0], {})) continue
     const key = keyOf(links[0])
     if (key === null) continue
     patientIdsByKey.set(key, [...(patientIdsByKey.get(key) ?? []), patientId])
@@ -321,7 +325,7 @@ export async function acquisitionRevenueByDimension(dimension: 'source' | 'campa
   const buckets: AcquisitionRevenueBucket[] = []
   for (const [key, patientIds] of patientIdsByKey) {
     const [leadCount, appointments, treatmentAcceptedCount, treatmentValueUGX, invoicedUGX, collectedUGX] = await Promise.all([
-      prisma.lead.count({ where: leadWhereDimension(key) }),
+      prisma.lead.count({ where: { ...VERIFIED_ACQUISITION, ...leadWhereDimension(key) } }),
       prisma.appointment.findMany({ where: { patientId: { in: patientIds } }, select: { patientId: true, status: true } }),
       prisma.patient.count({ where: { id: { in: patientIds }, treatmentPlanStatus: 'ACCEPTED' } }),
       sumTreatmentValueUGX(patientIds),
@@ -397,7 +401,7 @@ export async function unattributedRevenueSummary(): Promise<UnattributedRevenueS
   const byPatient = new Map<string, LeadPatientLink[]>()
   for (const link of allLinks) byPatient.set(link.patientId, [...(byPatient.get(link.patientId) ?? []), link])
 
-  const cleanPatientIds = [...byPatient.entries()].filter(([, links]) => links.length === 1).map(([id]) => id)
+  const cleanPatientIds = [...byPatient.entries()].filter(([, links]) => links.length === 1 && matchesFilters(links[0], {})).map(([id]) => id)
   const ambiguousPatientIds = [...byPatient.entries()].filter(([, links]) => links.length > 1).map(([id]) => id)
 
   const [attributedToLeadUGX, ambiguousMultiLeadUGX] = await Promise.all([
@@ -411,7 +415,7 @@ export async function unattributedRevenueSummary(): Promise<UnattributedRevenueS
     ambiguousMultiLeadUGX,
     unattributedUGX: Math.max(0, totalCollectedUGX - attributedToLeadUGX - ambiguousMultiLeadUGX),
     note:
-      'unattributedUGX covers payments for patients with no lead link at all (walk-ins, referrals, historical/imported ' +
+      'unattributedUGX covers payments without a verified acquisition link (walk-ins, referrals, unreviewed or historical/imported ' +
       'patients) — real collected revenue this report has no acquisition story for. ambiguousMultiLeadUGX is money for ' +
       'patients linked from more than one lead, deliberately not attributed to any single one of them.',
   }

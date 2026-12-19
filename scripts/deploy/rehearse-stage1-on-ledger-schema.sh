@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
-# Disposable-database rehearsal of this checkout's pending migrations (those
-# not yet on BASE_REF; originally the three Stage 1 treatment migrations) on
+# Disposable-database rehearsal of the three Stage 1 treatment migrations on
 # top of the schema that the production migration ledger currently verifies.
 #
 # Evidence basis (issue #462): every production deploy runs
@@ -23,7 +22,7 @@
 set -euo pipefail
 
 url=${REHEARSAL_DATABASE_URL:?Set REHEARSAL_DATABASE_URL to a disposable local database}
-base_ref=${1:-origin/main}
+base_ref=${1:-d3a6ce4b1010b04debe783988793937f15f160e7}
 [[ $url =~ ^postgres(ql)?://[^@/]*@?(localhost|127\.0\.0\.1)(:[0-9]+)?/[A-Za-z0-9_]+(\?.*)?$ ]] || {
   echo 'Refusing: REHEARSAL_DATABASE_URL must point at localhost' >&2; exit 1; }
 db=${url##*/}; db=${db%%\?*}
@@ -32,19 +31,23 @@ db=${url##*/}; db=${db%%\?*}
 repo=$(cd "$(dirname "$0")/../.." && pwd)
 work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
 migrations="$repo/packages/database/prisma/migrations"
+stage1=(
+  20261026102000_treatment_stage1_coordination
+  20261130130000_treatment_followup_audit_retention
+  20261130140000_treatment_deferred_contact
+  20261201120000_intelligent_notifications
+  20261219160000_conversation_classification
+  20261219210000_recover_verified_acquisition
+)
 prisma() { (cd "$repo/packages/database" && pnpm exec prisma "$@"); }
 psqlx() { psql "$url" -X -q -v ON_ERROR_STOP=1 "$@"; }
 
-# 1. Pending migrations = directories in this checkout that the ledger-verified
-# base does not contain. Before the Stage 1 release these were exactly the three
-# Stage 1 migrations; after it (Stage 1 on main) a branch may have none, and
-# then this still proves the base ledger-level schema equals schema.prisma.
-pending=()
-for d in "$migrations"/*/; do
-  m=$(basename "$d")
-  git -C "$repo" cat-file -e "$base_ref:packages/database/prisma/migrations/$m/migration.sql" 2>/dev/null || pending+=("$m")
+# 1. The ledger-verified base must not already contain any Stage 1 migration.
+for m in "${stage1[@]}"; do
+  if git -C "$repo" cat-file -e "$base_ref:packages/database/prisma/migrations/$m/migration.sql" 2>/dev/null; then
+    echo "Base $base_ref already contains $m; nothing to rehearse" >&2; exit 1
+  fi
 done
-[[ ${#pending[@]} -gt 0 ]] || echo "NO_PENDING_MIGRATIONS (base $base_ref already contains every migration in this checkout)"
 git -C "$repo" show "$base_ref:packages/database/prisma/schema.prisma" > "$work/base.prisma"
 printf 'BASE_REF=%s BASE_SHA=%s\n' "$base_ref" "$(git -C "$repo" rev-parse "$base_ref")"
 
@@ -55,8 +58,13 @@ psqlx -1 -f "$work/base.sql"
 
 # 3. Representative synthetic pre-existing rows (no real patient data).
 psqlx -f "$repo/scripts/deploy/fixtures/stage1-rehearsal-synthetic-rows.sql"
+# Historical conversational acquisition rows must not be treated as verified;
+# actual manual entries retain their explicitly entered acquisition status.
+psqlx -c "INSERT INTO leads (id, source, status, stage, \"updatedAt\") VALUES ('rehearsal-chat-lead','WHATSAPP','CONVERTED','CONVERTED',now()), ('rehearsal-manual-lead','WALKIN','NEW','NEW',now())"
 
-# 4. Apply pending migrations exactly as production does: production-migrations.cjs runs
+psqlx -f "$repo/scripts/deploy/fixtures/acquisition-recovery-synthetic.sql"
+
+# 4. Apply Stage 1 exactly as production does: production-migrations.cjs runs
 # `prisma migrate deploy` against a ledger holding the historical 0_init plus
 # every main migration. Reproduce that ledger shape in this DISPOSABLE database
 # (0_init gets a placeholder checksum: it is absent locally, as on the server).
@@ -69,7 +77,7 @@ for m in $(git -C "$repo" ls-tree --name-only "$base_ref" packages/database/pris
   psqlx -c "INSERT INTO _prisma_migrations VALUES (md5('$m'), '$sum', now(), '$m', NULL, NULL, now(), 1)"
 done
 psqlx -Atc "SELECT json_agg(m ORDER BY id) FROM _prisma_migrations m" > "$work/ledger-before.json"
-for m in ${pending[@]+"${pending[@]}"}; do
+for m in "${stage1[@]}"; do
   printf 'PENDING %s sha256=%s\n' "$m" "$(shasum -a 256 "$migrations/$m/migration.sql" | cut -d' ' -f1)"
   # Must be byte-identical to the deploy gate's allow-list entry.
   node -e 'const [a,f,n]=process.argv.slice(1);const fs=require("fs");if(JSON.parse(fs.readFileSync(a,"utf8"))[n]!==fs.readFileSync(f,"utf8"))process.exit(1)' \
@@ -78,14 +86,14 @@ for m in ${pending[@]+"${pending[@]}"}; do
 done
 (cd "$repo/packages/database" && DATABASE_URL="$url" pnpm exec prisma migrate deploy --schema prisma/schema.prisma) > "$work/deploy.log" 2>&1 ||
   { cat "$work/deploy.log" >&2; exit 1; }
-added=$(psqlx -Atc "SELECT coalesce(string_agg(migration_name, ',' ORDER BY migration_name), '') FROM _prisma_migrations
-  WHERE finished_at IS NOT NULL AND rolled_back_at IS NULL AND id NOT IN (
+added=$(psqlx -Atc "SELECT string_agg(migration_name, ',' ORDER BY migration_name) FROM _prisma_migrations
+  WHERE finished_at IS NOT NULL AND rolled_back_at IS NULL AND migration_name LIKE '20261%' AND id NOT IN (
   SELECT x->>'id' FROM json_array_elements('$(cat "$work/ledger-before.json")'::json) x)")
-[[ $added == "$(IFS=,; echo "${pending[*]-}")" ]] || { echo "Unexpected ledger additions: $added" >&2; exit 1; }
+[[ $added == "$(IFS=,; echo "${stage1[*]}")" ]] || { echo "Unexpected ledger additions: $added" >&2; exit 1; }
 [[ $(psqlx -Atc "SELECT json_agg(m ORDER BY id) FROM _prisma_migrations m WHERE id IN (
   SELECT x->>'id' FROM json_array_elements('$(cat "$work/ledger-before.json")'::json) x)") == "$(cat "$work/ledger-before.json")" ]] ||
   { echo 'Existing ledger rows changed' >&2; exit 1; }
-echo "PRISMA_DEPLOY_PATH=PASS (approved allow-list, ${#pending[@]} ledger additions, existing ledger unchanged)"
+echo 'PRISMA_DEPLOY_PATH=PASS (approved allow-list, exact reviewed ledger additions, existing ledger unchanged)'
 
 # 5. Zero drift: resulting database must equal this branch's schema.prisma.
 if ! prisma migrate diff --from-url "$url" --to-schema-datamodel "$repo/packages/database/prisma/schema.prisma" --exit-code > "$work/drift.txt" 2>&1; then
@@ -101,6 +109,11 @@ DO $$ BEGIN
       OR "nextAction" IS NOT NULL OR "decisionReason" IS NOT NULL OR "deferredContactAt" IS NOT NULL OR "clinicalReviewRequired")) THEN
     RAISE EXCEPTION 'migration fabricated coordination data on historical rows';
   END IF;
+  IF NOT EXISTS (SELECT 1 FROM leads WHERE id='rehearsal-chat-lead' AND "acquisitionCategory"='PENDING' AND status='CONVERTED' AND stage='CONVERTED') THEN RAISE EXCEPTION 'Unverified historical chat lead was not withheld or history changed'; END IF;
+  IF NOT EXISTS (SELECT 1 FROM leads WHERE id='rehearsal-manual-lead' AND "acquisitionCategory"='NEW_PATIENT') THEN RAISE EXCEPTION 'Manual acquisition record was not preserved'; END IF;
+  IF NOT EXISTS (SELECT 1 FROM leads WHERE id='recovery-verified' AND "acquisitionCategory"='NEW_PATIENT' AND status='CONVERTED') THEN RAISE EXCEPTION 'Verified acquisition not recovered'; END IF;
+  IF NOT EXISTS (SELECT 1 FROM leads WHERE id='recovery-existing' AND "acquisitionCategory"='PENDING') THEN RAISE EXCEPTION 'Existing patient incorrectly recovered'; END IF;
+  IF NOT EXISTS (SELECT 1 FROM audit_logs WHERE "resourceId"='recovery-verified' AND metadata LIKE '%historical_staff_verified_booking_and_new_registration%') THEN RAISE EXCEPTION 'Recovery audit missing'; END IF;
   IF (SELECT count(*) FROM treatment_follow_up_events) <> 0 THEN RAISE EXCEPTION 'migration fabricated history events'; END IF;
 END $$;
 SQL

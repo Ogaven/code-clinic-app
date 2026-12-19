@@ -39,13 +39,14 @@ type Card = { key: string; label: string; value: string; sub: string; icon: Luci
 
 function buildCards(b: Briefing): Card[] {
   const future = b.timeframe === 'future'
+  const incomplete = b.production.status === 'INCOMPLETE'
   const prodPct = b.goal.achievedPercent
   return [
     {
-      key: 'production', label: 'Approved production', icon: Stethoscope, accent: 'from-emerald-300 to-teal-400', section: 'production',
-      value: future ? '—' : shortUgx(b.production.approvedUGX),
-      sub: future ? 'Not delivered yet' : b.goal.businessUGX ? `${prodPct ?? 0}% of ${shortUgx(b.goal.businessUGX)} goal` : 'Completed and approved',
-      progress: future ? null : prodPct,
+      key: 'production', label: 'Completed treatment value', icon: Stethoscope, accent: 'from-emerald-300 to-teal-400', section: 'production',
+      value: future ? '—' : incomplete ? (b.production.approvedUGX > 0 ? shortUgx(b.production.approvedUGX) : 'Awaiting details') : shortUgx(b.production.approvedUGX),
+      sub: future ? 'Not delivered yet' : incomplete ? `${b.production.approvedUGX > 0 ? 'Recorded so far · ' : ''}${b.production.completedVisitsWithoutEntry} completed ${b.production.completedVisitsWithoutEntry === 1 ? 'visit needs' : 'visits need'} treatment details` : b.goal.businessUGX ? `${prodPct ?? 0}% of ${shortUgx(b.goal.businessUGX)} goal` : 'Completed and recorded',
+      progress: future || incomplete ? null : prodPct,
     },
     {
       key: 'scheduled', label: 'Scheduled treatment', icon: CalendarCheck, accent: 'from-sky-300 to-cyan-400', section: 'scheduling',
@@ -53,9 +54,9 @@ function buildCards(b: Briefing): Card[] {
       sub: `${b.patients.booked} ${b.patients.booked === 1 ? 'patient' : 'patients'} booked`,
     },
     {
-      key: 'open-time', label: b.timeframe === 'past' ? 'Unbooked time' : 'Open dentist time', icon: Clock, accent: 'from-amber-300 to-orange-400', section: 'scheduling',
-      value: hrs(b.timeframe === 'past' ? b.capacity.unusedMinutes : b.capacity.freeMinutesRemaining),
-      sub: b.capacity.utilisationPercent !== null ? `${b.capacity.utilisationPercent}% of time booked` : 'No schedule data',
+      key: 'open-time', label: b.capacity.sessionsFinished ? 'Clinic sessions' : b.timeframe === 'past' ? 'Unbooked time' : 'Open dentist time', icon: Clock, accent: 'from-amber-300 to-orange-400', section: 'scheduling',
+      value: b.capacity.sessionsFinished ? 'Finished' : hrs(b.timeframe === 'past' ? b.capacity.unusedMinutes : b.capacity.freeMinutesRemaining),
+      sub: b.capacity.utilisationPercent !== null ? `${b.capacity.utilisationPercent}% of available dentist time ${b.capacity.sessionsFinished ? 'was' : 'is'} booked` : 'No schedule data',
     },
     {
       key: 'unscheduled', label: 'Waiting to schedule', icon: CalendarClock, accent: 'from-fuchsia-300 to-violet-400', section: 'scheduling',
@@ -78,7 +79,7 @@ function buildCards(b: Briefing): Card[] {
       sub: b.satisfaction.responses ? `${b.satisfaction.responses} ${b.satisfaction.responses === 1 ? 'rating' : 'ratings'}` : 'No ratings in period',
     },
     {
-      key: 'collections', label: 'Collections', icon: Wallet, accent: 'from-yellow-200 to-amber-400', section: 'financial',
+      key: 'collections', label: 'Payments received', icon: Wallet, accent: 'from-yellow-200 to-amber-400', section: 'financial',
       value: b.collections.recorded ? shortUgx(b.collections.collectedUGX) : 'Not recorded',
       sub: b.collections.recorded ? `${shortUgx(b.collections.outstandingUGX)} outstanding` : 'Payments not captured in app',
     },
@@ -137,6 +138,7 @@ export default function ExecutiveBriefing({ firstName, compact = false, period: 
   const b = data[period]
   const cards = b ? buildCards(b) : []
 
+  const incomplete = b?.hero.kind === 'production' && b.production.status === 'INCOMPLETE'
   const heroValue = b?.hero.valueUGX ?? 0
   const heroGoal = b?.hero.goalUGX ?? null
   const heroPct = b?.hero.percentOfGoal ?? null
@@ -199,10 +201,17 @@ export default function ExecutiveBriefing({ firstName, compact = false, period: 
                 <div className="min-w-0">
                   <p className="text-[11px] font-bold uppercase tracking-[0.14em] text-cyan-200">{b.hero.label}</p>
                   <p className="mt-1 text-4xl font-black leading-none tracking-tight tabular-nums text-white drop-shadow-[0_2px_12px_rgba(34,211,238,0.35)] sm:text-5xl">
-                    <span className="mr-1.5 align-top text-lg font-bold text-white/70 sm:text-xl">UGX</span>{Math.round(heroValue).toLocaleString('en-US')}
+                    {incomplete && b.production.approvedUGX === 0 ? <span className="text-2xl sm:text-3xl">Awaiting treatment details</span> : <><span className="mr-1.5 align-top text-lg font-bold text-white/70 sm:text-xl">UGX</span>{Math.round(incomplete ? b.production.approvedUGX : heroValue).toLocaleString('en-US')}</>}
                   </p>
                 </div>
-                {heroGoal !== null && heroGoal > 0 && (
+                {incomplete && (
+                  <div className="min-w-0 flex-1 text-xs text-white/85">
+                    {b.production.approvedUGX !== 0 && <p className="font-semibold">Recorded so far</p>}
+                    <p>Goal progress cannot be confirmed until missing treatment details are resolved.</p>
+                    <Link href={sectionHref('production', period)} className="mt-1 inline-block font-semibold text-cyan-200 underline">Review treatment records →</Link>
+                  </div>
+                )}
+                {!incomplete && heroGoal !== null && heroGoal > 0 && heroPct !== null && (
                   <div className="min-w-[200px] flex-1 pb-1 sm:max-w-xs">
                     <div className="flex items-center justify-between text-[11px] font-semibold text-white/80">
                       <span className="inline-flex items-center gap-1"><Target size={12} aria-hidden /> Goal {fullUgx(heroGoal)}</span>
@@ -216,12 +225,12 @@ export default function ExecutiveBriefing({ firstName, compact = false, period: 
                     </p>
                   </div>
                 )}
-                {heroGoal === null && (
-                  <Link href={sectionHref('goals', period)} className="pb-1 text-xs font-semibold text-cyan-200 underline-offset-2 hover:underline">Set a production goal →</Link>
+                {!incomplete && heroGoal === null && (
+                  <Link href={sectionHref('goals', period)} className="pb-1 text-xs font-semibold text-cyan-200 underline-offset-2 hover:underline">Set a treatment value goal →</Link>
                 )}
               </div>
               {b.hero.kind === 'scheduled' && b.production.approvedUGX > 0 && (
-                <p className="mt-2 text-xs text-white/75">Approved production so far: <span className="font-semibold text-white">{fullUgx(b.production.approvedUGX)}</span>. Scheduled value is not counted as production until treatment is completed and approved.</p>
+                <p className="mt-2 text-xs text-white/75">Completed treatment value recorded so far: <span className="font-semibold text-white">{fullUgx(b.production.approvedUGX)}</span>. Booked treatment value is kept separate until treatment is actually completed.</p>
               )}
             </div>
           )}
@@ -269,7 +278,7 @@ export default function ExecutiveBriefing({ firstName, compact = false, period: 
           {showNotes && (
             <ul className="mt-2 space-y-1 rounded-xl bg-white/5 p-3 text-xs text-white/80 ring-1 ring-white/10">
               {b.notes.map(n => <li key={n}>• {n}</li>)}
-              <li>• Scheduled treatment is booked work. Approved production is completed treatment confirmed by a second administrator.</li>
+              <li>• Booked Treatment Value is planned work. Completed Treatment Value is treatment recorded as completed by the clinic.</li>
             </ul>
           )}
           {b.opportunities.length === 0

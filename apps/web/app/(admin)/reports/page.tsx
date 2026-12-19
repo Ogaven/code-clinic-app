@@ -11,7 +11,7 @@ const CLINICAL_REPORTS = [
     iconColor:   'text-blue-700 dark:text-blue-300',
     accentColor: '#1A237E',
     title:       'Admin Executive Report',
-    description: 'Professional weekly/monthly management brief covering appointments, patient flow, CRM leads, communications, treatment pipeline and recorded collections.',
+    description: 'Professional weekly/monthly management brief covering appointments, patient flow, enquiries, communications, treatment plans and recorded payments received.',
     cta:         'Preview & test',
   },
   {

@@ -89,7 +89,8 @@ const NAV: NavLink[] = [
     { label: 'Dashboard', href: '/receptionist/crm', permKey: 'leads' },
     { label: 'Treatment Pipeline', href: '/receptionist/treatment-pipeline', permKey: 'treatmentPipeline' },
     { label: 'Leads', href: '/receptionist/leads', permKey: 'leads', children: [
-      { label: 'Pipeline', href: '/receptionist/leads', permKey: 'leads' },
+      { label: 'Conversation classification', href: '/receptionist/leads/review', permKey: 'leads' },
+      { label: 'New patient pipeline', href: '/receptionist/leads', permKey: 'leads' },
       { label: 'Needs Attention', href: '/receptionist/crm/needs-attention', permKey: 'leads' },
       { label: 'Sources', href: '/receptionist/crm/sources', permKey: 'leads' },
       { label: 'Campaigns', href: '/receptionist/campaigns', permKey: 'campaigns' },
@@ -103,7 +104,7 @@ const NAV: NavLink[] = [
     // No Reviews here — GET/POST /crm-automation/review-config are both
     // adminOnly server-side, so a Receptionist nav entry would just 403.
     { label: 'Patient Engagement', href: '/receptionist/crm/recall', permKey: 'patients', children: [
-      { label: 'Recall', href: '/receptionist/crm/recall', permKey: 'patients' },
+      { label: 'Routine Check-ups', href: '/receptionist/crm/recall', permKey: 'patients' },
       { label: 'Treatment Follow-up', href: '/receptionist/crm/treatment-followup', permKey: 'patients' },
       { label: 'Treatment Scheduling', href: '/receptionist/crm/treatment-scheduling', permKey: 'patients' },
       { label: 'Waitlist', href: '/receptionist/waitlist', permKey: 'patients' },

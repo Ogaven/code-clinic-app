@@ -174,7 +174,7 @@ export default function ExecutiveReportPage() {
     <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
      <Card label="Appointment show-up" value={c.appointments.showRate+'%'} sub={fmt(c.appointments.attended)+' attended / '+fmt(c.appointments.scheduled)+' scheduled'}/>
      <Card label="Treatment acceptance" value={c.treatment.acceptanceRate+'%'} sub={fmt(c.treatment.accepted)+' accepted treatment plans'}/>
-     <Card label="Recorded collections" value={money(c.finance.collectedUGX)} sub="Clinic payment records only; QuickBooks not reconciled"/>
+     <Card label="Payments received" value={money(c.finance.collectedUGX)} sub="Clinic payment records only; QuickBooks not reconciled"/>
      <Card label="Unresolved treatment opportunity" value={money(c.treatment.moneyAtRiskUGX)} sub="Period-cohort money at risk; not guaranteed revenue"/>
     </div>
     <div className="mt-4 grid gap-3 lg:grid-cols-3">
@@ -188,7 +188,7 @@ export default function ExecutiveReportPage() {
     <Card label="Leads captured" value={c.crm.funnel.leadCount} sub={trend(cmp.leadsPct)}/>
     <Card label="Paying clients attributed" value={c.crm.funnel.payingClientCount} sub={trend(cmp.payingClientsPct)}/>
     <Card label="Attributed collected revenue" value={money(c.crm.attributedRevenue.collectedUGX)} sub="Cleanly linked to leads acquired in this period"/>
-    <Card label="Clinic collections recorded" value={money(c.finance.collectedUGX)} sub={c.finance.collectedUGX===0?'No Payment records in this period — not an estimate':trend(cmp.collectedRevenuePct)}/>
+    <Card label="Payments received" value={money(c.finance.collectedUGX)} sub={c.finance.collectedUGX===0?'No payment records in this period — not an estimate':trend(cmp.collectedRevenuePct)}/>
     <Card label="Patients seen" value={c.patients.patientsSeen} sub={trend(cmp.patientsSeenPct)}/>
     <Card label="Digital conversations" value={c.communications.conversations} sub={trend(cmp.conversationsPct)}/>
     <Card label="Treatment presented" value={money(c.treatment.presentedValueUGX)} sub={`${c.treatment.plansPresented} plans`}/>
@@ -262,7 +262,7 @@ export default function ExecutiveReportPage() {
 
    <Section title="Revenue & Financial Evidence" icon={Wallet}>
     <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-3 mb-4">
-     <Card label="Collections recorded" value={money(c.finance.collectedUGX)} sub="Payment records paid in this period"/>
+     <Card label="Payments received" value={money(c.finance.collectedUGX)} sub="Payment records paid in this period"/>
      <Card label="Paying patients" value={c.finance.payingPatients} sub="Distinct patients with positive recorded payments"/>
      <Card label="Invoices raised" value={money(c.finance.invoicedUGX)} sub="Non-cancelled invoices created this period"/>
      <Card label="Outstanding" value={money(c.finance.outstandingUGX)} sub="Balance on those period invoices"/>

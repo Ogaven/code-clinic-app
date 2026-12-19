@@ -1,3 +1,4 @@
+import { getChannelConsentStatus } from '../../crm-automation/consent-log.service'
 import { appointmentTemplateParams } from '../whatsapp/verified-templates'
 import { acceptedWhatsAppMessage } from '../whatsapp/delivery-status'
 import { sendWhatsAppMessage, sendWhatsAppTemplate } from '../whatsapp/whatsapp.service'
@@ -100,6 +101,7 @@ export async function sendAppointmentNotification(
       console.warn(`[Notification] Skipping '${type}' — patient ${p.firstName} ${p.lastName} has no phone number`)
       return
     }
+    if (!await getChannelConsentStatus(p.guardian?.phone ? p.guardianId! : appt.patientId, 'WHATSAPP')) return
     let templateWamid: string | undefined
     if (type === 'booked') {
       // Dedup: skip if a booking confirmation was already sent to this phone in the last 5 minutes.
@@ -125,7 +127,7 @@ export async function sendAppointmentNotification(
           false, undefined, intent)
         message = `WhatsApp booking confirmation sent for ${dayDate} at ${time}.`
       } else {
-        await sendWhatsAppMessage(recipientPhone, message, undefined, true, intent)
+        templateWamid = await sendWhatsAppMessage(recipientPhone, message, undefined, false, intent)
       }
     } else {
       // Dedup for rescheduled/cancelled: these go out freeform (not via a
@@ -149,7 +151,7 @@ export async function sendAppointmentNotification(
           return
         }
       }
-      await sendWhatsAppMessage(recipientPhone, message)
+      templateWamid = await sendWhatsAppMessage(recipientPhone, message, undefined, false)
     }
     const logTarget = recipientName
       ? `guardian ${recipientName} (${recipientPhone}) re: ${patientName}`
@@ -157,9 +159,11 @@ export async function sendAppointmentNotification(
     console.log(`[Notification] Sent '${type}' to ${logTarget}`)
 
     // Log to ai_messages so Sarah has full visibility of system-sent messages
+    if (p.guardian) return
     const conv = await prisma.aiConversation.findFirst({
       where: {
         phoneNumber: { in: phoneVariants(recipientPhone) },
+        patientId: appt.patientId,
         channel: 'WHATSAPP',
       },
       orderBy: { updatedAt: 'desc' },

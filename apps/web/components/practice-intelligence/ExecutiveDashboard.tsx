@@ -35,6 +35,7 @@ export function CompactBriefingCard({ data, period, loading, onPeriodChange, onR
   const [more, setMore] = useState(false)
   const pct = data?.hero.percentOfGoal ?? null
   const gap = data?.hero.gapUGX ?? null
+  const treatmentValueIncomplete = data?.hero.kind === 'production' && data.production.status === 'INCOMPLETE'
   return (
     <section aria-label="Briefing" className="pi-hero relative overflow-hidden rounded-3xl p-4 text-white shadow-[0_14px_40px_-22px_rgba(7,15,51,0.8)] ring-1 ring-white/10 sm:p-5">
       <div className="pointer-events-none absolute -right-16 -top-20 h-52 w-52 rounded-full bg-cyan-300/20 blur-3xl" aria-hidden />
@@ -64,13 +65,13 @@ export function CompactBriefingCard({ data, period, loading, onPeriodChange, onR
           </div>
           <div className="rounded-2xl bg-white/[0.08] p-3 ring-1 ring-white/15">
             <p className="text-[10.5px] font-bold uppercase tracking-[0.12em] text-cyan-200">{data.hero.label}</p>
-            <p className="mt-0.5 text-[26px] font-black leading-none tabular-nums"><span className="mr-1 text-sm font-bold text-white/70">UGX</span>{n(Math.round(data.hero.valueUGX))}</p>
-            {data.hero.goalUGX ? (
+            <p className="mt-0.5 text-[26px] font-black leading-none tabular-nums">{treatmentValueIncomplete && data.production.approvedUGX === 0 ? 'Awaiting treatment details' : <><span className="mr-1 text-sm font-bold text-white/70">UGX</span>{n(Math.round(data.hero.valueUGX))}</>}</p>
+            {data.hero.goalUGX && !treatmentValueIncomplete ? (
               <>
                 <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-white/15"><div className={cn('h-full rounded-full', (pct ?? 0) >= 100 ? 'bg-gradient-to-r from-emerald-300 to-lime-300' : 'bg-gradient-to-r from-cyan-300 to-sky-200')} style={{ width: `${Math.min(100, Math.max(2, pct ?? 0))}%` }} /></div>
-                <p className="mt-1 flex justify-between text-[11px] text-white/80"><span>{pct ?? 0}% of {ugx(data.hero.goalUGX)}</span><span className={cn('font-semibold', gap !== null && gap > 0 ? 'text-amber-200' : 'text-emerald-200')}>{gap === null ? '' : gap > 0 ? `${compactUgx(gap)} to go` : `${compactUgx(-gap)} above`}</span></p>
+                <p className="mt-1 flex justify-between text-[11px] text-white/80"><span>{pct ?? 0}% of {ugx(data.hero.goalUGX)}</span><span className={cn('font-semibold', gap !== null && gap > 0 ? 'text-amber-200' : 'text-emerald-200')}>{gap === null ? '' : gap > 0 ? `${compactUgx(gap)} ${data.hero.kind === 'scheduled' ? 'more to book' : 'to go'}` : `${compactUgx(-gap)} above`}</span></p>
               </>
-            ) : <p className="mt-1 text-[11px] text-white/70">No goal set for this period</p>}
+            ) : <p className="mt-1 text-[11px] text-white/70">{treatmentValueIncomplete ? `${data.production.approvedUGX > 0 ? 'Recorded so far. ' : ''}Goal progress will be available after ${data.production.pendingCount + data.production.completedVisitsWithoutEntry} treatment record${data.production.pendingCount + data.production.completedVisitsWithoutEntry === 1 ? '' : 's'} ${data.production.pendingCount + data.production.completedVisitsWithoutEntry === 1 ? 'is' : 'are'} completed.` : 'No goal set for this period'}</p>}
           </div>
         </div>
       )}
@@ -149,6 +150,8 @@ export function ExecutiveAnalytics({ data, onOpen }: { data: Briefing; onOpen: O
   const open = past ? b.capacity.unusedMinutes : b.capacity.freeMinutesRemaining
   const booked = Math.max(0, b.capacity.availableMinutes - b.capacity.unusedMinutes)
   const goal = b.goal.businessUGX
+  const incomplete = b.production.status === 'INCOMPLETE'
+  const sessionsFinished = period === 'today' && b.capacity.sessionsFinished
   const go = (s: string) => () => onOpen(s, period)
 
   const timeData = [
@@ -169,42 +172,47 @@ export function ExecutiveAnalytics({ data, onOpen }: { data: Briefing; onOpen: O
   return (
     <div className="space-y-4">
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-5">
-        <KpiCard label="Approved production" icon={Stethoscope} gradient="from-emerald-400 to-teal-500" onClick={go('production')}
-          value={future ? '—' : compactUgx(b.production.approvedUGX)}
-          sub={future ? 'Not delivered yet' : goal ? `${b.goal.achievedPercent ?? 0}% of ${compactUgx(goal)} goal` : 'Completed and approved'}
-          progress={future ? null : b.goal.achievedPercent} badge={future ? undefined : PRODUCTION_BADGE[b.production.status ?? '']} />
-        <KpiCard label="Scheduled treatment" icon={CalendarCheck} gradient="from-sky-400 to-blue-600" onClick={go('scheduling')}
-          value={compactUgx(b.scheduled.totalUGX)} sub={<>Booked work, not yet production{b.scheduled.unpricedVisits ? ` · ${b.scheduled.unpricedVisits} unpriced` : ''}</>} />
+        <KpiCard label="Value of completed treatments" icon={Stethoscope} gradient="from-emerald-400 to-teal-500" onClick={go('production')}
+          value={future ? '—' : incomplete && b.production.approvedUGX === 0 ? 'Awaiting details' : compactUgx(b.production.approvedUGX)}
+          sub={future ? 'Not delivered yet' : incomplete ? `${b.production.approvedUGX > 0 ? 'Recorded so far · ' : ''}${b.production.completedVisitsWithoutEntry} completed ${b.production.completedVisitsWithoutEntry === 1 ? 'visit needs' : 'visits need'} treatment details` : goal ? `${b.goal.achievedPercent ?? 0}% of ${compactUgx(goal)} goal` : 'Completed and recorded'}
+          progress={future || incomplete ? null : b.goal.achievedPercent} badge={future ? undefined : PRODUCTION_BADGE[b.production.status ?? '']} />
+        <KpiCard label="Value of booked treatments" icon={CalendarCheck} gradient="from-sky-400 to-blue-600" onClick={go('scheduling')}
+          value={compactUgx(b.scheduled.totalUGX)} sub={<>Expected treatment value{b.scheduled.unpricedVisits ? ` · ${b.scheduled.unpricedVisits} unpriced` : ''}</>} />
         <KpiCard label="Goal outlook" icon={Target} gradient="from-indigo-500 to-violet-500" onClick={go('goals')}
-          value={goal ? `${b.goal.projectedPercent ?? 0}%` : '—'}
-          sub={goal ? <>Projected if every booked visit goes ahead ({compactUgx(b.goal.projectedUGX)} of {compactUgx(goal)})</> : 'Set a goal in Business Goals'}
-          progress={goal ? b.goal.projectedPercent : null} />
+          value={incomplete ? 'Waiting for details' : goal ? `${b.goal.projectedPercent ?? 0}%` : '—'}
+          sub={incomplete ? 'Complete the listed treatment records before comparing with the goal' : goal ? <>Projected if every booked visit goes ahead ({compactUgx(b.goal.projectedUGX)} of {compactUgx(goal)})</> : 'Set a goal in Business Goals'}
+          progress={goal && !incomplete ? b.goal.projectedPercent : null} />
         <KpiCard label="Patients" icon={Users} gradient="from-cyan-400 to-sky-500" onClick={go('performance')}
           value={n(b.patients.booked)} sub={<>{n(appts)} {appts === 1 ? 'appointment' : 'appointments'} · {n(b.patients.newPatients)} new {b.patients.newPatients === 1 ? 'patient' : 'patients'}</>} />
         <KpiCard label="Attendance" icon={UserCheck} gradient="from-teal-400 to-emerald-500" onClick={go('performance')}
           value={b.attendance.ratePercent === null ? '—' : `${b.attendance.ratePercent}%`}
           sub={denominator ? <>{b.attendance.attended} attended of {denominator} resolved visits{b.attendance.unresolved ? ` · ${b.attendance.unresolved} awaiting outcome` : ''}</> : 'No visits resolved yet'}
           progress={b.attendance.ratePercent} />
-        <KpiCard label={past ? 'Unbooked dentist time' : 'Open dentist time'} icon={Clock} gradient="from-amber-400 to-orange-500" onClick={go('scheduling')}
-          value={hrs(open)} sub={b.capacity.utilisationPercent !== null ? <>{b.capacity.utilisationPercent}% of {hrs(b.capacity.availableMinutes)} available is booked</> : 'No schedule data'} />
+        <KpiCard label={sessionsFinished ? 'Clinic sessions' : past ? 'Unbooked dentist time' : 'Open dentist time'} icon={Clock} gradient="from-amber-400 to-orange-500" onClick={go('scheduling')}
+          value={sessionsFinished ? 'Finished' : hrs(open)} sub={b.capacity.utilisationPercent !== null ? sessionsFinished ? <>{b.capacity.utilisationPercent}% of available dentist time was booked · {hrs(b.capacity.unusedMinutes)} was unbooked</> : <>{b.capacity.utilisationPercent}% of {hrs(b.capacity.availableMinutes)} available is booked</> : 'No schedule data'} />
         <KpiCard label="Ready to schedule" icon={CalendarClock} gradient="from-green-400 to-emerald-600" onClick={go('scheduling')}
-          value={n(b.unscheduled.acceptedCount)} sub={<>Accepted treatment with no appointment · {compactUgx(b.unscheduled.acceptedUGX)}</>} />
+          value={n(b.unscheduled.acceptedCount)} sub={<>{n(b.unscheduled.acceptedPatientCount)} unique patients · {compactUgx(b.unscheduled.acceptedUGX)}</>} />
         <KpiCard label="Awaiting decision" icon={Hourglass} gradient="from-violet-500 to-fuchsia-500" onClick={go('actions')}
-          value={n(b.unscheduled.plannedCount)} sub={<>Presented plans · {compactUgx(b.unscheduled.plannedUGX)}{b.unscheduled.onHoldCount ? ` · ${b.unscheduled.onHoldCount} with agreed later date` : ''}</>} />
+          value={n(b.unscheduled.plannedCount)} sub={<>{n(b.unscheduled.plannedPatientCount)} unique patients · {compactUgx(b.unscheduled.plannedUGX)}{b.unscheduled.onHoldCount ? ` · ${b.unscheduled.onHoldCount} with agreed later date` : ''}</>} />
         <KpiCard label="Patient satisfaction" icon={HeartHandshake} gradient="from-rose-400 to-pink-500" onClick={go('experience')}
           value={b.satisfaction.averageRating === null ? '—' : `${b.satisfaction.averageRating.toFixed(1)}/5`}
           sub={b.satisfaction.responses ? <>{b.satisfaction.responses} ratings{b.satisfaction.lowRatings ? ` · ${b.satisfaction.lowRatings} at 3 or below` : ''}</> : 'No ratings in this period'} />
-        <KpiCard label="Collections" icon={Wallet} gradient="from-yellow-400 to-amber-500" onClick={go('financial')}
+        <KpiCard label="Payments received" icon={Wallet} gradient="from-yellow-400 to-amber-500" onClick={go('financial')}
           value={b.collections.recorded ? compactUgx(b.collections.collectedUGX) : 'Not recorded'}
           sub={b.collections.recorded ? <>{compactUgx(b.collections.outstandingUGX)} outstanding on invoices</> : 'Payments are not captured in Code Clinic yet'} />
       </div>
 
       <div className="grid gap-4 xl:grid-cols-3">
         <ChartCard title="Progress towards the goal" icon={Gauge} className="xl:col-span-2" action={<button type="button" onClick={go('goals')} className="text-xs font-semibold text-cyan-700 dark:text-cyan-300">Business Goals →</button>}>
-          {goal ? (
+          {goal && incomplete ? (
+            <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-100">
+              <p className="font-bold">Goal progress is waiting for complete treatment details</p>
+              <p className="mt-1 text-xs">{b.production.completedVisitsWithoutEntry} completed visits still need treatment recorded. The recorded value is shown for reference, but Code Clinic will not declare a shortfall or missed goal until those records are complete.</p>
+            </div>
+          ) : goal ? (
             <div className="space-y-4">
               <Segmented parts={[
-                { label: 'Approved production', value: b.production.approvedUGX, className: 'bg-gradient-to-r from-emerald-400 to-teal-500' },
+                { label: 'Value of completed treatments', value: b.production.approvedUGX, className: 'bg-gradient-to-r from-emerald-400 to-teal-500' },
                 { label: 'Scheduled still ahead', value: b.scheduled.aheadUGX, className: 'bg-gradient-to-r from-sky-300 to-sky-500' },
                 { label: 'Gap to goal', value: Math.max(0, goal - b.goal.projectedUGX), className: 'bg-gray-300 dark:bg-white/20' },
               ]} />
@@ -223,9 +231,9 @@ export function ExecutiveAnalytics({ data, onOpen }: { data: Briefing; onOpen: O
                   </ResponsiveContainer>
                 </div>
               )}
-              <p className="text-[11px] text-gray-500 dark:text-slate-400">The period goal is the sum of each day's goal in force on that day. Only approved production counts towards it; scheduled treatment is shown as a forecast.</p>
+              <p className="text-[11px] text-gray-500 dark:text-slate-400">The period goal is the sum of each day's goal in force on that day. Only completed treatment value counts towards it; scheduled treatment is shown as a forecast.</p>
             </div>
-          ) : <p className="text-sm text-gray-600 dark:text-slate-300">No production goal is configured. <button type="button" onClick={go('goals')} className="font-semibold text-cyan-700 dark:text-cyan-300">Set Business Goals →</button></p>}
+          ) : <p className="text-sm text-gray-600 dark:text-slate-300">No treatment value goal is configured. <button type="button" onClick={go('goals')} className="font-semibold text-cyan-700 dark:text-cyan-300">Set Business Goals →</button></p>}
         </ChartCard>
 
         <ChartCard title="Dentist time" icon={Clock}>
@@ -249,7 +257,7 @@ export function ExecutiveAnalytics({ data, onOpen }: { data: Briefing; onOpen: O
           <p className="mt-1 text-[11px] text-gray-500 dark:text-slate-400">Booked time is diary time. Measured treatment time is in Dentist Performance.</p>
         </ChartCard>
 
-        <ChartCard title="Treatment waiting to be scheduled" icon={HandCoins} className="xl:col-span-2" action={<button type="button" onClick={go('scheduling')} className="text-xs font-semibold text-cyan-700 dark:text-cyan-300">Smart Scheduling →</button>}>
+        <ChartCard title="Treatment plans waiting for the next step" icon={HandCoins} className="xl:col-span-2" action={<button type="button" onClick={go('scheduling')} className="text-xs font-semibold text-cyan-700 dark:text-cyan-300">Smart Scheduling →</button>}>
           <div className="h-44">
             <ResponsiveContainer>
               <BarChart data={pipeline} layout="vertical" margin={{ top: 0, right: 16, left: 0, bottom: 0 }}>
@@ -303,9 +311,10 @@ export function ExecutiveAnalytics({ data, onOpen }: { data: Briefing; onOpen: O
       {b.notes.length > 0 && (
         <details className="rounded-2xl border border-gray-100 bg-white p-4 text-xs text-gray-600 shadow-sm dark:border-white/10 dark:bg-white/[0.04] dark:text-slate-300">
           <summary className="flex cursor-pointer items-center gap-1.5 font-semibold text-gray-800 dark:text-white"><Info size={13} />About these figures</summary>
-          <ul className="mt-2 space-y-1">{b.notes.map(x => <li key={x}>• {x}</li>)}<li>• Scheduled treatment is booked work. Approved production is completed treatment confirmed by a second administrator.</li></ul>
+          <ul className="mt-2 space-y-1">{b.notes.map(x => <li key={x}>• {x}</li>)}<li>• Scheduled treatment is booked work. Completed treatment values come from completed treatment records.</li></ul>
         </details>
       )}
     </div>
   )
 }
+

@@ -1,3 +1,5 @@
+import { correctCompletedTreatment, TreatmentCorrectionError } from '../services/correct-completed-treatment'
+import { recordCompletedTreatment } from '../services/record-completed-treatment'
 import { trackProviderUsage } from '../lib/track-provider-usage'
 import { Router } from 'express'
 import { requireAuth } from '../middleware/auth'
@@ -183,6 +185,7 @@ router.get('/patients/:id/treatment-plans', requireAuth, async (req, res) => {
 router.post('/patients/:id/treatment-plans', requireAuth, doctorOrAdmin, async (req, res) => {
   try {
     const { serviceId, toothNumber, quantity, costPerUnit, discount, notes, status } = req.body
+    if (status === 'Completed') return res.status(400).json({ error: 'Create the treatment first, then mark the performed treatment complete.' })
     const doctorId = req.user!.role === 'DOCTOR'
       ? await authenticatedDoctorId(prisma, req.user!)
       : (req.body.doctorId || null)
@@ -231,37 +234,96 @@ router.post('/patients/:id/treatment-plans', requireAuth, doctorOrAdmin, async (
 router.put('/patients/:id/treatment-plans/:planId', requireAuth, doctorOrAdmin, async (req, res) => {
   try {
     const doctorId = await authenticatedDoctorId(prisma, req.user!)
+    if (req.user!.role === 'DOCTOR' && !doctorId) return res.status(403).json({ error: 'Dentist record not found' })
     const existing = await prisma.treatmentPlan.findFirst({ where: { id: req.params.planId, patientId: req.params.id, ...(doctorId ? { doctorId } : {}) } })
     if (!existing) { res.status(404).json({ error: 'Treatment plan not found' }); return }
     const { serviceId, toothNumber, quantity, costPerUnit, discount, notes, status } = req.body
+    if (req.body.expectedUpdatedAt && new Date(req.body.expectedUpdatedAt).getTime() !== existing.updatedAt.getTime()) {
+      return res.status(409).json({ error: 'Treatment changed. Reload before saving.' })
+    }
     const { data: followUpData, error: followUpError } = parseFollowUpFields(req.body)
     if (followUpError) { res.status(400).json({ error: followUpError }); return }
-    if (followUpData.followUpAt && await requiresHistoricalTreatmentReview(prisma, existing)) {
+    if (status !== 'Cancelled' && followUpData.followUpAt && await requiresHistoricalTreatmentReview(prisma, existing)) {
       res.status(409).json({ error: 'An assigned dentist must review this historical treatment before reactivation' }); return
     }
-    if (followUpData.followUpAt && (NON_ACTIONABLE_STATUSES.includes(status || existing.status) ||
+    if (status !== 'Cancelled' && followUpData.followUpAt && (NON_ACTIONABLE_STATUSES.includes(status || existing.status) ||
       existing.clinicalReviewRequired || existing.patientDecision === 'Declined' || existing.patientDecision === 'Deferred')) {
       res.status(409).json({ error: 'This treatment is not eligible for routine follow-up scheduling' }); return
     }
-    const plan = await prisma.treatmentPlan.update({
-      where: { id: req.params.planId, updatedAt: existing.updatedAt },
-      data: {
-        serviceId: serviceId || null,
-        toothNumber: toothNumber || null,
-        quantity: Number(quantity) || 1,
-        costPerUnit: Number(costPerUnit) || 0,
-        discount: Number(discount) || 0,
-        notes,
-        status,
-        ...followUpData,
-      },
-    })
-    if (status === 'Completed') {
+    const changes = {
+      serviceId: serviceId === undefined ? existing.serviceId : serviceId || null,
+      toothNumber: toothNumber === undefined ? existing.toothNumber : toothNumber || null,
+      quantity: quantity === undefined ? existing.quantity : Number(quantity),
+      costPerUnit: costPerUnit === undefined ? existing.costPerUnit : Number(costPerUnit),
+      discount: discount === undefined ? existing.discount : Number(discount),
+      notes,
+      status,
+      ...followUpData,
+    }
+    const value = changes.quantity * changes.costPerUnit - changes.discount
+    if (status && !['Planned', 'In Progress', 'Completed', 'On Hold', 'Declined', 'Cancelled'].includes(status)) {
+      return res.status(400).json({ error: 'Choose a valid treatment status.' })
+    }
+    if (!Number.isSafeInteger(changes.quantity) || changes.quantity < 1 || changes.quantity > 2147483647 ||
+      !Number.isSafeInteger(changes.costPerUnit) || changes.costPerUnit < 0 || changes.costPerUnit > 2147483647 ||
+      !Number.isSafeInteger(changes.discount) || changes.discount < 0 || changes.discount > 2147483647 ||
+      !Number.isSafeInteger(value) || value < 0 || value > 2147483647) {
+      return res.status(400).json({ error: 'Enter a valid quantity, price and discount.' })
+    }
+    if (req.user!.role === 'DOCTOR' && 'doctorId' in followUpData && followUpData.doctorId !== existing.doctorId) {
+      return res.status(403).json({ error: 'You cannot change the assigned dentist.' })
+    }
+    const nowCompleting = status === 'Completed' && existing.status !== 'Completed'
+    const removing = existing.status === 'Completed' && status === 'Cancelled'
+    if (existing.status === 'Completed' && (
+      (status && status !== 'Completed' && !removing) ||
+      ('doctorId' in followUpData && followUpData.doctorId !== existing.doctorId)
+    )) {
+      return res.status(409).json({ error: 'To undo a mistaken completion, remove the treatment from this plan and add it again if needed. The treating dentist cannot be changed after completion.' })
+    }
+    if (existing.status === 'Cancelled' && await prisma.clinicalProductionEntry.findFirst({
+      where: { kind: 'DELIVERY', OR: [{ treatmentPlanId: existing.id }, { appointment: { treatmentPlanId: existing.id } }] }, select: { id: true },
+    })) {
+      return res.status(409).json({ error: 'This removed treatment is kept for your records. Add a new treatment if needed.' })
+    }
+    const update = { where: { id: req.params.planId, updatedAt: existing.updatedAt }, data: changes }
+    let plan
+    if (existing.status === 'Completed' && (removing || changes.quantity !== existing.quantity ||
+      changes.costPerUnit !== existing.costPerUnit || changes.discount !== existing.discount ||
+      changes.serviceId !== existing.serviceId || changes.toothNumber !== existing.toothNumber)) {
+      if (removing) {
+        // Keep the original clinical details and clear the inactive follow-up.
+        plan = await correctCompletedTreatment(existing, { ...update, data: {
+          status: 'Cancelled', followUpAt: null, followUpReason: null, followUpNote: null,
+        } }, 0, req.user!.id, true)
+      } else {
+        const oldValue = existing.quantity * existing.costPerUnit - existing.discount
+        if (value === 0 && oldValue !== 0) return res.status(400).json({ error: 'A completed treatment must have a positive value. If it was entered by mistake, remove it instead.' })
+        plan = await correctCompletedTreatment(existing, update, value === oldValue ? null : value, req.user!.id)
+      }
+    } else if (nowCompleting) {
+      if (!existing.doctorId || !Number.isSafeInteger(changes.quantity) || changes.quantity < 1 ||
+        !Number.isSafeInteger(changes.costPerUnit) || changes.costPerUnit < 1 ||
+        !Number.isSafeInteger(changes.discount) || changes.discount < 0 ||
+        !Number.isSafeInteger(value) || value <= 0 || value > 2147483647) {
+        return res.status(400).json({ error: 'Please confirm the treating dentist and agreed treatment price, quantity and discount before recording completion.' })
+      }
+      if ('doctorId' in followUpData && followUpData.doctorId !== existing.doctorId) {
+        return res.status(400).json({ error: 'Confirm the treating dentist before marking the treatment complete.' })
+      }
+      const result = await recordCompletedTreatment(existing, update, value, req.user!.id)
+      if (!result) return res.status(409).json({ error: 'An existing treatment record may cover this treatment. Check Completed Treatment Records before completing it again.' })
+      plan = result
+    } else {
+      plan = await prisma.treatmentPlan.update(update)
+    }
+    if (nowCompleting) {
       await logActivity(req.params.id, req.user!.id, `${req.user!.firstName} ${req.user!.lastName}`, `Treatment completed: ${toothNumber || 'General'}`)
     }
     logAudit({ userId: req.user!.id, actionType: 'UPDATE', entityType: 'TREATMENT_PLAN', entityId: plan.id, entityName: `${toothNumber || 'General'} — patient ${req.params.id}`, notes: status, req })
     res.json(plan)
   } catch (e) {
+    if (e instanceof TreatmentCorrectionError) return res.status(409).json({ error: e.message })
     if ((e as { code?: string })?.code === 'P2025') {
       res.status(409).json({ error: 'Treatment plan changed. Reload before saving.' }); return
     }
@@ -273,12 +335,22 @@ router.put('/patients/:id/treatment-plans/:planId', requireAuth, doctorOrAdmin, 
 router.delete('/patients/:id/treatment-plans/:planId', requireAuth, doctorOrAdmin, async (req, res) => {
   try {
     const doctorId = await authenticatedDoctorId(prisma, req.user!)
-    const result = await prisma.treatmentPlan.deleteMany({ where: { id: req.params.planId, patientId: req.params.id, ...(doctorId ? { doctorId } : {}) } })
-    if (result.count !== 1) { res.status(404).json({ error: 'Treatment plan not found' }); return }
-    logAudit({ userId: req.user!.id, actionType: 'DELETE', entityType: 'TREATMENT_PLAN', entityId: req.params.planId, entityName: `patient ${req.params.id}`, severity: 'WARNING', req })
-    res.json({ message: 'Deleted' })
+    if (req.user!.role === 'DOCTOR' && !doctorId) return res.status(403).json({ error: 'Dentist record not found' })
+    const existing = await prisma.treatmentPlan.findFirst({ where: { id: req.params.planId, patientId: req.params.id, ...(doctorId ? { doctorId } : {}) } })
+    if (!existing) return res.status(404).json({ error: 'Treatment plan not found' })
+    if (existing.status !== 'Cancelled' && req.body?.expectedUpdatedAt &&
+        new Date(req.body.expectedUpdatedAt).getTime() !== existing.updatedAt.getTime()) {
+      return res.status(409).json({ error: 'Treatment changed. Reload before removing.' })
+    }
+    const plan = await correctCompletedTreatment(existing, {
+      where: { id: existing.id, updatedAt: existing.updatedAt },
+      data: { status: 'Cancelled', followUpAt: null, followUpReason: null, followUpNote: null },
+    }, 0, req.user!.id, true)
+    res.json({ message: 'Treatment removed. History retained.', plan })
   } catch (e) {
-    res.status(500).json({ error: 'Failed to delete treatment plan' })
+    if (e instanceof TreatmentCorrectionError) return res.status(409).json({ error: e.message })
+    if ((e as { code?: string })?.code === 'P2025') return res.status(409).json({ error: 'Treatment changed. Reload before removing.' })
+    res.status(500).json({ error: 'Could not remove treatment. Please try again.' })
   }
 })
 
@@ -705,7 +777,7 @@ router.get('/analytics/patient-journey', requireAuth, async (req, res) => {
     const completed = new Set(plans.filter(p => p.status === 'Completed').map(p => p.patientId)).size
 
     res.json({
-      leads: await prisma.lead.count(),
+      leads: await prisma.lead.count({where:{acquisitionCategory:'NEW_PATIENT'}}),
       newPatients,
       returning,
       activeTreatment,
@@ -1051,3 +1123,4 @@ router.get('/analytics/dashboard/trend', requireAuth, async (_req, res) => {
 })
 
 export default router
+

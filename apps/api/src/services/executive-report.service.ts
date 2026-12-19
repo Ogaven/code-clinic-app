@@ -47,7 +47,7 @@ async function snapshot(start: Date, end: Date) {
     getAppointmentStatusBreakdown({ start, end }),
     getPatientActivitySummary({ start, end }),
     prisma.appointment.findMany({ where: { startAt: range }, select: { patientId: true, arrivedAt: true, withProviderAt: true, departedAt: true } }),
-    prisma.lead.findMany({ where: { createdAt: range }, select: { source: true, firstHumanReplyAt: true, createdAt: true } }),
+    prisma.lead.findMany({ where: { acquisitionCategory: 'NEW_PATIENT', createdAt: range }, select: { source: true, firstHumanReplyAt: true, createdAt: true } }),
     prisma.aiConversation.findMany({ where: { createdAt: range }, select: { id: true, channel: true, agentEnabled: true } }),
     prisma.aiMessage.findMany({ where: { createdAt: range }, select: { role: true, status: true, createdAt: true, conversation: { select: { channel: true } } } }),
     prisma.treatmentPlan.findMany({ where: { createdAt: range }, select: { status: true, costPerUnit: true, quantity: true, discount: true, followUpAt: true, appointments: { select: { status: true, createdAt: true } } } }),

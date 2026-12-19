@@ -1,5 +1,7 @@
 'use client'
 
+import { buildPatientProfileUpdate, patientSaveError } from '@/components/patients/patient-profile-save'
+
 import { useEffect, useState, useRef, useCallback } from 'react'
 import { useParams, useRouter, useSearchParams } from 'next/navigation'
 import {
@@ -660,6 +662,7 @@ function TreatmentPlanTab({ patientId, token, userRole }: { patientId: string; t
   const [showAdd, setShowAdd] = useState(false)
   const [appointments, setAppointments] = useState<any[]>([])
   const [addError, setAddError] = useState<string | null>(null)
+  const [treatmentError, setTreatmentError] = useState<string | null>(null)
   const emptyForm = { serviceId: '', toothNumber: '', quantity: 1, costPerUnit: 0, discount: 0, notes: '', status: 'Planned', doctorId: '', followUpAt: '', followUpReason: '' }
   const [form, setForm] = useState(emptyForm)
   const [editingId, setEditingId] = useState<string | null>(null)
@@ -701,19 +704,37 @@ function TreatmentPlanTab({ patientId, token, userRole }: { patientId: string; t
   const handleStatusChange = async (planId: string, status: string) => {
     const plan = plans.find(p => p.id === planId)
     if (!plan) return
-    await fetch(`/api-proxy/clinical/patients/${patientId}/treatment-plans/${planId}`, {
-      method: 'PUT', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-      body: JSON.stringify({ ...plan, status }),
-    })
-    setPlans(prev => prev.map(p => p.id === planId ? { ...p, status } : p))
+    if (plan.status === 'Completed' && status === 'Cancelled') { await handleDelete(planId); return }
+    setTreatmentError(null)
+    try {
+      const res = await fetch(`/api-proxy/clinical/patients/${patientId}/treatment-plans/${planId}`, {
+        method: 'PUT', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ ...plan, status, expectedUpdatedAt: plan.updatedAt }),
+      })
+      const result = await res.json().catch(() => null)
+      if (!res.ok) { setTreatmentError(result?.error || 'Treatment was not updated. Please try again.'); return }
+      setPlans(prev => prev.map(p => p.id === planId ? result : p))
+    } catch { setTreatmentError('Treatment was not updated. Check your connection and try again.') }
   }
 
   const handleDelete = async (planId: string) => {
-    if (!confirm('Remove this treatment?')) return
-    await fetch(`/api-proxy/clinical/patients/${patientId}/treatment-plans/${planId}`, {
-      method: 'DELETE', headers: { Authorization: `Bearer ${token}` },
-    })
-    setPlans(prev => prev.filter(p => p.id !== planId))
+    const plan = plans.find(p => p.id === planId)
+    if (!plan) return
+    const message = plan.status === 'Completed'
+      ? 'Remove this completed treatment entered by mistake? Its recorded treatment value will be reversed. Existing invoices and payments will not change.'
+      : 'Remove this treatment from the active plan? It will remain in the patient history.'
+    if (!confirm(message)) return
+    setTreatmentError(null)
+    try {
+      const res = await fetch(`/api-proxy/clinical/patients/${patientId}/treatment-plans/${planId}`, {
+        method: 'DELETE', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ expectedUpdatedAt: plan.updatedAt }),
+      })
+      const result = await res.json().catch(() => null)
+      if (!res.ok) { setTreatmentError(result?.error || 'Treatment could not be removed.'); return }
+      if (result?.plan) setPlans(prev => prev.map(p => p.id === planId ? result.plan : p))
+      else setPlans(prev => prev.filter(p => p.id !== planId))
+    } catch { setTreatmentError('Treatment could not be removed. Check your connection and try again.') }
   }
 
   function handleStartEdit(p: any) {
@@ -722,21 +743,26 @@ function TreatmentPlanTab({ patientId, token, userRole }: { patientId: string; t
     setEditForm({
       serviceId: p.serviceId || '', toothNumber: p.toothNumber || '', quantity: p.quantity || 1,
       costPerUnit: p.costPerUnit || 0, discount: p.discount || 0, notes: p.notes || '', status: p.status || 'Planned',
-      doctorId: p.doctorId || '', followUpAt: p.followUpAt ? String(p.followUpAt).slice(0, 10) : '', followUpReason: p.followUpReason || '',
+      doctorId: p.doctorId || '', followUpAt: p.status !== 'Completed' && p.followUpAt ? String(p.followUpAt).slice(0, 10) : '', followUpReason: p.followUpReason || '',
     })
   }
 
   async function handleSaveEdit() {
     if (!editingId) return
+    setTreatmentError(null)
+    const original = plans.find(p => p.id === editingId)
+    if (original?.status === 'Completed' && editForm.status === 'Cancelled') {
+      await handleDelete(editingId); setEditingId(null); return
+    }
     try {
       const res = await fetch(`/api-proxy/clinical/patients/${patientId}/treatment-plans/${editingId}`, {
         method: 'PUT', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-        body: JSON.stringify(editForm),
+        body: JSON.stringify({ ...editForm, expectedUpdatedAt: original?.updatedAt }),
       })
-      if (!res.ok) return
-      const updated = await res.json()
-      setPlans(prev => prev.map(p => p.id === editingId ? updated : p))
-    } catch { return }
+      const result = await res.json().catch(() => null)
+      if (!res.ok) { setTreatmentError(result?.error || 'Treatment changes were not saved.'); return }
+      setPlans(prev => prev.map(p => p.id === editingId ? result : p))
+    } catch { setTreatmentError('Treatment changes were not saved. Check your connection and try again.'); return }
     setEditingId(null)
   }
 
@@ -746,9 +772,9 @@ function TreatmentPlanTab({ patientId, token, userRole }: { patientId: string; t
     try {
       const res = await fetch(`/api-proxy/clinical/patients/${patientId}/treatment-plans/${planId}`, {
         method: 'PUT', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-        body: JSON.stringify({ ...plan, notes: noteEditValue }),
+        body: JSON.stringify({ notes: noteEditValue, expectedUpdatedAt: plan.updatedAt }),
       })
-      if (!res.ok) return
+      if (!res.ok) { const data = await res.json().catch(() => null); setTreatmentError(data?.error || 'Note could not be saved.'); return }
       const updated = await res.json()
       setPlans(prev => prev.map(p => p.id === planId ? updated : p))
     } catch { return }
@@ -766,7 +792,9 @@ function TreatmentPlanTab({ patientId, token, userRole }: { patientId: string; t
 
   return (
     <div className="space-y-4">
-      <div className="flex justify-end">
+      {treatmentError && <div role="alert" className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">{treatmentError}</div>}
+      <div className="flex items-center justify-between gap-3">
+        <p className="text-xs text-slate-500 dark:text-slate-400">Edit completed treatments here. Changes to recorded treatment value are applied automatically; invoices and payments are separate.</p>
         <button onClick={() => setShowAdd(true)} className="flex items-center gap-2 px-4 py-2 text-sm font-medium text-white bg-blue-600 rounded-lg hover:bg-blue-700">
           <Plus size={14} /> Add Treatment
         </button>
@@ -860,7 +888,7 @@ function TreatmentPlanTab({ patientId, token, userRole }: { patientId: string; t
             <tbody>
               {plans.map(p => {
                 const svc = services.find(s => s.id === p.serviceId)
-                const total = p.costPerUnit * p.quantity - p.discount
+                const total = p.status === 'Cancelled' ? 0 : p.costPerUnit * p.quantity - p.discount
                 const isEditing = editingId === p.id
                 const editTotal = editForm.costPerUnit * editForm.quantity - editForm.discount
                 if (isEditing) {
@@ -879,7 +907,7 @@ function TreatmentPlanTab({ patientId, token, userRole }: { patientId: string; t
                         </select>
                       </td>
                       <td className="px-3 py-2">
-                        <select value={editForm.status} onChange={e => setEditForm(f => ({ ...f, status: e.target.value }))}
+                        <select value={editForm.status} disabled={p.status === 'Completed'} onChange={e => setEditForm(f => ({ ...f, status: e.target.value }))}
                           className={cn('text-xs px-2 py-0.5 rounded-full font-semibold border-0 cursor-pointer', statusStyles[editForm.status] || 'bg-slate-100 text-slate-700')}>
                           {['Planned','In Progress','Completed','On Hold','Declined','Cancelled'].map(s => <option key={s}>{s}</option>)}
                         </select>
@@ -906,7 +934,7 @@ function TreatmentPlanTab({ patientId, token, userRole }: { patientId: string; t
                       </td>
                       <td className="px-3 py-2">
                         {userRole === 'ADMIN' ? (
-                          <select value={editForm.doctorId} onChange={e => setEditForm(f => ({ ...f, doctorId: e.target.value }))}
+                          <select value={editForm.doctorId} disabled={p.status === 'Completed'} onChange={e => setEditForm(f => ({ ...f, doctorId: e.target.value }))}
                             className="w-32 text-sm border border-slate-200 dark:border-white/10 dark:bg-gray-800 dark:text-white rounded px-2 py-1">
                             <option value="">Unassigned</option>
                             {doctors.map(d => <option key={d.id} value={d.id}>Dr. {d.firstName} {d.lastName}</option>)}
@@ -918,7 +946,7 @@ function TreatmentPlanTab({ patientId, token, userRole }: { patientId: string; t
                         )}
                       </td>
                       <td className="px-3 py-2">
-                        <input type="date" value={editForm.followUpAt} onChange={e => setEditForm(f => ({ ...f, followUpAt: e.target.value }))}
+                        <input type="date" disabled={p.status === 'Completed'} value={editForm.followUpAt} onChange={e => setEditForm(f => ({ ...f, followUpAt: e.target.value }))}
                           className="w-36 text-sm border border-slate-200 dark:border-white/10 dark:bg-gray-800 dark:text-white rounded px-2 py-1" />
                         {editForm.followUpAt && (
                           <input value={editForm.followUpReason} onChange={e => setEditForm(f => ({ ...f, followUpReason: e.target.value }))}
@@ -940,9 +968,9 @@ function TreatmentPlanTab({ patientId, token, userRole }: { patientId: string; t
                     <td className="px-4 py-3 text-sm text-slate-600 dark:text-slate-300">{p.toothNumber || '—'}</td>
                     <td className="px-4 py-3 text-sm font-medium text-slate-800 dark:text-white">{svc?.name || 'Treatment'}</td>
                     <td className="px-4 py-3">
-                      <select value={p.status} onChange={e => handleStatusChange(p.id, e.target.value)}
+                      <select value={p.status} disabled={p.status === 'Cancelled'} onChange={e => handleStatusChange(p.id, e.target.value)}
                         className={cn('text-xs px-2 py-0.5 rounded-full font-semibold border-0 cursor-pointer', statusStyles[p.status] || 'bg-slate-100 text-slate-700')}>
-                        {['Planned','In Progress','Completed','On Hold','Declined','Cancelled'].map(s => <option key={s}>{s}</option>)}
+                        {(p.status === 'Completed' ? ['Completed','Cancelled'] : ['Planned','In Progress','Completed','On Hold','Declined','Cancelled']).map(s => <option key={s}>{s}</option>)}
                       </select>
                     </td>
                     <td className="px-4 py-3 text-sm text-slate-600 dark:text-slate-300 text-center">{p.quantity}</td>
@@ -993,8 +1021,8 @@ function TreatmentPlanTab({ patientId, token, userRole }: { patientId: string; t
                     </td>
                     <td className="px-4 py-3">
                       <div className="flex gap-1">
-                        <button onClick={() => handleStartEdit(p)} className="p-1 text-slate-400 hover:text-slate-600"><Pencil size={14} /></button>
-                        <button onClick={() => handleDelete(p.id)} className="p-1 text-red-400 hover:text-red-600"><Trash2 size={14} /></button>
+                        <button disabled={p.status === 'Cancelled'} title="Edit treatment" onClick={() => handleStartEdit(p)} className="p-1 text-slate-400 hover:text-slate-600"><Pencil size={14} /></button>
+                        <button disabled={p.status === 'Cancelled'} title="Remove treatment" onClick={() => handleDelete(p.id)} className="p-1 text-red-400 hover:text-red-600"><Trash2 size={14} /></button>
                       </div>
                     </td>
                   </tr>
@@ -1917,6 +1945,9 @@ export default function PatientProfilePage() {
   const [editOpen, setEditOpen] = useState(false)
   const [editForm, setEditForm] = useState<any>({})
   const [isSavingEdit, setIsSavingEdit] = useState(false)
+  const [profileBaseline, setProfileBaseline] = useState<Record<string, unknown>>({})
+  const [profileVersion, setProfileVersion] = useState('')
+  const [profileSaveError, setProfileSaveError] = useState('')
   const [toggling, setToggling] = useState(false)
   const [deletePatientOpen, setDeletePatientOpen] = useState(false)
   const [deletingPatient,   setDeletingPatient]   = useState(false)
@@ -2090,8 +2121,9 @@ ${notesHtml || '<p class="empty">No notes recorded for this patient.</p>'}
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
         body: JSON.stringify({ isActive: !patient.isActive }),
       })
-      if (res.ok) setPatient((p: any) => ({ ...p, isActive: !p.isActive }))
-    } finally { setToggling(false) }
+      if (res.ok) { const updated = await res.json(); setPatient((p: any) => ({ ...p, ...updated })) }
+      else window.alert(await patientSaveError(res))
+    } catch { window.alert('Could not confirm patient status change.') } finally { setToggling(false) }
   }
 
   async function handleDeletePatient() {
@@ -2099,8 +2131,9 @@ ${notesHtml || '<p class="empty">No notes recorded for this patient.</p>'}
     setDeletePatientError('')
     try {
       const res = await fetch(`/api-proxy/patients/${id}`, {
-        method: 'DELETE',
-        headers: { Authorization: `Bearer ${token}` },
+        method: 'PATCH',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ isActive: false }),
       })
       const data = await res.json()
       if (res.ok) {
@@ -2126,13 +2159,14 @@ ${notesHtml || '<p class="empty">No notes recorded for this patient.</p>'}
 
   async function handleMergePatient() {
     if (!mergeSource) return
+    if (!window.confirm('Confirm both records belong to the same patient after reviewing their full name, date of birth and contact. Records with conflicting histories or complex dependencies require reconciliation.')) return
     setMergingPatient(true)
     setMergeError('')
     try {
       const res = await fetch(`/api-proxy/patients/${id}/merge`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-        body: JSON.stringify({ sourceId: mergeSource.id }),
+        body: JSON.stringify({ sourceId: mergeSource.id, confirmedSamePatient: true, sourceUpdatedAt: mergeSource.updatedAt, targetUpdatedAt: patient.updatedAt }),
       })
       const data = await res.json()
       if (res.ok) {
@@ -2147,7 +2181,8 @@ ${notesHtml || '<p class="empty">No notes recorded for this patient.</p>'}
   }
 
   function openEdit() {
-    setEditForm({
+    setProfileSaveError('')
+    const initial = {
       firstName: toProperCase(patient.firstName || ''),
       lastName: toProperCase(patient.lastName || ''),
       phone: patient.phone || '',
@@ -2160,24 +2195,32 @@ ${notesHtml || '<p class="empty">No notes recorded for this patient.</p>'}
       nextOfKinPhone: patient.nextOfKinPhone || '',
       nextOfKinRelation: patient.nextOfKinRelation || '',
       referralSource: patient.referralSource || '',
-    })
+    }
+    setEditForm(initial)
+    setProfileBaseline(initial)
+    setProfileVersion(patient.updatedAt || '')
     setEditOpen(true)
   }
 
   async function saveEdit() {
     if (!editForm.firstName || !editForm.lastName || !editForm.phone) return
+    setProfileSaveError('')
     setIsSavingEdit(true)
     try {
+      const changes = buildPatientProfileUpdate(profileBaseline, editForm, profileVersion)
+      if (!changes) return
       const res = await fetch(`/api-proxy/patients/${id}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-        body: JSON.stringify(editForm),
+        body: JSON.stringify(changes),
       })
       if (res.ok) {
         const updated = await res.json()
         setPatient((p: any) => ({ ...p, ...updated }))
         setEditOpen(false)
-      }
+      } else { setProfileSaveError(await patientSaveError(res)) }
+    } catch (error) {
+      setProfileSaveError(error instanceof Error ? error.message : 'Could not confirm that changes were saved.')
     } finally {
       setIsSavingEdit(false)
     }
@@ -2296,7 +2339,7 @@ ${notesHtml || '<p class="empty">No notes recorded for this patient.</p>'}
                     <button
                       onClick={() => { setDeletePatientOpen(true); setDeletePatientError('') }}
                       className="text-xs font-bold px-3 py-1.5 rounded-lg transition-colors text-red-700 hover:bg-red-100 dark:hover:bg-red-900/30 border border-red-200 dark:border-red-800/40">
-                      Delete Patient
+                      Deactivate Patient
                     </button>
                   )}
                 </div>
@@ -2446,6 +2489,10 @@ ${notesHtml || '<p class="empty">No notes recorded for this patient.</p>'}
                 <input value={editForm.address} onChange={e => setEditForm((f: any) => ({ ...f, address: e.target.value }))}
                   className="w-full px-3 py-2 text-sm border border-slate-200 dark:border-white/10 dark:bg-gray-800 dark:text-white rounded-lg focus:ring-2 focus:ring-blue-500 focus:outline-none" />
               </div>
+              <div><label className="block text-xs font-semibold text-gray-500">District</label>
+                <input value={editForm.district} onChange={e => setEditForm((f: any) => ({ ...f, district: e.target.value }))}
+                  className="w-full px-3 py-2 text-sm border border-slate-200 dark:border-white/10 dark:bg-gray-800 dark:text-white rounded-lg focus:ring-2 focus:ring-blue-500 focus:outline-none" />
+              </div>
               <div>
                 <label className="block text-xs font-semibold text-slate-500 mb-1">How did they find us?</label>
                 <select value={editForm.referralSource} onChange={e => setEditForm((f: any) => ({ ...f, referralSource: e.target.value }))}
@@ -2486,6 +2533,7 @@ ${notesHtml || '<p class="empty">No notes recorded for this patient.</p>'}
               <button onClick={() => setEditOpen(false)} className="px-4 py-2 text-sm font-medium text-slate-600 dark:text-slate-300 hover:text-slate-800 transition-colors">
                 Cancel
               </button>
+              {profileSaveError && <p role="alert" className="text-sm text-red-600">{profileSaveError}</p>}
               <button onClick={saveEdit} disabled={isSavingEdit || !editForm.firstName || !editForm.lastName || !editForm.phone}
                 className="px-5 py-2 text-sm font-bold text-white bg-blue-600 rounded-xl hover:bg-blue-700 disabled:bg-slate-300 disabled:cursor-not-allowed transition-colors flex items-center gap-2">
                 {isSavingEdit ? <><Loader2 size={14} className="animate-spin" /> Saving...</> : <><Save size={14} /> Save Changes</>}
@@ -2495,22 +2543,22 @@ ${notesHtml || '<p class="empty">No notes recorded for this patient.</p>'}
         </div>
       )}
 
-      {/* Delete Patient Confirmation Dialog */}
+      {/* Deactivate Patient Confirmation Dialog */}
       {deletePatientOpen && (
         <>
           <div className="fixed inset-0 bg-black/50 z-50" onClick={() => !deletingPatient && setDeletePatientOpen(false)} />
           <div className="fixed inset-0 flex items-center justify-center z-50 p-4 pointer-events-none">
             <div className="pointer-events-auto w-full max-w-sm bg-white dark:bg-[#0f1729] rounded-2xl shadow-2xl border border-gray-100 dark:border-white/10 p-6 space-y-4">
-              <h3 className="text-base font-black text-red-700 dark:text-red-400">Permanently Delete Patient?</h3>
+              <h3 className="text-base font-black text-red-700 dark:text-red-400">Deactivate patient instead?</h3>
               <p className="text-sm text-gray-500 dark:text-white/60">
-                This will permanently delete{' '}
+                Deactivate{' '}
                 <span className="font-semibold text-gray-700 dark:text-white/80">
                   {patient?.firstName} {patient?.lastName}
                 </span>{' '}
-                and all their records. This cannot be undone.
+                and preserve all their records.
               </p>
               <p className="text-xs text-amber-600 dark:text-amber-400 font-medium">
-                Only patients with no appointments and no treatment records can be deleted. Use Deactivate for all others.
+                The patient record and clinical history will be retained.
               </p>
               {deletePatientError && (
                 <p className="text-xs text-red-600 dark:text-red-400 bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800/30 rounded-xl px-3 py-2">
@@ -2523,7 +2571,7 @@ ${notesHtml || '<p class="empty">No notes recorded for this patient.</p>'}
                   disabled={deletingPatient}
                   className="flex-1 py-2.5 text-sm font-bold text-white bg-red-600 hover:bg-red-700 rounded-xl transition-colors disabled:opacity-60 flex items-center justify-center gap-2">
                   {deletingPatient ? <Loader2 size={14} className="animate-spin" /> : null}
-                  {deletingPatient ? 'Deleting…' : 'Yes, Delete Permanently'}
+                  {deletingPatient ? 'Deleting…' : 'Deactivate'}
                 </button>
                 <button
                   onClick={() => setDeletePatientOpen(false)}
@@ -2547,7 +2595,7 @@ ${notesHtml || '<p class="empty">No notes recorded for this patient.</p>'}
               <p className="text-sm text-gray-500 dark:text-white/60">
                 Search for the <span className="font-semibold">duplicate</span> patient to merge into{' '}
                 <span className="font-semibold text-gray-700 dark:text-white/80">{patient?.firstName} {patient?.lastName}</span>.
-                The duplicate will be deleted and all their records moved here.
+                Confirm the same identity. Compatible demographic and linked records will be preserved on the surviving profile. Conflicting histories require administrator reconciliation.
               </p>
 
               {!mergeSource ? (
@@ -2579,7 +2627,7 @@ ${notesHtml || '<p class="empty">No notes recorded for this patient.</p>'}
                 </div>
               ) : (
                 <div className="bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800/40 rounded-xl px-4 py-3 space-y-1">
-                  <p className="text-xs font-semibold text-amber-700 dark:text-amber-400 uppercase tracking-wide">Will be deleted:</p>
+                  <p className="text-xs font-semibold text-amber-700 dark:text-amber-400 uppercase tracking-wide">Will be archived:</p>
                   <p className="text-sm font-bold text-gray-800 dark:text-white">{mergeSource.firstName} {mergeSource.lastName}</p>
                   <p className="text-xs text-gray-500 dark:text-white/50">{mergeSource.phone}{mergeSource.patientId ? ` · ${mergeSource.patientId}` : ''}</p>
                   <button onClick={() => setMergeSource(null)} className="text-xs text-amber-600 dark:text-amber-400 underline mt-1">Change</button>
@@ -2598,7 +2646,7 @@ ${notesHtml || '<p class="empty">No notes recorded for this patient.</p>'}
                   disabled={!mergeSource || mergingPatient}
                   className="flex-1 py-2.5 text-sm font-bold text-white bg-amber-600 hover:bg-amber-700 rounded-xl transition-colors disabled:opacity-40 disabled:cursor-not-allowed flex items-center justify-center gap-2">
                   {mergingPatient ? <Loader2 size={14} className="animate-spin" /> : null}
-                  {mergingPatient ? 'Merging…' : 'Merge & Delete Duplicate'}
+                  {mergingPatient ? 'Merging…' : 'Merge & Archive Duplicate'}
                 </button>
                 <button
                   onClick={() => setMergeOpen(false)}

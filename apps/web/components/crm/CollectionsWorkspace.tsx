@@ -85,7 +85,7 @@ export default function CollectionsWorkspace() {
 
   if (forbidden) {
     return <div className="rounded-2xl border border-gray-100 dark:border-white/10 bg-white dark:bg-white/5 p-10 text-center">
-      <p className="text-sm font-semibold text-gray-700 dark:text-white/80">Collections is restricted to Accounts and Admin.</p>
+      <p className="text-sm font-semibold text-gray-700 dark:text-white/80">Payment Follow-up is restricted to Accounts and Admin.</p>
     </div>
   }
 
@@ -95,7 +95,7 @@ export default function CollectionsWorkspace() {
   return (
     <div className="space-y-4">
       <div>
-        <h1 className="text-xl font-extrabold text-gray-800 dark:text-white">Collections</h1>
+        <h1 className="text-xl font-extrabold text-gray-800 dark:text-white">Payment Follow-up</h1>
         <p className="text-sm text-gray-500 dark:text-white/50">Patients who owe a real outstanding balance, and the staff-assigned follow-up cases opened on them.</p>
       </div>
 
@@ -164,13 +164,13 @@ export default function CollectionsWorkspace() {
       </p>
 
       <div>
-        <h2 className="text-sm font-bold text-gray-700 dark:text-white/80">Assigned Collections Cases</h2>
+        <h2 className="text-sm font-bold text-gray-700 dark:text-white/80">Assigned Payment Follow-ups</h2>
         <p className="text-xs text-gray-400 dark:text-white/30 mt-0.5">Patients who owe a balance AND have an incomplete treatment plan, tracked automatically once both conditions are met. Assign staff below to work a case.</p>
       </div>
 
       {loading ? null : !cases || cases.length === 0 ? (
         <div className="rounded-2xl border border-gray-100 dark:border-white/10 bg-white dark:bg-white/5 p-10 text-center">
-          <p className="text-sm text-gray-400 dark:text-white/40">No open collections cases.</p>
+          <p className="text-sm text-gray-400 dark:text-white/40">No open payment follow-ups.</p>
         </div>
       ) : (
         <>

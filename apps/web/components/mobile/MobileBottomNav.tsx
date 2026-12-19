@@ -54,7 +54,7 @@ export default function MobileBottomNav({ role, perms, accent = '#1A237E' }: Mob
         // nav tab and steals its taps — confirmed via real-browser testing,
         // not just a visual glitch. This only reorders stacking; the widget
         // itself (position, drag behavior) is untouched.
-        className="xl:hidden fixed bottom-0 left-0 right-0 z-[10000] px-2"
+        className="lg:hidden fixed bottom-0 left-0 right-0 z-[10000] px-2"
         style={{ paddingBottom: 'max(10px, env(safe-area-inset-bottom))' }}
       >
         <div className="mx-auto flex max-w-md items-stretch justify-around gap-0.5 rounded-[26px] border border-gray-200/70 bg-white/85 px-1 py-1.5 shadow-[0_8px_30px_rgba(15,23,42,0.12)] backdrop-blur-2xl dark:border-white/10 dark:bg-[#0a1730]/85">
@@ -150,7 +150,7 @@ function MoreSheet({ sections, pathname, onClose, accent }: {
   }, [onClose])
 
   return (
-    <div className="xl:hidden fixed inset-0 z-[10001] flex items-end bg-slate-950/40 backdrop-blur-sm" onMouseDown={onClose}>
+    <div className="lg:hidden fixed inset-0 z-[10001] flex items-end bg-slate-950/40 backdrop-blur-sm" onMouseDown={onClose}>
       <div
         role="dialog"
         aria-modal="true"

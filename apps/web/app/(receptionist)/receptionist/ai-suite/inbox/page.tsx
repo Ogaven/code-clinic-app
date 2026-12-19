@@ -24,6 +24,7 @@ function authH(json = false) {
 // ── Types ──────────────────────────────────────────────────────────────────────
 type Conversation = {
   id: string; channel: string; phoneNumber: string; status: string
+  enquiryCategory?: string
   agentEnabled: boolean; patientName: string | null; waDisplayName: string | null
   displayName: string | null
   profilePictureUrl: string | null
@@ -1097,21 +1098,9 @@ function InboxPage() {
   // between them). Real GET /leads data, client-side join only. Only
   // meaningful on WHATSAPP, where phoneNumber is an actual phone number
   // (other channels store a Meta PSID or session UUID there instead).
-  const [leadPhones, setLeadPhones] = useState<Set<string>>(new Set())
-  useEffect(() => {
-    if (channel !== 'WHATSAPP') { setLeadPhones(new Set()); return }
-    fetch(`${API}/crm/leads`, { headers: authH() })
-      .then(r => r.ok ? r.json() : [])
-      .then((leads: { phone?: string; status?: string }[]) => {
-        if (!Array.isArray(leads)) return
-        const active = leads.filter(l => l.phone && l.status !== 'CONVERTED' && l.status !== 'LOST')
-        setLeadPhones(new Set(active.map(l => normalizePhoneDigits(l.phone as string))))
-      }).catch(() => {})
-  }, [channel])
-  function isLeadConversation(conv: Conversation): boolean {
-    if (channel !== 'WHATSAPP' || !conv.phoneNumber) return false
-    return leadPhones.has(normalizePhoneDigits(conv.phoneNumber))
-  }
+  const [enquiryFilter,setEnquiryFilter] = useState('all')
+  const enquiryLabels: Record<string,string> = { PENDING:'Needs review', NEW_PATIENT:'New patient', EXISTING_PATIENT:'Patient care', ADMIN_ENQUIRY:'Service enquiry', SPAM_JOBS:'Jobs / spam' }
+  const enquiryPicker = <div className="px-3 py-1.5 border-b border-gray-100"><select aria-label="Conversation category" value={enquiryFilter} onChange={e=>setEnquiryFilter(e.target.value)} className="w-full text-xs rounded-lg border border-gray-200 bg-white text-gray-700 px-2 py-1.5"><option value="all">All conversation types</option>{Object.entries(enquiryLabels).map(([key,label])=><option key={key} value={key}>{label}</option>)}</select></div>
 
   function onDividerMouseDown(e: React.MouseEvent) {
     e.preventDefault()
@@ -1431,6 +1420,7 @@ function InboxPage() {
   }
 
   const filtered = convs.filter(c => {
+    if (enquiryFilter !== 'all' && (c.enquiryCategory || 'PENDING') !== enquiryFilter) return false
     if (!search) return true
     const name = convLabel(c, channel).toLowerCase()
     return name.includes(search.toLowerCase()) || (c.phoneNumber || '').includes(search)
@@ -1475,6 +1465,7 @@ function InboxPage() {
           {showArchived ? 'Active' : 'Archived'}
         </button>
       </div>
+      {enquiryPicker}
       <div className="flex-1 overflow-y-auto">
         {loadingC ? (
           <div className="flex items-center justify-center py-16">
@@ -1497,7 +1488,6 @@ function InboxPage() {
           const preview = last && !isTemplateArtifact(last.content) ? (last.role === 'AGENT' ? '🤖 ' : '') + last.content.slice(0, 50) : last ? 'Template notification · no readable message' : 'No messages recorded yet'
           const ws     = getWorkState(conv)
           const wsMeta = WORK_STATE_META[ws]
-          const isLead = isLeadConversation(conv)
           return (
             <div key={conv.id}
               className={cn('flex items-center gap-3 border-b border-l-[3px] border-b-gray-50 px-3.5 py-3 cursor-pointer transition-colors select-none dark:border-b-white/[0.04]',
@@ -1515,7 +1505,7 @@ function InboxPage() {
                 <div className="flex items-center justify-between mb-0.5 gap-1">
                   <span className="flex min-w-0 items-center gap-1.5">
                     <span className="text-sm font-semibold text-gray-800 dark:text-white truncate">{name}</span>
-                    {isLead && <span className="flex-shrink-0 rounded-full bg-violet-100 px-1.5 py-0.5 text-[9px] font-bold text-violet-600 dark:bg-violet-400/10 dark:text-violet-400">Lead</span>}
+                    <span className="flex-shrink-0 text-[10px] text-sky-700">{enquiryLabels[conv.enquiryCategory || 'PENDING']}</span>
                   </span>
                   <span className="text-[11px] flex-shrink-0 ml-1 text-gray-400">{time}</span>
                 </div>
@@ -1570,6 +1560,7 @@ function InboxPage() {
         </button>
       </div>
 
+      <div className="flex items-center justify-between bg-white border-b px-3 py-1.5 text-xs text-gray-700"><span>{enquiryLabels[sel.enquiryCategory || 'PENDING']}</span><a href={(pathname.startsWith('/receptionist')?'/receptionist/leads/review':'/leads/review')+'?conversationId='+encodeURIComponent(sel.id)} className="font-semibold text-sky-700">Review enquiry type</a></div>
       {takeoverError && <div role="alert" className="mx-3 mt-2 rounded-lg border border-red-300 bg-red-50 px-3 py-2 text-xs text-red-800">{takeoverError}</div>}
       {messagesError && <div role="alert" className="mx-3 mt-2 flex items-center justify-between gap-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900"><span>Messages could not be refreshed. History may be outdated.</span><button type="button" className="font-semibold underline" onClick={() => fetchMsgs(sel.id)}>Retry</button></div>}
       <div ref={messagesScroll} className="flex-1 overflow-y-auto overflow-x-hidden min-h-0 min-w-0 px-3 sm:px-4 pt-4 pb-20 space-y-1.5"
@@ -1672,6 +1663,7 @@ function InboxPage() {
           {showArchived ? 'Active' : 'Archived'}
         </button>
       </div>
+      {enquiryPicker}
       <div className="flex-1 overflow-y-auto">
         {loadingC ? (
           <div className="flex items-center justify-center py-16">
@@ -1708,7 +1700,7 @@ function InboxPage() {
               </div>
               <div className="flex-1 min-w-0">
                 <div className="flex items-center justify-between mb-0.5">
-                  <span className="text-sm font-semibold text-gray-800 dark:text-white truncate">{name}</span>
+                  <span className="text-sm font-semibold text-gray-800 dark:text-white truncate">{name} <span className="text-[10px] font-normal text-sky-700">{enquiryLabels[conv.enquiryCategory || 'PENDING']}</span></span>
                   <span className="text-[11px] flex-shrink-0 ml-1 text-gray-400">{time}</span>
                 </div>
                 <div className="flex items-center justify-between gap-2">
@@ -1756,6 +1748,7 @@ function InboxPage() {
         </button>
       </div>
 
+      <div className="flex items-center justify-between bg-white border-b px-3 py-1.5 text-xs text-gray-700"><span>{enquiryLabels[sel.enquiryCategory || 'PENDING']}</span><a href={(pathname.startsWith('/receptionist')?'/receptionist/leads/review':'/leads/review')+'?conversationId='+encodeURIComponent(sel.id)} className="font-semibold text-sky-700">Review enquiry type</a></div>
       {takeoverError && <div role="alert" className="mx-4 mt-2 rounded-lg border border-red-300 bg-red-50 px-3 py-2 text-xs text-red-800">{takeoverError}</div>}
       {messagesError && <div role="alert" className="mx-4 mt-2 flex items-center justify-between gap-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900"><span>Messages could not be refreshed. History may be outdated.</span><button type="button" className="font-semibold underline" onClick={() => fetchMsgs(sel.id)}>Retry</button></div>}
       <div ref={messagesScroll} className="flex-1 overflow-y-auto px-4 pt-4 pb-20 space-y-2" onScroll={handleMessagesScroll}>

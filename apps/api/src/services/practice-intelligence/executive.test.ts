@@ -6,7 +6,7 @@ import {
 import { computeBriefing, scheduledTreatmentValue, type BriefingAppointment, type BriefingInput } from './briefing'
 import { periodRange } from './periods'
 import { attributeOutcomes, summariseImpact, type ImpactAppointment, type ImpactTask } from './impact'
-import { classifyQuestion, SUGGESTED_QUESTIONS } from './advisor'
+import { answerDeterministic, classifyQuestion, SUGGESTED_QUESTIONS } from './advisor'
 
 // Synthetic data only.
 const admin = { id: 'admin-1', name: 'Synthetic Manager' }
@@ -140,7 +140,7 @@ function briefingInput(over: Partial<BriefingInput>): BriefingInput {
     treatment: { presented: 0, accepted: 0, acceptanceRatePercent: null },
     attendance: { attended: 0, noShows: 0, ratePercent: null, unresolved: 0 },
     utilisationPercent: 70,
-    unscheduled: { acceptedCount: 8, acceptedUGX: 9_000_000, plannedCount: 4, plannedUGX: 2_000_000, onHoldCount: 1 },
+    unscheduled: { acceptedCount: 8, acceptedPatientCount: 6, acceptedUGX: 9_000_000, plannedCount: 4, plannedPatientCount: 3, plannedUGX: 2_000_000, onHoldCount: 1, totalPatientCount: 8 },
     noShowsNotRebooked: 0, newPatients: 0,
     satisfaction: { averageRating: null, responses: 0, lowRatings: 0 },
     collections: { recorded: false, collectedUGX: 0, invoicedUGX: 0, outstandingUGX: 0 },
@@ -154,10 +154,11 @@ describe('Executive briefing narrative', () => {
     const appointments = Array.from({ length: 32 }, (_, i) => appt({ patientId: `p${i}`, servicePriceUGX: i < 31 ? 200_000 : 0, startAt: new Date('2026-12-01T10:00:00Z'), endAt: new Date('2026-12-01T10:30:00Z') }))
     const b = computeBriefing(briefingInput({ appointments }))
     expect(b.headline).toBe("Here's what's going on today!")
-    expect(b.narrative[0]).toBe('You have 32 patients coming in today, with scheduled treatment worth UGX 6,200,000, which is UGX 1,300,000 below your daily goal.')
-    expect(b.narrative[1]).toBe('You still have 4 hours of dentist time available and 12 patients waiting to schedule treatment.')
-    expect(b.hero).toMatchObject({ kind: 'scheduled', valueUGX: 6_200_000, gapUGX: 1_300_000 })
-    expect(b.mood).toBe('warn')
+    expect(b.capacity.sessionsFinished).toBe(false)
+    expect(b.narrative[0]).toBe('You have 32 patients coming in today, with booked treatments worth UGX 6,200,000.')
+    expect(b.narrative).toContain('You still have 4 hours of dentist time available and 8 accepted treatment plans ready to schedule.')
+    expect(b.hero).toMatchObject({ kind: 'production', valueUGX: 0, gapUGX: 7_500_000 })
+    expect(b.narrative.join(' ')).not.toMatch(/below your daily goal/)
     expect(b.notes.join(' ')).toMatch(/standard service fees/)
     expect(b.notes.join(' ')).toMatch(/Payments are not recorded/)
   })
@@ -177,6 +178,53 @@ describe('Executive briefing narrative', () => {
     expect(b.mood).toBe('good')
   })
 
+  it('does not declare a goal gap when a partial value exists but treatment records are incomplete', () => {
+    const b = computeBriefing(briefingInput({
+      production: { approvedUGX: 480_000, pendingCount: 0, pendingUGX: 0, completedVisitsWithoutEntry: 37 },
+    }))
+    expect(b.production.status).toBe('INCOMPLETE')
+    expect(b.hero).toMatchObject({ valueUGX: 480_000, gapUGX: null, percentOfGoal: null })
+    expect(b.goal).toMatchObject({ achievedPercent: null, remainingUGX: null, projectedPercent: null })
+    expect(b.narrative.join(' ')).toMatch(/UGX 480,000 is recorded so far/)
+    expect(b.narrative.join(' ')).toMatch(/cannot be confirmed until the missing records are completed/)
+    expect(b.narrative.join(' ')).not.toMatch(/remaining to reach the goal|short of your goal|goal has been missed/i)
+  })
+
+  it('does not declare success when a partial value exceeds the goal but records remain incomplete', () => {
+    const b = computeBriefing(briefingInput({
+      production: { approvedUGX: 8_000_000, pendingCount: 1, pendingUGX: 240_000, completedVisitsWithoutEntry: 2 },
+    }))
+    expect(b.headline).toBe("Here's what's going on today!")
+    expect(b.hero).toMatchObject({ valueUGX: 8_000_000, gapUGX: null, percentOfGoal: null })
+    expect(b.narrative.join(' ')).toMatch(/UGX 8,000,000 is recorded so far/)
+    expect(b.narrative.join(' ')).not.toMatch(/achieved|exceeded|above your daily goal|well done/i)
+  })
+
+  it('keeps yesterday goal results provisional while treatment details are incomplete', () => {
+    const now = new Date('2026-12-02T09:00:00Z')
+    const b = computeBriefing(briefingInput({
+      range: periodRange('yesterday', now), now,
+      production: { approvedUGX: 480_000, pendingCount: 1, pendingUGX: 240_000, completedVisitsWithoutEntry: 2 },
+      attendance: { attended: 4, noShows: 0, ratePercent: 100, unresolved: 0 },
+    }))
+    expect(b.production.status).toBe('INCOMPLETE')
+    expect(b.hero).toMatchObject({ gapUGX: null, percentOfGoal: null })
+    expect(b.narrative.join(' ')).toMatch(/goal progress cannot be confirmed/)
+    expect(b.narrative.join(' ')).not.toMatch(/short of your daily goal|beating your daily goal|% achieved/i)
+  })
+
+  it.each(['week', 'month'] as const)('keeps %s projections separate while completed treatment records are incomplete', period => {
+    const now = new Date('2026-12-15T09:00:00Z')
+    const b = computeBriefing(briefingInput({
+      range: periodRange(period, now), now,
+      appointments: [appt({ servicePriceUGX: 1_000_000, startAt: new Date('2026-12-20T07:00:00Z'), endAt: new Date('2026-12-20T08:00:00Z') })],
+      production: { approvedUGX: 480_000, pendingCount: 1, pendingUGX: 240_000, completedVisitsWithoutEntry: 2 },
+    }))
+    expect(b.narrative.join(' ')).toMatch(/kept separate from the recorded value/)
+    expect(b.narrative.join(' ')).not.toMatch(/bring you to|short of your goal|enough to reach your goal|need about/i)
+    expect(b.goal).toMatchObject({ achievedPercent: null, remainingUGX: null, projectedPercent: null })
+  })
+
   it('does not present scheduled value as production when nothing has been approved', () => {
     const now = new Date('2026-12-02T09:00:00Z')
     const b = computeBriefing(briefingInput({
@@ -185,7 +233,7 @@ describe('Executive briefing narrative', () => {
       production: { approvedUGX: 0, pendingCount: 0, pendingUGX: 0, completedVisitsWithoutEntry: 1 },
     }))
     expect(b.hero.valueUGX).toBe(0)
-    expect(b.narrative.join(' ')).toMatch(/no completed production has been approved/)
+    expect(b.narrative.join(' ')).toMatch(/completed treatment records are incomplete, so goal progress cannot yet be confirmed/i)
     expect(b.narrative.join(' ')).toMatch(/1 completed visit still needs treatment recorded/)
   })
 
@@ -275,6 +323,25 @@ describe('Ask Your Advisor routing', () => {
     expect(SUGGESTED_QUESTIONS.map(classifyQuestion)).toEqual(['yesterday', 'month-goal', 'below-target', 'dentist-time', 'focus', 'impact'])
     expect(classifyQuestion('Should we open on Sundays?')).toBe('unknown')
   })
+
+  it('does not tell management that an incomplete treatment figure missed its goal', () => {
+    const b = computeBriefing(briefingInput({
+      production: { approvedUGX: 480_000, pendingCount: 4, pendingUGX: 19_640_000, completedVisitsWithoutEntry: 37 },
+    }))
+    const answer = answerDeterministic('below-target', { briefing: b })!
+    expect(answer.answer.join(' ')).toContain('I cannot confirm a shortfall or say the goal was missed yet')
+    expect(answer.figures[0]).toMatchObject({ label: 'Completed treatment value recorded so far', value: 'UGX 480,000' })
+  })
+
+  it('marks the leading dentist as provisional while completed treatment records are incomplete', () => {
+    const b = computeBriefing(briefingInput({
+      production: { approvedUGX: 480_000, pendingCount: 1, pendingUGX: 240_000, completedVisitsWithoutEntry: 2 },
+    }))
+    const answer = answerDeterministic('top-treatment-dentist', { briefing: b, dentists: [
+      { name: 'Dr Synthetic', productionUGX: 480_000, utilizationPercent: 50, availableMinutes: 480, occupiedMinutes: 240, overruns: 0, timedVisits: 1, medianProcedureMinutes: 30, medianBookedMinutes: 30 },
+    ] })!
+    expect(answer.answer.join(' ')).toContain('this ranking is provisional')
+  })
 })
 
 describe('Briefing wording at the end of the day', () => {
@@ -282,7 +349,8 @@ describe('Briefing wording at the end of the day', () => {
     const b = computeBriefing(briefingInput({
       days: [{ day: '2026-12-01', availableMinutes: 960, normalMinutes: 960, freeMinutesRemaining: 0, unusedMinutes: 120, remainingShiftMinutes: 0 }],
     }))
-    expect(b.narrative.join(' ')).toMatch(/Today's clinical sessions have finished, and 12 patients are still waiting to schedule treatment\./)
+    expect(b.narrative.join(' ')).toMatch(/Today's clinic sessions have finished, and 8 accepted treatment plans are ready to schedule\./)
+    expect(b.capacity.sessionsFinished).toBe(true)
     expect(b.narrative.join(' ')).not.toMatch(/diary is full/)
   })
 })
@@ -318,3 +386,4 @@ describe('Today when approved production already meets the goal', () => {
     expect(b.mood).toBe('good')
   })
 })
+

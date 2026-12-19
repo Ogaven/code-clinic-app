@@ -2,7 +2,7 @@ import { classifyNonPatientEnquiry, JOB_ENQUIRY_REPLY, SUPPLIER_ENQUIRY_REPLY } 
 import { Router } from 'express'
 import { prisma } from '../lib/prisma'
 import { getAgentReplyV2OpenAI } from '../ai-suite/agent/agent.service'
-import { findOrCreateLeadForChannel } from '../crm-automation/lead-intake.service'
+import { recordVerifiedConversationInbound } from '../crm-automation/verified-conversation-intake'
 
 const router = Router()
 
@@ -74,22 +74,7 @@ router.post('/message', async (req, res) => {
     // social-channel enquiries. The widget session id is the stable identity
     // available before the visitor supplies a phone/email, so use it for
     // deduplication without pretending it is a real phone number.
-    if (!classifyNonPatientEnquiry(message)) await findOrCreateLeadForChannel({
-      where:      { provider: 'WEBSITE_CHAT', externalSubmissionId: sessionId, status: { notIn: ['CONVERTED', 'LOST'] } },
-      createData: {
-        source: 'WEBSITE',
-        status: 'NEW',
-        stage: 'NEW',
-        lastMessage: message,
-        provider: 'WEBSITE_CHAT',
-        externalSubmissionId: sessionId,
-      },
-      onExistingMessage: message,
-      intakeOptions: { skipAcknowledgement: true },
-      // CommsChannel has no WEBSITE enum today. Do not fabricate consent on a
-      // different channel; the website message itself is still recorded as
-      // genuine inbound CRM activity by findOrCreateLeadForChannel().
-    })
+    await recordVerifiedConversationInbound(conv.id, message)
 
     if (conv.agentEnabled === false || conv.status === 'HUMAN_TAKEOVER') {
       return res.json({ reply: 'Our reception team will assist you shortly.', sessionId })

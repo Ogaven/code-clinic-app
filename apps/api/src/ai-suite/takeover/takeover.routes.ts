@@ -1,3 +1,4 @@
+import { uniqueActivePatientForPhone } from '../../utils/patient-integrity'
 import { claimWhatsAppSend, DuplicateWhatsAppSendError } from '../whatsapp/outbound-claim'
 import { hasOpenWhatsAppWindow, WhatsAppWindowClosedError } from '../whatsapp/customer-service-window'
 import { Router } from 'express'
@@ -225,6 +226,7 @@ router.get('/conversations', adminAndReceptionist, async (req, res) => {
           : (c.phoneNumber ? (phoneToPatientName.get(c.phoneNumber) ?? null) : null)
         return {
           id:               c.id,
+          enquiryCategory: c.enquiryCategory,
           channel:          c.channel,
           phoneNumber:      c.phoneNumber,
           waDisplayName:    c.waDisplayName ?? null,
@@ -372,14 +374,14 @@ router.post('/conversations', adminAndReceptionist, async (req, res) => {
       return res.status(400).json({ error: 'Could not parse a valid phone number' })
     }
 
+    const patient = await uniqueActivePatientForPhone(prisma, normalized)
     let conversation = await prisma.aiConversation.findFirst({
-      where:   { phoneNumber: { in: phoneVariants(normalized) }, channel: 'WHATSAPP' },
+      where:   { phoneNumber: { in: phoneVariants(normalized) }, channel: 'WHATSAPP', patientId: patient?.id ?? null },
       orderBy: { createdAt: 'desc' },
     })
     let isNew = false
 
     if (!conversation) {
-      const patient = await prisma.patient.findFirst({ where: { phone: { in: phoneVariants(normalized) } } })
       conversation = await prisma.aiConversation.create({
         data: {
           patientId:    patient?.id ?? null,
@@ -797,8 +799,10 @@ router.post('/conversations/:conversationId/send', adminAndReceptionist, async (
     // the real message has already gone out — a failure in this step must
     // never turn an actually-successful send into a false failure response.
     try {
-      const { advanceLeadOnHumanReply } = await import('../../crm-automation/lead-stage.service')
-      await advanceLeadOnHumanReply(conversation.phoneNumber, req.user!.id)
+      const { advanceVerifiedLeadOnHumanReply } = await import('../../crm-automation/lead-stage.service')
+      if (conversation.enquiryCategory === 'NEW_PATIENT' && conversation.acquisitionLeadId && !conversation.patientId) {
+        await advanceVerifiedLeadOnHumanReply(conversation.acquisitionLeadId, req.user!.id)
+      }
     } catch (err: any) {
       console.error('[Takeover] advanceLeadOnHumanReply failed (non-fatal, message already sent):', err?.message)
     }

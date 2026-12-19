@@ -144,7 +144,8 @@ const ADMIN_NAV: MobileNavConfig = {
             children: [{
               heading: 'Leads',
               items: [
-                { label: 'Pipeline',        href: '/leads',                  icon: Target },
+                { label: 'Conversation classification',        href: '/leads/review',                  icon: Target },
+                { label: 'New patient pipeline',        href: '/leads',                  icon: Target },
                 { label: 'Needs Attention', href: '/crm/needs-attention',    icon: AlertTriangle },
                 { label: 'Sources',         href: '/crm/sources',            icon: Megaphone },
                 { label: 'Campaigns',       href: '/campaigns',              icon: Megaphone },
@@ -159,13 +160,13 @@ const ADMIN_NAV: MobileNavConfig = {
             children: [{
               heading: 'Patient Engagement',
               items: [
-                { label: 'Recall',             href: '/crm/recall',             icon: CalendarClock },
+                { label: 'Routine Check-ups',  href: '/crm/recall',             icon: CalendarClock },
                 { label: 'Treatment Follow-up', href: '/crm/treatment-followup', icon: ClipboardList },
                 { label: 'Treatment Scheduling', href: '/crm/treatment-scheduling', icon: CalendarClock },
                 { label: 'Reactivation',        href: '/crm/reactivation',       icon: AlertTriangle },
                 { label: 'Waitlist',            href: '/waitlist',               icon: CalendarDays },
                 { label: 'Reviews',             href: '/crm/reviews',            icon: BadgeCheck },
-                { label: 'Collections',         href: '/crm/collections',        icon: Wallet },
+                { label: 'Payment Follow-up',  href: '/crm/collections',        icon: Wallet },
               ],
             }],
           },
@@ -241,7 +242,8 @@ const RECEPTIONIST_NAV: MobileNavConfig = {
             children: [{
               heading: 'Leads',
               items: [
-                { label: 'Pipeline',        href: '/receptionist/leads',              icon: Target,        permKey: 'leads' },
+                { label: 'Conversation classification',        href: '/receptionist/leads/review',              icon: Target,        permKey: 'leads' },
+                { label: 'New patient pipeline',        href: '/receptionist/leads',              icon: Target,        permKey: 'leads' },
                 { label: 'Needs Attention', href: '/receptionist/crm/needs-attention', icon: AlertTriangle, permKey: 'leads' },
                 { label: 'Sources',         href: '/receptionist/crm/sources',        icon: Megaphone,     permKey: 'leads' },
                 { label: 'Campaigns',       href: '/receptionist/campaigns',          icon: Megaphone,     permKey: 'campaigns' },
@@ -255,7 +257,7 @@ const RECEPTIONIST_NAV: MobileNavConfig = {
             children: [{
               heading: 'Patient Engagement',
               items: [
-                { label: 'Recall',             href: '/receptionist/crm/recall',             icon: CalendarClock, permKey: 'patients' },
+                { label: 'Routine Check-ups',  href: '/receptionist/crm/recall',             icon: CalendarClock, permKey: 'patients' },
                 { label: 'Treatment Follow-up', href: '/receptionist/crm/treatment-followup', icon: ClipboardList, permKey: 'patients' },
                 { label: 'Treatment Scheduling', href: '/receptionist/crm/treatment-scheduling', icon: CalendarClock, permKey: 'patients' },
                 { label: 'Reactivation',        href: '/receptionist/crm/reactivation',       icon: AlertTriangle, permKey: 'patients' },

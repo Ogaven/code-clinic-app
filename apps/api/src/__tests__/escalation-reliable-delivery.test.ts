@@ -41,9 +41,9 @@ vi.mock('../lib/prisma', () => ({
       }),
     },
     patient: {
-      findFirst: vi.fn(async ({ where }: any) => {
+      findMany: vi.fn(async ({ where }: any) => {
         const phones: string[] = where?.phone?.in ?? []
-        return [...store.patients.values()].find(p => phones.includes(p.phone)) ?? null
+        return [...store.patients.values()].filter(p => phones.includes(p.phone)).map(p => ({ ...p, isActive: true }))
       }),
     },
     user: {

@@ -1,3 +1,4 @@
+import { patientPhoneCandidates } from '../../utils/patient-integrity'
 import { trackProviderUsage } from '../../lib/track-provider-usage'
 import { Router, Request, Response } from 'express'
 import OpenAI from 'openai'
@@ -136,9 +137,14 @@ async function sendDirectReply(from: string, inboundText: string, reply: string,
   // Normalize to E.164 — webhook delivers without '+', must match processInbound's convention
   if (!from.startsWith('+')) from = `+${from}`
   try {
-    const patient = await prisma.patient.findFirst({ where: { phone: from } })
+    const candidates = await patientPhoneCandidates(prisma, from)
+    if (candidates.length > 1 || (candidates.length === 1 && !candidates[0].isActive)) {
+      await processInbound(from, inboundText, wamid)
+      return
+    }
+    const patient = candidates[0] ?? null
     let conv = await prisma.aiConversation.findFirst({
-      where: { phoneNumber: from, channel: 'WHATSAPP', status: 'ACTIVE' },
+      where: { phoneNumber: from, patientId: patient?.id ?? null, channel: 'WHATSAPP', status: 'ACTIVE' },
       orderBy: { createdAt: 'desc' },
     })
     if (!conv) {
@@ -418,8 +424,13 @@ router.post('/webhook', async (req: Request, res: Response) => {
           if (msg.type === 'reaction') {
             const emoji    = msg.reaction?.emoji ?? '👍'
             const normFrom = from.startsWith('+') ? from : `+${from}`
+            const candidates = await patientPhoneCandidates(prisma, normFrom)
+            if (candidates.length > 1 || candidates.some(candidate => !candidate.isActive)) {
+              await processInbound(normFrom, `Reacted with ${emoji}`, msg.id)
+              continue
+            }
             const conv = await prisma.aiConversation.findFirst({
-              where:   { phoneNumber: normFrom, channel: 'WHATSAPP', status: 'ACTIVE' },
+              where: { phoneNumber: normFrom, patientId: candidates[0]?.id ?? null, channel: 'WHATSAPP', status: 'ACTIVE' },
               orderBy: { createdAt: 'desc' },
             })
             if (conv) {

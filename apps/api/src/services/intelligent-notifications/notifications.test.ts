@@ -25,7 +25,16 @@ function input(over: Partial<BriefingInput> = {}, period: 'today' | 'tomorrow' |
     treatment: { presented: 10, accepted: 6, acceptanceRatePercent: 60 },
     attendance: { attended: 6, noShows: 1, ratePercent: 85.7, unresolved: 0 },
     utilisationPercent: 55,
-    unscheduled: { acceptedCount: 3, acceptedUGX: 2_400_000, plannedCount: 2, plannedUGX: 900_000, onHoldCount: 0 },
+    unscheduled: {
+      acceptedCount: 3,
+      acceptedPatientCount: 3,
+      acceptedUGX: 2_400_000,
+      plannedCount: 2,
+      plannedPatientCount: 2,
+      plannedUGX: 900_000,
+      onHoldCount: 0,
+      totalPatientCount: 5,
+    },
     noShowsNotRebooked: 1, newPatients: 2,
     satisfaction: { averageRating: 4.5, responses: 4, lowRatings: 0 },
     collections: { recorded: false, collectedUGX: 0, invoicedUGX: 0, outstandingUGX: 0 },
@@ -211,7 +220,7 @@ describe('Deterministic briefings', () => {
     expect(m.body).toContain('UGX 1,200,000')
     expect(m.body).toContain('10.5 hours of dentist time still available')
     expect(m.body).toContain('3 appointments are not confirmed yet')
-    expect(m.context.facts.find(f => f.label === 'Daily production goal')?.value).toBe('UGX 5,000,000')
+    expect(m.context.facts.find(f => f.label === 'Daily treatment value goal')?.value).toBe('UGX 5,000,000')
   })
   it('keeps reception and dentist briefings free of financial figures', () => {
     const b = computeBriefing(input({ appointments: [appt('a1', 'p1', '2026-12-01T10:00:00Z')] }))
@@ -222,7 +231,10 @@ describe('Deterministic briefings', () => {
   it('distinguishes missing production entries from a genuine zero', () => {
     const incomplete = computeBriefing(input({ production: { approvedUGX: 0, pendingCount: 0, pendingUGX: 0, completedVisitsWithoutEntry: 3 } }))
     expect(incomplete.production.status).toBe('INCOMPLETE')
-    expect(middayBriefing(incomplete).body).toContain('This figure is not final: 3 completed visits still need production recorded')
+    expect(middayBriefing(incomplete).body).toContain('This figure is not final: 3 completed visits still need treatment recorded')
+    expect(middayBriefing(incomplete).title).toBe('Midday: treatment value not confirmed')
+    expect(endOfDayBriefing(incomplete, { overdueTasks: 0 }).body).toContain('the result against the goal cannot be confirmed yet')
+    expect(endOfDayBriefing(incomplete, { overdueTasks: 0 }).body).not.toMatch(/short of your daily goal|above your daily goal/)
     const zero = computeBriefing(input({ production: { approvedUGX: 0, pendingCount: 0, pendingUGX: 0, completedVisitsWithoutEntry: 0 } }))
     expect(zero.production.status).toBe('ZERO')
     expect(endOfDayBriefing(zero, { overdueTasks: 0 }).body).toContain('genuine zero')
@@ -248,8 +260,8 @@ describe('Deterministic briefings', () => {
       dayGoals: [{ day: '2026-11-23', businessGoalUGX: 25_000_000, source: 'VERSION', versionId: 'v', overrideId: null, closed: false, closureNote: null }] }, 'week', new Date('2026-11-26T09:00:00Z')))
     const prior = computeBriefing(input({ production: { approvedUGX: 24_000_000, pendingCount: 0, pendingUGX: 0, completedVisitsWithoutEntry: 0 }, attendance: { attended: 50, noShows: 6, ratePercent: 89.3, unresolved: 0 } }, 'week', new Date('2026-11-19T09:00:00Z')))
     const m = periodSummary('weekly', last, prior, computeBriefing(input({}, 'today', now)))
-    expect(m.body).toContain('Last week you delivered UGX 30,000,000 in approved production — 120% of the UGX 25,000,000 goal, up 25% on the week before.')
-    expect(m.body).toContain('weekly production goal achieved')
+    expect(m.body).toContain('Last week you delivered UGX 30,000,000 in completed treatments — 120% of the UGX 25,000,000 goal, up 25% on the week before.')
+    expect(m.body).toContain('weekly treatment value goal achieved')
     expect(m.body).toContain('attendance rose from 89.3% to 95.2%')
     expect(m.body).toContain('60 patients attended (95.2% attendance: 60 of 63 resolved visits)')
   })
@@ -276,10 +288,20 @@ describe('Event rules', () => {
     expect(out.find(m => m.rule === 'goal-achieved-daily' && m.audience === 'RECEPTION')!.body).not.toMatch(/UGX/)
     expect(evaluateRules(snapshot(), DEFAULT_SCHEDULE).some(m => m.rule === 'goal-achieved-daily')).toBe(false)
   })
+  it('never declares an achievement or shortfall while treatment records are incomplete', () => {
+    const incompleteAboveGoal = computeBriefing(input({ production: { approvedUGX: 5_600_000, pendingCount: 1, pendingUGX: 300_000, completedVisitsWithoutEntry: 2 } }))
+    const above = evaluateRules(snapshot({ today: incompleteAboveGoal }), DEFAULT_SCHEDULE)
+    expect(above.some(m => m.rule === 'goal-achieved-daily')).toBe(false)
+
+    const incompleteBelowGoal = computeBriefing(input({ production: { approvedUGX: 1_200_000, pendingCount: 1, pendingUGX: 300_000, completedVisitsWithoutEntry: 2 } }))
+    const below = evaluateRules(snapshot({ today: incompleteBelowGoal }), DEFAULT_SCHEDULE)
+    expect(below.some(m => m.rule === 'shortfall-day')).toBe(false)
+  })
   it('raises a production shortfall only after midday and beyond the threshold', () => {
-    expect(evaluateRules(snapshot(), DEFAULT_SCHEDULE).find(m => m.rule === 'shortfall-day')?.priority).toBe('HIGH')
-    expect(evaluateRules(snapshot({ minuteOfDay: 9 * 60 }), DEFAULT_SCHEDULE).some(m => m.rule === 'shortfall-day')).toBe(false)
-    expect(evaluateRules(snapshot(), normaliseSchedule({ thresholds: { shortfallPercent: 90 } })).some(m => m.rule === 'shortfall-day')).toBe(false)
+    const confirmedLow = computeBriefing(input({ production: { approvedUGX: 1_200_000, pendingCount: 0, pendingUGX: 0, completedVisitsWithoutEntry: 0 } }))
+    expect(evaluateRules(snapshot({ today: confirmedLow }), DEFAULT_SCHEDULE).find(m => m.rule === 'shortfall-day')?.priority).toBe('HIGH')
+    expect(evaluateRules(snapshot({ today: confirmedLow, minuteOfDay: 9 * 60 }), DEFAULT_SCHEDULE).some(m => m.rule === 'shortfall-day')).toBe(false)
+    expect(evaluateRules(snapshot({ today: confirmedLow }), normaliseSchedule({ thresholds: { shortfallPercent: 90 } })).some(m => m.rule === 'shortfall-day')).toBe(false)
   })
   it('escalates unconfirmed appointments for tomorrow late in the afternoon', () => {
     expect(evaluateRules(snapshot(), DEFAULT_SCHEDULE).find(m => m.rule === 'unconfirmed-tomorrow')?.priority).toBe('NORMAL')

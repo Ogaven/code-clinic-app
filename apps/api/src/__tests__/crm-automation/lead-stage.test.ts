@@ -151,7 +151,7 @@ describe('advanceLeadOnHumanReply — wiring the real staff-reply send path to t
     prismaMock.lead.findFirst.mockResolvedValueOnce(null)
     await advanceLeadOnHumanReply('0700000001', 'owner-1')
     expect(prismaMock.lead.findFirst).toHaveBeenCalledWith({
-      where:   { phone: { in: ['+256700000001', '256700000001', '0700000001'] }, status: { notIn: ['CONVERTED', 'LOST'] } },
+      where:   { acquisitionCategory: 'NEW_PATIENT', phone: { in: ['+256700000001', '256700000001', '0700000001'] }, status: { notIn: ['CONVERTED', 'LOST'] } },
       orderBy: { updatedAt: 'desc' },
     })
   })
@@ -326,6 +326,7 @@ describe('sweepStaleContactedLeads — CONTACTED -> LOST after 48h silence (Part
     await sweepStaleContactedLeads()
     expect(prismaMock.lead.findMany).toHaveBeenCalledWith({
       where: {
+        acquisitionCategory: 'NEW_PATIENT',
         status: 'CONTACTED',
         lastOutboundAt: { not: null, lte: expect.any(Date) },
       },
