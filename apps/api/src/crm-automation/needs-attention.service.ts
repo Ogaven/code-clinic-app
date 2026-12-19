@@ -102,7 +102,7 @@ export async function buildNeedsAttentionQueue(options: NeedsAttentionOptions = 
   ] = await Promise.all([
     // New lead, zero human reply yet — the very first thing anyone should act on.
     prisma.lead.findMany({
-      where:  { status: 'NEW', firstHumanReplyAt: null, ...ownerFilter },
+      where:  { acquisitionCategory: 'NEW_PATIENT', status: 'NEW', firstHumanReplyAt: null, ...ownerFilter },
       select: { id: true, name: true, phone: true, source: true, assignedTo: true, createdAt: true },
       orderBy: { createdAt: 'asc' },
     }),
@@ -110,14 +110,14 @@ export async function buildNeedsAttentionQueue(options: NeedsAttentionOptions = 
     // surfacing its own state here, not recomputing a second staleness
     // definition. Labelled in plain language, not the internal "SLA" term.
     prisma.lead.findMany({
-      where:  { slaState: { in: ['ESCALATED_15', 'ESCALATED_30', 'STALE_24H'] }, status: OPEN_LEAD_STATUSES, ...ownerFilter },
+      where:  { acquisitionCategory: 'NEW_PATIENT', slaState: { in: ['ESCALATED_15', 'ESCALATED_30', 'STALE_24H'] }, status: OPEN_LEAD_STATUSES, ...ownerFilter },
       select: { id: true, name: true, phone: true, slaState: true, assignedTo: true, createdAt: true },
       orderBy: { createdAt: 'asc' },
     }),
     // Qualified but never reached CONVERTED (no patient link yet) — a hot
     // lead sitting idle is the highest-value gap in the funnel to close.
     prisma.lead.findMany({
-      where:  { status: 'QUALIFIED', convertedToPatientId: null, ...ownerFilter },
+      where:  { acquisitionCategory: 'NEW_PATIENT', status: 'QUALIFIED', convertedToPatientId: null, ...ownerFilter },
       select: { id: true, name: true, phone: true, assignedTo: true, qualifyingIntent: true, updatedAt: true },
       orderBy: { updatedAt: 'asc' },
     }),
@@ -125,7 +125,7 @@ export async function buildNeedsAttentionQueue(options: NeedsAttentionOptions = 
     // follow-up gap. Inherently owner-agnostic, so skipped entirely when
     // scoped to a single owner rather than returning a meaningless empty set.
     ownerId ? Promise.resolve([]) : prisma.lead.findMany({
-      where:  { assignedTo: null, status: OPEN_LEAD_STATUSES },
+      where:  { acquisitionCategory: 'NEW_PATIENT', assignedTo: null, status: OPEN_LEAD_STATUSES },
       select: { id: true, name: true, phone: true, source: true, createdAt: true },
       orderBy: { createdAt: 'asc' },
     }),

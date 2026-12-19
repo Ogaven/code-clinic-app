@@ -36,6 +36,7 @@ stage1=(
   20261130130000_treatment_followup_audit_retention
   20261130140000_treatment_deferred_contact
   20261201120000_intelligent_notifications
+  20261219160000_conversation_classification
 )
 prisma() { (cd "$repo/packages/database" && pnpm exec prisma "$@"); }
 psqlx() { psql "$url" -X -q -v ON_ERROR_STOP=1 "$@"; }
@@ -56,6 +57,9 @@ psqlx -1 -f "$work/base.sql"
 
 # 3. Representative synthetic pre-existing rows (no real patient data).
 psqlx -f "$repo/scripts/deploy/fixtures/stage1-rehearsal-synthetic-rows.sql"
+# Historical conversational acquisition rows must not be treated as verified;
+# actual manual entries retain their explicitly entered acquisition status.
+psqlx -c "INSERT INTO leads (id, source, status, stage, \"updatedAt\") VALUES ('rehearsal-chat-lead','WHATSAPP','CONVERTED','CONVERTED',now()), ('rehearsal-manual-lead','WALKIN','NEW','NEW',now())"
 
 # 4. Apply Stage 1 exactly as production does: production-migrations.cjs runs
 # `prisma migrate deploy` against a ledger holding the historical 0_init plus
@@ -102,6 +106,8 @@ DO $$ BEGIN
       OR "nextAction" IS NOT NULL OR "decisionReason" IS NOT NULL OR "deferredContactAt" IS NOT NULL OR "clinicalReviewRequired")) THEN
     RAISE EXCEPTION 'migration fabricated coordination data on historical rows';
   END IF;
+  IF NOT EXISTS (SELECT 1 FROM leads WHERE id='rehearsal-chat-lead' AND "acquisitionCategory"='PENDING' AND status='CONVERTED' AND stage='CONVERTED') THEN RAISE EXCEPTION 'Unverified historical chat lead was not withheld or history changed'; END IF;
+  IF NOT EXISTS (SELECT 1 FROM leads WHERE id='rehearsal-manual-lead' AND "acquisitionCategory"='NEW_PATIENT') THEN RAISE EXCEPTION 'Manual acquisition record was not preserved'; END IF;
   IF (SELECT count(*) FROM treatment_follow_up_events) <> 0 THEN RAISE EXCEPTION 'migration fabricated history events'; END IF;
 END $$;
 SQL

@@ -226,6 +226,7 @@ router.get('/conversations', adminAndReceptionist, async (req, res) => {
           : (c.phoneNumber ? (phoneToPatientName.get(c.phoneNumber) ?? null) : null)
         return {
           id:               c.id,
+          enquiryCategory: c.enquiryCategory,
           channel:          c.channel,
           phoneNumber:      c.phoneNumber,
           waDisplayName:    c.waDisplayName ?? null,
@@ -798,8 +799,10 @@ router.post('/conversations/:conversationId/send', adminAndReceptionist, async (
     // the real message has already gone out — a failure in this step must
     // never turn an actually-successful send into a false failure response.
     try {
-      const { advanceLeadOnHumanReply } = await import('../../crm-automation/lead-stage.service')
-      await advanceLeadOnHumanReply(conversation.phoneNumber, req.user!.id)
+      const { advanceVerifiedLeadOnHumanReply } = await import('../../crm-automation/lead-stage.service')
+      if (conversation.enquiryCategory === 'NEW_PATIENT' && conversation.acquisitionLeadId && !conversation.patientId) {
+        await advanceVerifiedLeadOnHumanReply(conversation.acquisitionLeadId, req.user!.id)
+      }
     } catch (err: any) {
       console.error('[Takeover] advanceLeadOnHumanReply failed (non-fatal, message already sent):', err?.message)
     }

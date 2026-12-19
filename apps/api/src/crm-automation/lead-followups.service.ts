@@ -41,11 +41,11 @@ export interface LeadFollowUpSummary {
 async function withLeadContext(tasks: Array<{ id: string; title: string; description: string | null; dueAt: Date | null; status: string; assignedToId: string | null; entityId: string }>): Promise<LeadFollowUpItem[]> {
   const leadIds = [...new Set(tasks.map(t => t.entityId))]
   const leads = leadIds.length
-    ? await prisma.lead.findMany({ where: { id: { in: leadIds } }, select: { id: true, name: true, phone: true } })
+    ? await prisma.lead.findMany({ where: { id: { in: leadIds }, acquisitionCategory:'NEW_PATIENT' }, select: { id: true, name: true, phone: true } })
     : []
   const leadById = new Map(leads.map(l => [l.id, l]))
 
-  return tasks.map(t => ({
+  return tasks.filter(t => leadById.has(t.entityId)).map(t => ({
     id: t.id,
     title: t.title,
     description: t.description,

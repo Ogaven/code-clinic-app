@@ -63,6 +63,7 @@ export interface OwnershipAuditResult {
 export async function buildOwnershipAudit(): Promise<OwnershipAuditResult> {
   const [allLeads, users, rule] = await Promise.all([
     prisma.lead.findMany({
+      where:{acquisitionCategory:'NEW_PATIENT'},
       select: { id: true, name: true, phone: true, source: true, assignedTo: true, status: true, createdAt: true },
     }),
     prisma.user.findMany({ select: { id: true, firstName: true, lastName: true, isActive: true } }),

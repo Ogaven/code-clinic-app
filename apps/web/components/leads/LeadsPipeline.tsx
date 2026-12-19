@@ -6,6 +6,7 @@ import {
   Phone, Mail, MessageSquare, ExternalLink, Clock, Tag,
 } from 'lucide-react'
 import { cn } from '@/lib/utils'
+import ConversationReview from './ConversationReview'
 import { slaBadge, LeadAutomationPanel } from '@/components/leads/LeadAutomationStatus'
 import { LEAD_SOURCES, resolveInitialSourceFilter } from '@/lib/leadsSourceFilter'
 
@@ -99,7 +100,7 @@ const SOURCE_STYLE: Record<string, string> = {
   OTHER:     'bg-gray-100 text-gray-600 dark:bg-white/10 dark:text-white/60',
 }
 const SOURCE_LABEL: Record<string, string> = {
-  WHATSAPP: 'WhatsApp', FACEBOOK: 'Facebook', INSTAGRAM: 'Instagram', WEBSITE: 'Website',
+  VOICE: 'Phone', SMS: 'SMS', WHATSAPP: 'WhatsApp', FACEBOOK: 'Facebook', INSTAGRAM: 'Instagram', WEBSITE: 'Website',
   QUIZ: 'Quiz', SCOREAPP: 'ScoreApp', FACEBOOK_LEAD_AD: 'FB Lead Ad', WALKIN: 'Walk-in', OTHER: 'Other',
 }
 const STATUS_STYLE: Record<string, string> = {
@@ -207,7 +208,7 @@ function findMatchedConversation(lead: Lead, conversations: ConversationSummary[
 // record already used for currentUserId — DELETE /crm/leads/:id is
 // ADMIN-only server-side (apps/api/src/routes/crm.ts), so hiding the button
 // for non-admins is purely supplementary, not the real enforcement.
-export default function LeadsPipeline({ inboxPath, initialLeadId, initialSource }: { inboxPath: string; initialLeadId?: string | null; initialSource?: string | null }) {
+export default function LeadsPipeline({ inboxPath, initialLeadId, initialSource, initialConversation }: { inboxPath: string; initialLeadId?: string | null; initialSource?: string | null; initialConversation?: string | null }) {
   const API   = '/api-proxy'
   const token = typeof window !== 'undefined' ? localStorage.getItem('cc_token') : null
   const authH = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }
@@ -699,7 +700,7 @@ export default function LeadsPipeline({ inboxPath, initialLeadId, initialSource 
           week's, or the full all-time dataset. */}
       <div className="flex items-center justify-between flex-wrap gap-3">
         <div>
-          <h1 className="text-xl font-semibold text-gray-800 dark:text-white">Leads Pipeline</h1>
+          <h1 className="text-xl font-semibold text-gray-800 dark:text-white">New Patient Enquiries</h1>
           <p className="text-xs text-gray-400 mt-0.5">
             {loading
               ? 'Loading…'
@@ -729,6 +730,8 @@ export default function LeadsPipeline({ inboxPath, initialLeadId, initialSource 
 
       {/* Historical reconciliation runs through protected backend workflows.
           Legacy manual scan/review cards are intentionally removed from the leads dashboard. */}
+
+      <ConversationReview token={token} inboxPath={inboxPath} onSaved={load} initialConversation={initialConversation} />
 
       {/* Pipeline summary */}
       <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">

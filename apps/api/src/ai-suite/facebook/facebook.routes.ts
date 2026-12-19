@@ -4,6 +4,7 @@ import { getAgentReplyV2OpenAI, getCommentReplyOpenAI } from '../agent/agent.ser
 import { isAgentEnabled } from '../takeover/takeover.service'
 import { prisma } from '../../lib/prisma'
 import { maybeNotifyStaff } from '../whatsapp/whatsapp.service'
+import { recordVerifiedConversationInbound } from '../../crm-automation/verified-conversation-intake'
 import { findOrCreateLeadForChannel } from '../../crm-automation/lead-intake.service'
 import { normalizePhone } from '../../utils/phone'
 import { checkMetaWebhookSignature } from '../../lib/webhook-signature'
@@ -459,24 +460,8 @@ export async function processComment(
       postCaption = await fetchPostCaption(postId, channel, token)
     }
 
-    const baseChannel = channel === 'FACEBOOK_COMMENT' ? 'FACEBOOK' : 'INSTAGRAM'
-    // Routed through the single lead-creation orchestration entry point
-    // (Part K). Acknowledgement is skipped: the AI agent already replies to
-    // this same comment in real time through the normal pipeline.
+    // Only verified acquisition conversations may advance a lead.
     const nonPatientEnquiry = classifyNonPatientEnquiry(text)
-    if (!nonPatientEnquiry) {
-      await findOrCreateLeadForChannel({
-        where:      { phone: fromId, status: { notIn: ['CONVERTED', 'LOST'] } },
-        createData: { name: resolvedName || undefined, phone: fromId, source: baseChannel, status: 'NEW', stage: 'NEW', lastMessage: text },
-        onExistingMessage: text,
-        intakeOptions: { skipAcknowledgement: true },
-        // The lead just commented — real operational contact-origin evidence.
-        // Lead-directed sends in this codebase (ack/SLA warm message) only ever
-        // go via WhatsApp today, so evidence is recorded against that channel
-        // regardless of the originating social platform.
-        contactEvidence: { channel: 'WHATSAPP', source: 'INBOUND_MESSAGE' },
-      })
-    }
 
     // Store user message with commentId + postCaption in metadata
     if (!existingInbound) {
@@ -489,6 +474,8 @@ export async function processComment(
         },
       })
     }
+
+    await recordVerifiedConversationInbound(conversation.id, text)
 
     // Creating a message does NOT bump the parent conversation's updatedAt —
     // touch it explicitly so reused threads (repeat commenters) sort by real
@@ -726,21 +713,8 @@ export async function processSocialMessage(
       }
     }
 
-    // Create or update Lead for this social contact — routed through the
-    // single lead-creation orchestration entry point (Part K).
-    // Acknowledgement is skipped: the AI agent already replies to this same
-    // DM in real time through the normal pipeline.
-    const source = channel // 'FACEBOOK' | 'INSTAGRAM'
+    // Unknown and non-acquisition conversations remain in the staff inbox.
     const nonPatientEnquiry = classifyNonPatientEnquiry(text)
-    if (!nonPatientEnquiry) {
-      await findOrCreateLeadForChannel({
-        where:      { phone: senderId, status: { notIn: ['CONVERTED', 'LOST'] } },
-        createData: { name: resolvedName || undefined, phone: senderId, source, status: 'NEW', stage: 'NEW', lastMessage: text },
-        onExistingMessage: text,
-        intakeOptions: { skipAcknowledgement: true },
-        contactEvidence: { channel: 'WHATSAPP', source: 'INBOUND_MESSAGE' },
-      })
-    }
 
     const mediaAttachments = rawAttachments.slice(0, 10).flatMap((attachment: any) => {
       const url = attachment?.payload?.url
@@ -755,6 +729,8 @@ export async function processSocialMessage(
         },
       })
     }
+
+    await recordVerifiedConversationInbound(conversation.id, text)
 
     // Creating a message does NOT bump the parent conversation's updatedAt —
     // touch it explicitly so reused threads sort by real last-activity.

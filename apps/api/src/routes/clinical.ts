@@ -777,7 +777,7 @@ router.get('/analytics/patient-journey', requireAuth, async (req, res) => {
     const completed = new Set(plans.filter(p => p.status === 'Completed').map(p => p.patientId)).size
 
     res.json({
-      leads: await prisma.lead.count(),
+      leads: await prisma.lead.count({where:{acquisitionCategory:'NEW_PATIENT'}}),
       newPatients,
       returning,
       activeTreatment,

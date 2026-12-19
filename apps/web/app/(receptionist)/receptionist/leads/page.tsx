@@ -8,7 +8,7 @@ function LeadsPageContent() {
   const params = useSearchParams()
   const openLeadId = params.get('open')
   const initialSource = params.get('source')
-  return <LeadsPipeline inboxPath="/receptionist/ai-suite/inbox" initialLeadId={openLeadId} initialSource={initialSource} />
+  return <LeadsPipeline inboxPath="/receptionist/ai-suite/inbox" initialLeadId={openLeadId} initialSource={initialSource} initialConversation={params.get('review')} />
 }
 
 export default function LeadsPage() {

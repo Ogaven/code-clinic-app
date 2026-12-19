@@ -28,7 +28,7 @@ describe('resolveQualifiedLeadForPatient — matching order (no name-only matchi
     expect(lead?.id).toBe('lead-1')
     expect(prismaMock.lead.findFirst).toHaveBeenCalledTimes(1)
     expect(prismaMock.lead.findFirst).toHaveBeenCalledWith(expect.objectContaining({
-      where: { convertedToPatientId: 'patient-1', status: { in: ['NEW', 'CONTACTED', 'QUALIFIED'] } },
+      where: { acquisitionCategory: 'NEW_PATIENT', convertedToPatientId: 'patient-1', status: { in: ['NEW', 'CONTACTED', 'QUALIFIED'] } },
     }))
   })
 
