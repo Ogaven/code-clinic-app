@@ -20,7 +20,7 @@ import type { Lead, Patient } from '@prisma/client'
 export async function resolveQualifiedLeadForPatient(patient: Pick<Patient, 'id' | 'phone'>): Promise<Lead | null> {
   // Tier 1 — explicit patient link is authoritative, even if a previous\n  // qualification step was missed. Never revive LOST/CONVERTED leads.\n  // Tier 1 — explicit link
   const explicit = await prisma.lead.findFirst({
-    where:   { convertedToPatientId: patient.id, status: { in: ['NEW', 'CONTACTED', 'QUALIFIED'] } },
+    where:   { acquisitionCategory:'NEW_PATIENT', convertedToPatientId: patient.id, status: { in: ['NEW', 'CONTACTED', 'QUALIFIED'] } },
     orderBy: { updatedAt: 'desc' },
   })
   if (explicit) return explicit
@@ -34,7 +34,7 @@ export async function resolveQualifiedLeadForPatient(patient: Pick<Patient, 'id'
   if (variants.length === 0) return null
 
   return prisma.lead.findFirst({
-    where:   { phone: { in: variants }, status: 'QUALIFIED' },
+    where:   { acquisitionCategory:'NEW_PATIENT', phone: { in: variants }, status: 'QUALIFIED' },
     orderBy: { updatedAt: 'desc' },
   })
 }

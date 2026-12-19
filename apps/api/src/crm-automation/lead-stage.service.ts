@@ -121,7 +121,7 @@ export async function advanceLeadOnHumanReply(phoneNumber: string, byUserId: str
     const variants = phoneVariants(phoneNumber)
     if (variants.length === 0) return
     const lead = await prisma.lead.findFirst({
-      where:   { phone: { in: variants }, status: { notIn: ['CONVERTED', 'LOST'] } },
+      where:   { acquisitionCategory:'NEW_PATIENT', phone: { in: variants }, status: { notIn: ['CONVERTED', 'LOST'] } },
       orderBy: { updatedAt: 'desc' },
     })
     if (!lead) return
@@ -129,6 +129,11 @@ export async function advanceLeadOnHumanReply(phoneNumber: string, byUserId: str
   } catch (err) {
     console.error('[LeadStage] advanceLeadOnHumanReply failed (non-fatal):', err)
   }
+}
+
+export async function advanceVerifiedLeadOnHumanReply(leadId: string, byUserId: string): Promise<void> {
+  const lead = await prisma.lead.findUnique({where:{id:leadId}})
+  if (lead?.acquisitionCategory === 'NEW_PATIENT' && !['CONVERTED','LOST'].includes(lead.status)) await logHumanReply(leadId,byUserId)
 }
 
 // Records an inbound message from the lead without necessarily being "the"
@@ -196,7 +201,7 @@ export async function sweepStaleContactedLeads(): Promise<number> {
   // so this fetches a coarse candidate set (status + outbound age) and the
   // loop below does the precise "replied after the last outbound?" check.
   const candidates = await prisma.lead.findMany({
-    where: {
+    where: { acquisitionCategory: 'NEW_PATIENT',
       status: 'CONTACTED',
       lastOutboundAt: { not: null, lte: cutoff },
     },

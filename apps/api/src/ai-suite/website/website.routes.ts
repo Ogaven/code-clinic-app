@@ -7,7 +7,7 @@ import { getAgentReplyV2OpenAI } from '../agent/agent.service'
 import { isAgentEnabled }       from '../takeover/takeover.service'
 import { prisma }               from '../../lib/prisma'
 import { sendWhatsAppMessage }  from '../whatsapp/whatsapp.service'
-import { findOrCreateLeadForChannel } from '../../crm-automation/lead-intake.service'
+import { recordVerifiedConversationInbound } from '../../crm-automation/verified-conversation-intake'
 
 const STAFF_WHATSAPP = process.env.STAFF_WHATSAPP_NUMBER ?? '+256394836298'
 
@@ -92,15 +92,7 @@ router.post('/message', async (req, res) => {
         // Upsert lead — routed through the single lead-creation orchestration
         // entry point (Part K). Acknowledgement is skipped: the AI agent
         // already replies to this same inbound message in real time.
-        if (!classifyNonPatientEnquiry(message)) await findOrCreateLeadForChannel({
-          where:      { phone: sessionId, source: 'WEBSITE', status: { notIn: ['CONVERTED', 'LOST'] } },
-          createData: { phone: sessionId, source: 'WEBSITE', status: 'NEW', stage: 'NEW', lastMessage: message, name: extractedName || null },
-          onExistingMessage: message,
-          onExistingNameIfMissing: extractedName,
-          intakeOptions: { skipAcknowledgement: true },
-          // The lead just messaged us via the website chat widget — real operational contact-origin evidence.
-          contactEvidence: { channel: 'WHATSAPP', source: 'WEB_FORM' },
-        })
+        await recordVerifiedConversationInbound(conversation.id, message)
       } catch (e: any) {
         console.error('[Website] Post-response error:', e?.message)
       }

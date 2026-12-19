@@ -26,6 +26,7 @@ vi.mock('../ai-suite/agent/agent.service', () => ({ getAgentReplyV2OpenAI, getCo
 vi.mock('../ai-suite/takeover/takeover.service', () => ({ isAgentEnabled }))
 vi.mock('../ai-suite/whatsapp/whatsapp.service', () => ({ maybeNotifyStaff }))
 vi.mock('../crm-automation/lead-intake.service', () => ({ findOrCreateLeadForChannel }))
+vi.mock('../crm-automation/verified-conversation-intake', () => ({ recordVerifiedConversationInbound: vi.fn().mockResolvedValue(false) }))
 
 import { processSocialMessage, processComment, sendSocialReply, sendCommentReply } from '../ai-suite/facebook/facebook.routes'
 
@@ -402,9 +403,7 @@ describe('Facebook social identity enrichment', () => {
       where: { id: 'conv-existing' },
       data: expect.objectContaining({ profilePictureUrl: 'https://example.test/jane.jpg' }),
     }))
-    expect(findOrCreateLeadForChannel).toHaveBeenCalledWith(expect.objectContaining({
-      createData: expect.objectContaining({ name: 'Jane Doe' }),
-    }))
+    expect(findOrCreateLeadForChannel).not.toHaveBeenCalled()
   })
 
   it('keeps the Facebook commenter name and post caption context for the AI', async () => {

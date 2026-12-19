@@ -22,6 +22,7 @@ import { Router }    from 'express'
 import { prisma }    from '../../lib/prisma'
 import { runAgent }  from '../../services/agent/unified-agent'
 import { normalizePhone } from '../../utils/phone'
+import { recordVerifiedConversationInbound } from '../../crm-automation/verified-conversation-intake'
 import { contactConversation, notifyContactIdentityReview, resolveContactIdentity } from '../../services/contact-identity.service'
 
 const router = Router()
@@ -60,6 +61,7 @@ router.post('/llm', async (req, res) => {
     const conversation = await contactConversation(identity, 'VOICE')
     if (identity.requiresReview || !conversation.agentEnabled || conversation.status === 'HUMAN_TAKEOVER') {
       await prisma.aiMessage.create({ data: { conversationId: conversation.id, role: 'USER', content: userText } })
+      if (agentMode === 'INBOUND') await recordVerifiedConversationInbound(conversation.id,userText)
       await notifyContactIdentityReview(conversation.id)
       return res.json(openAiResponse('A member of our team can help verify your details. Please contact reception on 0205477000.', callId))
     }
@@ -83,6 +85,7 @@ router.post('/llm', async (req, res) => {
           { conversationId: conversation.id, role: 'AGENT', content: replyText },
         ],
       }).catch(() => null)
+      if (agentMode === 'INBOUND') await recordVerifiedConversationInbound(conversation.id,userText)
     }
 
     return res.json(openAiResponse(replyText, callId))

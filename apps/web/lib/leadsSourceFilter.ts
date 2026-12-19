@@ -2,7 +2,7 @@
 // supports filtering by — shared between LeadsPipeline.tsx's own filter
 // pills and the Sources -> Pipeline ?source=X drill-down seeding below, so
 // the two can never silently drift apart.
-export const LEAD_SOURCES = ['WHATSAPP', 'FACEBOOK', 'INSTAGRAM', 'WEBSITE', 'QUIZ', 'SCOREAPP', 'FACEBOOK_LEAD_AD', 'WALKIN', 'OTHER'] as const
+export const LEAD_SOURCES = ['WHATSAPP', 'VOICE', 'SMS', 'FACEBOOK', 'INSTAGRAM', 'WEBSITE', 'QUIZ', 'SCOREAPP', 'FACEBOOK_LEAD_AD', 'WALKIN', 'OTHER'] as const
 
 // Resolves what LeadsPipeline's srcFilter state should be seeded to from
 // ?source=X on the Pipeline URL (see SourcesWorkspace.tsx's drill-down

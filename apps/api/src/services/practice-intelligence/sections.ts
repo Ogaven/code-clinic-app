@@ -222,7 +222,7 @@ export async function loadGrowth(db: Db, startDate: string, endDate: string, now
     db.patient.groupBy({ by: ['crmReferralSource'], where: { createdAt: { gte: start, lt: end } }, _count: { _all: true } }),
     db.patient.groupBy({ by: ['recallStatus', 'recallInterval'], where: { isActive: true }, _count: { _all: true } }),
     db.patient.count({ where: { isActive: true, recallInterval: { not: null }, recallStatus: { in: ['DUE', 'OVERDUE_30', 'OVERDUE_90', 'OVERDUE_180_PLUS'] }, appointments: { none: { startAt: { gte: now }, status: { notIn: ['CANCELLED', 'CANCELLED_RESCHEDULED', 'RESCHEDULED', 'NO_SHOW', 'IMPORTED'] } } } } }),
-    db.lead.groupBy({ by: ['status'], where: { createdAt: { gte: start, lt: end } }, _count: { _all: true } }),
+    db.lead.groupBy({ by: ['status'], where: { acquisitionCategory: 'NEW_PATIENT', createdAt: { gte: start, lt: end } }, _count: { _all: true } }),
     db.appointment.findMany({
       where: { startAt: { gte: start, lt: end }, status: { in: ['ARRIVED', 'CHECKED_IN', 'WAITING', 'IN_OPERATORY', 'IN_CHAIR', 'WITH_PROVIDER', 'IN_PROGRESS', 'SESSION_COMPLETE', 'READY_CHECKOUT', 'CHECKOUT', 'COMPLETED', 'DEPARTED'] } },
       select: { patientId: true }, distinct: ['patientId'], take: 20_000,

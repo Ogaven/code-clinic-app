@@ -6,11 +6,13 @@ import { stageConversionRates } from '../../crm-automation/reporting.service'
 
 // Synthetic recorded milestones. Query evaluation deliberately keeps duplicate
 // transitions so an implementation that counts events would overstate rates.
-let leads: { history: string[] }[] = []
+let leads: { history: string[]; acquisitionCategory?: string }[] = []
 function matches(lead: typeof leads[number], where: any): boolean {
   if (!where) return true
+  if (where.acquisitionCategory && (lead.acquisitionCategory || 'NEW_PATIENT') !== where.acquisitionCategory) return false
   if (where.AND) return where.AND.every((condition: any) => matches(lead, condition))
   if (where.stageHistory?.none) return lead.history.length === 0
+  if (!where.stageHistory) return true
   return lead.history.includes(where.stageHistory.some.toStage)
 }
 beforeEach(() => {
@@ -48,6 +50,13 @@ describe('stage conversion — unique leads and documented milestone cohorts', (
     expect(report.note).toContain('does not prove attendance')
   })
 
+  it('excludes unverified, existing-patient, administrative and spam records from every milestone', async () => {
+    leads = [
+      { history: ['CONTACTED','QUALIFIED','CONVERTED'] },
+      ...['PENDING','EXISTING_PATIENT','ADMIN_ENQUIRY','SPAM_JOBS'].map(acquisitionCategory => ({ acquisitionCategory, history:['CONTACTED','QUALIFIED','CONVERTED'] })),
+    ]
+    expect((await stageConversionRates()).totals).toEqual({totalNew:1,contactedCount:1,qualifiedCount:1,convertedCount:1})
+  })
   it('shows unavailable rates when no denominator exists', async () => {
     expect(await stageConversionRates()).toMatchObject({
       newToContactedRate: null, contactedToQualifiedRate: null, qualifiedToConvertedRate: null,

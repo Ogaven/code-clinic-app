@@ -646,6 +646,9 @@ model Lead {
   utmContent            String?
   utmTerm               String?
 
+  acquisitionCategory String @default("NEW_PATIENT")
+  acquisitionReviewedBy String?
+  acquisitionReviewedAt DateTime?
   nurtureLogs         NurtureLog[]
   stageHistory        LeadStageHistory[]
   slaEvents           LeadSlaEvent[]
@@ -659,6 +662,7 @@ model Lead {
   @@index([firstReplyAt])
   @@index([createdAt])
   @@index([campaignId])
+  @@index([acquisitionCategory])
   @@map("leads")
 }
 
@@ -1270,11 +1274,17 @@ model AiConversation {
   createdAt         DateTime           @default(now())
   updatedAt         DateTime           @updatedAt
 
+  enquiryCategory String @default("PENDING")
+  enquiryReviewedBy String?
+  enquiryReviewedAt DateTime?
+  acquisitionLeadId String?
+
   messages     AiMessage[]
   usageLogs    AiUsageLog[]
 
   @@index([phoneNumber])
   @@index([channel, status, phoneNumber])
+  @@index([enquiryCategory, updatedAt])
   @@map("ai_conversations")
 }
 

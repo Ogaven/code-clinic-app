@@ -3,6 +3,7 @@
 // built for this workstream plus existing Patient/Invoice/CallEvent data.
 // ─────────────────────────────────────────────────────────────────────────
 import { prisma } from '../lib/prisma'
+import { VERIFIED_ACQUISITION } from './conversation-classification'
 
 function median(values: number[]): number {
   if (values.length === 0) return 0
@@ -14,7 +15,7 @@ function median(values: number[]): number {
 // ── (1) Response-time leaderboard — avg/median first reply time per owner ──
 export async function responseTimeLeaderboard() {
   const leads = await prisma.lead.findMany({
-    where:  { assignedTo: { not: null }, firstHumanReplyAt: { not: null } },
+    where:  { ...VERIFIED_ACQUISITION, assignedTo: { not: null }, firstHumanReplyAt: { not: null } },
     select: { assignedTo: true, createdAt: true, firstHumanReplyAt: true },
   })
 
@@ -46,13 +47,13 @@ export async function stageConversionRates() {
   // an earlier contact or qualification.
   const reached = (toStage: string) => ({ stageHistory: { some: { toStage } } })
   const [totalNew, contactedCount, qualifiedCount, convertedCount, qualifiedFromContactedCount, convertedFromQualifiedCount, leadsWithoutStageHistory] = await Promise.all([
-    prisma.lead.count(),
-    prisma.lead.count({ where: reached('CONTACTED') }),
-    prisma.lead.count({ where: reached('QUALIFIED') }),
-    prisma.lead.count({ where: reached('CONVERTED') }),
-    prisma.lead.count({ where: { AND: [reached('CONTACTED'), reached('QUALIFIED')] } }),
-    prisma.lead.count({ where: { AND: [reached('QUALIFIED'), reached('CONVERTED')] } }),
-    prisma.lead.count({ where: { stageHistory: { none: {} } } }),
+    prisma.lead.count({ where: VERIFIED_ACQUISITION }),
+    prisma.lead.count({ where: { ...VERIFIED_ACQUISITION, ...reached('CONTACTED') } }),
+    prisma.lead.count({ where: { ...VERIFIED_ACQUISITION, ...reached('QUALIFIED') } }),
+    prisma.lead.count({ where: { ...VERIFIED_ACQUISITION, ...reached('CONVERTED') } }),
+    prisma.lead.count({ where: { ...VERIFIED_ACQUISITION, AND: [reached('CONTACTED'), reached('QUALIFIED')] } }),
+    prisma.lead.count({ where: { ...VERIFIED_ACQUISITION, AND: [reached('QUALIFIED'), reached('CONVERTED')] } }),
+    prisma.lead.count({ where: { ...VERIFIED_ACQUISITION, stageHistory: { none: {} } } }),
   ])
 
   return {
@@ -62,7 +63,7 @@ export async function stageConversionRates() {
     totals: { totalNew, contactedCount, qualifiedCount, convertedCount },
     cohorts: { qualifiedFromContactedCount, convertedFromQualifiedCount },
     leadsWithoutStageHistory,
-    note: 'Lifetime rates count distinct leads with recorded stage history. Each later-stage rate counts leads with both recorded milestones. Missing history is not inferred. Converted can mean patient conversion, appointment booking, or treatment start; it does not prove attendance, treatment acceptance, or payment.',
+    note: 'Lifetime rates count confirmed new-patient acquisition records with recorded stage history. Each later-stage rate counts leads with both recorded milestones. Missing history is not inferred. Converted can mean patient conversion, appointment booking, or treatment start; it does not prove attendance, treatment acceptance, or payment.',
   }
 }
 
@@ -70,7 +71,7 @@ export async function stageConversionRates() {
 export async function staleLeadsByOwner() {
   const stale = await prisma.lead.findMany({
     where: {
-      firstHumanReplyAt: null,
+      ...VERIFIED_ACQUISITION, firstHumanReplyAt: null,
       status: { notIn: ['CONVERTED', 'LOST'] },
       createdAt: { lte: new Date(Date.now() - 24 * 60 * 60 * 1000) },
     },
@@ -89,7 +90,7 @@ export async function staleLeadsByOwner() {
 export async function weeklyColdLeadsDigest() {
   const sevenDaysAgo = new Date(Date.now() - 7 * 86_400_000)
   const lost = await prisma.leadStageHistory.findMany({
-    where:  { toStage: 'LOST', changedAt: { gte: sevenDaysAgo } },
+    where:  { lead: VERIFIED_ACQUISITION, toStage: 'LOST', changedAt: { gte: sevenDaysAgo } },
     include: { lead: { select: { id: true, name: true, phone: true, source: true, lossReason: true } } },
     orderBy: { changedAt: 'desc' },
   })
@@ -164,21 +165,21 @@ export async function agingReceivablesReport() {
 // lead-only view would blur two different levels of evidence together.
 export async function sourcePerformance() {
   const reached = (toStage: string) => ({ stageHistory: { some: { toStage } } })
-  const sources = await prisma.lead.findMany({ distinct: ['source'], select: { source: true } })
+  const sources = await prisma.lead.findMany({ where: VERIFIED_ACQUISITION, distinct: ['source'], select: { source: true } })
 
   const rows = await Promise.all(sources.map(async ({ source }) => {
     const [leadCount, qualifiedCount, convertedCount, lostCount] = await Promise.all([
-      prisma.lead.count({ where: { source } }),
-      prisma.lead.count({ where: { source, ...reached('QUALIFIED') } }),
-      prisma.lead.count({ where: { source, ...reached('CONVERTED') } }),
-      prisma.lead.count({ where: { source, status: 'LOST' } }),
+      prisma.lead.count({ where: { ...VERIFIED_ACQUISITION, source } }),
+      prisma.lead.count({ where: { ...VERIFIED_ACQUISITION, source, ...reached('QUALIFIED') } }),
+      prisma.lead.count({ where: { ...VERIFIED_ACQUISITION, source, ...reached('CONVERTED') } }),
+      prisma.lead.count({ where: { ...VERIFIED_ACQUISITION, source, status: 'LOST' } }),
     ])
     return { source, leadCount, qualifiedCount, convertedCount, lostCount }
   }))
 
   return {
     sources: rows.sort((a, b) => b.leadCount - a.leadCount),
-    note: 'Counts are lifetime, distinct leads (qualified/converted use recorded stage history, not current status, so a lead that reached a stage and later moved on is still counted). No revenue or "booked" figure is included here — see the Revenue workspace for attributed revenue by source.',
+    note: 'Counts are lifetime, confirmed new-patient acquisition records (qualified/converted use recorded stage history, not current status, so a lead that reached a stage and later moved on is still counted). No revenue or "booked" figure is included here — see the Revenue workspace for attributed revenue by source.',
   }
 }
 
@@ -187,7 +188,7 @@ export async function sourcePerformance() {
 // (see schema.prisma), so this reports exactly what staff typed, verbatim.
 export async function lostReasonsBreakdown() {
   const lost = await prisma.lead.findMany({
-    where:  { status: 'LOST' },
+    where:  { ...VERIFIED_ACQUISITION, status: 'LOST' },
     select: { lossReason: true },
   })
   const counts = new Map<string, number>()
@@ -235,7 +236,7 @@ export async function campaignPerformance() {
   const reached = (toStage: string) => ({ stageHistory: { some: { toStage } } })
 
   const campaigns = await prisma.lead.findMany({
-    where: { campaignId: { not: null } },
+    where: { ...VERIFIED_ACQUISITION, campaignId: { not: null } },
     distinct: ['campaignId'],
     select: { campaignId: true, campaignName: true },
   })
@@ -243,10 +244,10 @@ export async function campaignPerformance() {
   const [rows, revenue] = await Promise.all([
     Promise.all(campaigns.map(async ({ campaignId, campaignName }) => {
       const [leadCount, qualifiedCount, convertedCount, lostCount] = await Promise.all([
-        prisma.lead.count({ where: { campaignId } }),
-        prisma.lead.count({ where: { campaignId, ...reached('QUALIFIED') } }),
-        prisma.lead.count({ where: { campaignId, ...reached('CONVERTED') } }),
-        prisma.lead.count({ where: { campaignId, status: 'LOST' } }),
+        prisma.lead.count({ where: { ...VERIFIED_ACQUISITION, campaignId } }),
+        prisma.lead.count({ where: { ...VERIFIED_ACQUISITION, campaignId, ...reached('QUALIFIED') } }),
+        prisma.lead.count({ where: { ...VERIFIED_ACQUISITION, campaignId, ...reached('CONVERTED') } }),
+        prisma.lead.count({ where: { ...VERIFIED_ACQUISITION, campaignId, status: 'LOST' } }),
       ])
       return { campaignId, campaignName, leadCount, qualifiedCount, convertedCount, lostCount }
     })),
@@ -287,7 +288,7 @@ function buildDaySeries(days: number, timestamps: Date[]): Array<{ date: string;
 
 export async function leadTrend(days = 30) {
   const since = new Date(Date.now() - days * 86_400_000)
-  const leads = await prisma.lead.findMany({ where: { createdAt: { gte: since } }, select: { createdAt: true } })
+  const leads = await prisma.lead.findMany({ where: { ...VERIFIED_ACQUISITION, createdAt: { gte: since } }, select: { createdAt: true } })
   return { days, series: buildDaySeries(days, leads.map(l => l.createdAt)) }
 }
 
@@ -297,7 +298,7 @@ export async function leadTrend(days = 30) {
 export async function conversionTrend(days = 30) {
   const since = new Date(Date.now() - days * 86_400_000)
   const conversions = await prisma.leadStageHistory.findMany({
-    where:  { toStage: 'CONVERTED', changedAt: { gte: since } },
+    where:  { lead: VERIFIED_ACQUISITION, toStage: 'CONVERTED', changedAt: { gte: since } },
     select: { changedAt: true },
   })
   return { days, series: buildDaySeries(days, conversions.map(c => c.changedAt)) }
