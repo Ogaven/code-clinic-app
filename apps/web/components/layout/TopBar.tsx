@@ -56,7 +56,8 @@ const NAV: NavLink[] = [
   { label: 'CRM', children: [
     { label: 'Dashboard', href: '/crm' },
     { label: 'Leads', href: '/leads', children: [
-      { label: 'Pipeline', href: '/leads' },
+      { label: 'Conversation classification', href: '/leads/review' },
+      { label: 'New patient pipeline', href: '/leads' },
       { label: 'Needs Attention', href: '/crm/needs-attention' },
       { label: 'Sources', href: '/crm/sources' },
       { label: 'Campaigns', href: '/campaigns' },
