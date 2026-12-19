@@ -463,7 +463,11 @@ router.patch('/treatment/:id/status', requireAuth, async (req, res) => {
     })
     if (!before) { res.status(404).json({ error: 'Treatment plan not found' }); return }
     if (before.status === 'Completed' && (status !== 'Completed' || ('doctorId' in followUpData && followUpData.doctorId !== before.doctorId))) {
-      return res.status(409).json({ error: 'Completed treatment changes require a correction in Completed Treatment Records.' })
+      return res.status(409).json({ error: 'Open the patient’s Treatment Plan to correct or remove a completed treatment.' })
+    }
+    if (before.status === 'Cancelled' && (status !== 'Cancelled' || ('doctorId' in followUpData && followUpData.doctorId !== before.doctorId)) &&
+      await prisma.clinicalProductionEntry.findFirst({ where: { kind: 'DELIVERY', OR: [{ treatmentPlanId: before.id }, { appointment: { treatmentPlanId: before.id } }] }, select: { id: true } })) {
+      return res.status(409).json({ error: 'This removed treatment is kept for your records. Add a new treatment if needed.' })
     }
     if (status === 'Completed' && before.status !== 'Completed') {
       if (req.user!.role === 'RECEPTIONIST') return res.status(403).json({ error: 'A dentist or authorized administrator must confirm completion.' })
@@ -730,6 +734,10 @@ router.patch('/treatment/:id/follow-up', requireAuth, async (req, res) => {
     if (followUpData.followUpAt && await requiresHistoricalTreatmentReview(prisma, before)) {
       res.status(409).json({ error: 'An assigned dentist must review this historical treatment before reactivation' }); return
     }
+    if (before.status === 'Cancelled' && 'doctorId' in followUpData && followUpData.doctorId !== before.doctorId &&
+      await prisma.clinicalProductionEntry.findFirst({ where: { kind: 'DELIVERY', OR: [{ treatmentPlanId: before.id }, { appointment: { treatmentPlanId: before.id } }] }, select: { id: true } })) {
+      return res.status(409).json({ error: 'The dentist for a removed treatment cannot be changed.' })
+    }
     if (before?.status === 'Completed' && 'doctorId' in followUpData && followUpData.doctorId !== before.doctorId) {
       return res.status(409).json({ error: 'The dentist for a completed treatment cannot be changed here.' })
     }
@@ -956,7 +964,12 @@ router.patch('/treatment/bulk-status', requireAuth, async (req, res) => {
     })
 
     const result = await prisma.treatmentPlan.updateMany({
-      where: { id: { in: ids }, status: { not: 'Completed' }, ...(doctorId ? { doctorId } : {}) },
+      where: { id: { in: ids }, status: { not: 'Completed' }, ...(doctorId ? { doctorId } : {}),
+        ...(status !== 'Cancelled' ? { OR: [
+          { status: { not: 'Cancelled' } },
+          { clinicalProductionEntries: { none: { kind: 'DELIVERY' } }, appointments: { none: { clinicalProductionEntries: { some: { kind: 'DELIVERY' } } } } },
+        ] } : {}),
+      },
       data:  { status },
     })
 
