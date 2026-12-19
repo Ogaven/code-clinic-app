@@ -1,3 +1,5 @@
+BEGIN;
+
 ALTER TABLE "leads" ADD COLUMN "acquisitionCategory" TEXT NOT NULL DEFAULT 'NEW_PATIENT',
  ADD COLUMN "acquisitionReviewedBy" TEXT, ADD COLUMN "acquisitionReviewedAt" TIMESTAMP(3);
 -- Historical conversations were treated as acquisition by default. Preserve
@@ -10,3 +12,5 @@ ALTER TABLE "ai_conversations" ADD COLUMN "enquiryCategory" TEXT NOT NULL DEFAUL
  ADD COLUMN "enquiryReviewedBy" TEXT, ADD COLUMN "enquiryReviewedAt" TIMESTAMP(3),
  ADD COLUMN "acquisitionLeadId" TEXT;
 CREATE INDEX "ai_conversations_enquiryCategory_updatedAt_idx" ON "ai_conversations"("enquiryCategory","updatedAt");
+
+COMMIT;

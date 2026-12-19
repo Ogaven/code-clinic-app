@@ -162,12 +162,13 @@ export default function CrmDashboard({ leadsHref, followUpsHref, needsAttentionH
       {/* Header */}
       <div>
         <h1 className="text-xl font-extrabold text-gray-800 dark:text-white">CRM</h1>
-        <p className="text-sm text-gray-500 dark:text-white/50">Track enquiries, sales activity, conversions and revenue.</p>
+        <p className="text-sm text-gray-500 dark:text-white/50">Track confirmed new-patient enquiries, appointments and revenue.</p>
       </div>
 
+      <p className="text-xs text-gray-500 dark:text-white/60">Earlier unverified conversations, patient-care questions, administrative enquiries and jobs or spam are excluded from acquisition figures. <a href={leadsHref} className="text-sky-600 underline">Review enquiries</a>.</p>
       {/* Primary KPIs — lead-funnel only, real distinct-lead counts */}
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-        <Kpi icon={Users} label="Total Leads" value={totals ? String(totals.totalNew) : '—'} tone="bg-blue-50 text-blue-600 dark:bg-blue-400/15 dark:text-blue-300" />
+        <Kpi icon={Users} label="Confirmed New-Patient Enquiries" value={totals ? String(totals.totalNew) : '—'} tone="bg-blue-50 text-blue-600 dark:bg-blue-400/15 dark:text-blue-300" />
         <Kpi icon={AlertCircle} label="Leads Needing Attention" value={attentionCount !== null ? String(attentionCount) : '—'} tone="bg-amber-50 text-amber-600 dark:bg-amber-400/15 dark:text-amber-300" />
         <Kpi icon={UserCheck} label="Qualified" value={totals ? String(totals.qualifiedCount) : '—'} tone="bg-cyan-50 text-cyan-600 dark:bg-cyan-400/15 dark:text-cyan-300" />
         <Kpi icon={TrendingUp} label="Converted" value={totals ? String(totals.convertedCount) : '—'} tone="bg-emerald-50 text-emerald-600 dark:bg-emerald-400/15 dark:text-emerald-300" />
