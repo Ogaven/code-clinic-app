@@ -14,6 +14,7 @@ vi.mock('../lib/prisma', async () => {
 
 import { prisma } from '../lib/prisma'
 import router from '../routes/clinical-production'
+import { correctCompletedTreatment } from '../services/correct-completed-treatment'
 import { recordCompletedTreatment } from '../services/record-completed-treatment'
 
 describe.skipIf(!isolatedUrl)('clinical production authenticated PostgreSQL integration (disposable CI DB only)', () => {
@@ -58,8 +59,7 @@ describe.skipIf(!isolatedUrl)('clinical production authenticated PostgreSQL inte
   afterAll(async () => {
     if (server) await new Promise<void>((resolve, reject) => server.close(err => err ? reject(err) : resolve()))
     if (isolatedUrl) {
-      const entries = await prisma.clinicalProductionEntry.findMany({ where: { patientId: ids.patient }, select: { id: true } })
-      await prisma.auditLog.deleteMany({ where: { resource: 'CLINICAL_PRODUCTION', resourceId: { in: entries.map(e => e.id) } } })
+      await prisma.auditLog.deleteMany({ where: { userId: { in: [ids.recorder, ids.reviewer, ids.doctor] } } })
       await prisma.clinicalProductionEntry.deleteMany({ where: { patientId: ids.patient, originalEntryId: { not: null } } })
       await prisma.clinicalProductionEntry.deleteMany({ where: { patientId: ids.patient } })
       await prisma.treatmentPlan.deleteMany({ where: { patientId: ids.patient } })
@@ -104,6 +104,39 @@ describe.skipIf(!isolatedUrl)('clinical production authenticated PostgreSQL inte
     const records = await prisma.clinicalProductionEntry.findMany({ where: { treatmentPlanId: { in: plans.map(p => p.id) } } })
     expect(records.map(r => r.amountUGX)).toEqual([900000, 900000])
     expect(records.every(r => r.approvalStatus === 'APPROVED' && r.appointmentId === null)).toBe(true)
+  })
+
+  it('atomically edits and removes a completed treatment, preserving the delivery and correcting the original day', async () => {
+    const planned = await prisma.treatmentPlan.create({ data: {
+      id: key('correctable'), patientId: ids.patient, doctorId, status: 'In Progress',
+      quantity: 1, costPerUnit: 150000, discount: 0,
+    } })
+    // Use a uniquely linked approved delivery, even if there are unrelated
+    // historical manual records for the synthetic test patient.
+    const completed = await prisma.treatmentPlan.update({ where: { id: planned.id }, data: { status: 'Completed' } })
+    const original = await prisma.clinicalProductionEntry.create({ data: {
+      patientId: ids.patient, treatmentPlanId: completed.id, deliveredAt: new Date('2026-10-21T09:00:00Z'),
+      kind: 'DELIVERY', amountUGX: 150000, approvalStatus: 'APPROVED', recordedById: ids.doctor,
+      approvedById: ids.doctor, approvedAt: new Date(), sourceKey: 'treatment-completed:' + completed.id,
+      note: 'Synthetic automatic completion',
+    } })
+    const updated = await correctCompletedTreatment(completed, {
+      where: { id: completed.id, updatedAt: completed.updatedAt }, data: { costPerUnit: 130000 },
+    }, 130000, ids.doctor)
+    expect(updated.costPerUnit).toBe(130000)
+    const cancel = () => correctCompletedTreatment(updated, {
+      where: { id: updated.id, updatedAt: updated.updatedAt }, data: { status: 'Cancelled' },
+    }, 0, ids.doctor, true)
+    const results = await Promise.allSettled([cancel(), cancel()])
+    expect(results.filter(r => r.status === 'fulfilled').length).toBe(2)
+    const history = await prisma.clinicalProductionEntry.findMany({ where: { treatmentPlanId: completed.id } })
+    expect(history).toHaveLength(3)
+    expect(history.reduce((sum, e) => sum + e.amountUGX, 0)).toBe(0)
+    expect(history.every(e => e.approvalStatus === 'APPROVED' && e.deliveredAt.getTime() === original.deliveredAt.getTime())).toBe(true)
+    expect(history.find(e => e.id === original.id)?.amountUGX).toBe(150000)
+    expect((await prisma.treatmentPlan.findUniqueOrThrow({ where: { id: completed.id } })).status).toBe('Cancelled')
+    const summary = await request('/summary?startDate=2026-10-21&endDate=2026-10-21', ids.reviewer)
+    expect((await summary.json() as { netClinicalProductionUGX: number }).netClinicalProductionUGX).toBe(0)
   })
 
   it('rejects excessive corrections and rolls back approval when audit persistence fails', async () => {
