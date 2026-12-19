@@ -38,7 +38,8 @@ export async function recordCompletedTreatment(
       // return the completed plan instead of telling the dentist to record it
       // again or surfacing a misleading conflict.
       if (conflicting.sourceKey === `treatment-completed:${existing.id}`) {
-        return tx.treatmentPlan.findUnique({ where: { id: existing.id } })
+        const current = await tx.treatmentPlan.findUnique({ where: { id: existing.id } })
+        return current?.status === 'Completed' ? current : null
       }
       const updated = await tx.treatmentPlan.update(update)
       await tx.auditLog.create({ data: {

@@ -142,14 +142,14 @@ export async function loadBriefing(db: Db, period: PeriodKey, now: Date, doctorI
     const [plans, linked] = await Promise.all([
       db.treatmentPlan.findMany({
         where: { id: { in: planIds } },
-        select: { id: true, quantity: true, costPerUnit: true, discount: true, clinicalProductionEntries: { where: { approvalStatus: 'APPROVED', deliveredAt: { lt: start } }, select: { amountUGX: true } } },
+        select: { id: true, status: true, quantity: true, costPerUnit: true, discount: true, clinicalProductionEntries: { where: { approvalStatus: 'APPROVED', deliveredAt: { lt: start } }, select: { amountUGX: true } } },
       }),
       db.appointment.findMany({ where: { treatmentPlanId: { in: planIds }, startAt: { gte: start } }, select: { treatmentPlanId: true, status: true }, take: 20_000 }),
     ])
     for (const p of plans) {
       const delivered = p.clinicalProductionEntries.reduce((s, e) => s + e.amountUGX, 0)
       const visits = linked.filter(l => l.treatmentPlanId === p.id && countsAsScheduled(l.status)).length
-      planShares.set(p.id, { remainingUGX: Math.max(0, planValue(p) - Math.max(0, delivered)), remainingVisits: Math.max(1, visits) })
+      planShares.set(p.id, { remainingUGX: p.status === 'Cancelled' ? 0 : Math.max(0, planValue(p) - Math.max(0, delivered)), remainingVisits: Math.max(1, visits) })
     }
   }
 

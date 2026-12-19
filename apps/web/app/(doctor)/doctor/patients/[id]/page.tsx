@@ -692,11 +692,12 @@ function TreatmentPlanTab({ patientId, token }: { patientId: string; token: stri
   const handleStatusChange = async (planId: string, status: string) => {
     const plan = plans.find(p => p.id === planId)
     if (!plan) return
+    if (plan.status === 'Completed' && status === 'Cancelled') { await handleDelete(planId); return }
     setTreatmentError(null)
     try {
       const res = await fetch(`/api-proxy/clinical/patients/${patientId}/treatment-plans/${planId}`, {
         method: 'PUT', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-        body: JSON.stringify({ ...plan, status }),
+        body: JSON.stringify({ ...plan, status, expectedUpdatedAt: plan.updatedAt }),
       })
       const result = await res.json().catch(() => null)
       if (!res.ok) { setTreatmentError(result?.error || 'Treatment was not updated. Please try again.'); return }
@@ -705,15 +706,22 @@ function TreatmentPlanTab({ patientId, token }: { patientId: string; token: stri
   }
 
   const handleDelete = async (planId: string) => {
-    if (!confirm('Remove this treatment?')) return
+    const plan = plans.find(p => p.id === planId)
+    if (!plan) return
+    const message = plan.status === 'Completed'
+      ? 'Remove this completed treatment entered by mistake? Its recorded treatment value will be reversed. Existing invoices and payments will not change.'
+      : 'Remove this treatment from the active plan? It will remain in the patient history.'
+    if (!confirm(message)) return
     setTreatmentError(null)
     try {
       const res = await fetch(`/api-proxy/clinical/patients/${patientId}/treatment-plans/${planId}`, {
-        method: 'DELETE', headers: { Authorization: `Bearer ${token}` },
+        method: 'DELETE', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ expectedUpdatedAt: plan.updatedAt }),
       })
       const result = await res.json().catch(() => null)
       if (!res.ok) { setTreatmentError(result?.error || 'Treatment could not be removed.'); return }
-      setPlans(prev => prev.filter(p => p.id !== planId))
+      if (result?.plan) setPlans(prev => prev.map(p => p.id === planId ? result.plan : p))
+      else setPlans(prev => prev.filter(p => p.id !== planId))
     } catch { setTreatmentError('Treatment could not be removed. Check your connection and try again.') }
   }
 
@@ -723,16 +731,21 @@ function TreatmentPlanTab({ patientId, token }: { patientId: string; token: stri
     setEditForm({
       serviceId: p.serviceId || '', toothNumber: p.toothNumber || '', quantity: p.quantity || 1,
       costPerUnit: p.costPerUnit || 0, discount: p.discount || 0, notes: p.notes || '', status: p.status || 'Planned',
-      followUpAt: p.followUpAt ? String(p.followUpAt).slice(0, 10) : '', followUpReason: p.followUpReason || '',
+      followUpAt: p.status !== 'Completed' && p.followUpAt ? String(p.followUpAt).slice(0, 10) : '', followUpReason: p.followUpReason || '',
     })
   }
 
   async function handleSaveEdit() {
     if (!editingId) return
+    setTreatmentError(null)
+    const original = plans.find(p => p.id === editingId)
+    if (original?.status === 'Completed' && editForm.status === 'Cancelled') {
+      await handleDelete(editingId); setEditingId(null); return
+    }
     try {
       const res = await fetch(`/api-proxy/clinical/patients/${patientId}/treatment-plans/${editingId}`, {
         method: 'PUT', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-        body: JSON.stringify(editForm),
+        body: JSON.stringify({ ...editForm, expectedUpdatedAt: original?.updatedAt }),
       })
       const result = await res.json().catch(() => null)
       if (!res.ok) { setTreatmentError(result?.error || 'Treatment changes were not saved.'); return }
@@ -747,9 +760,9 @@ function TreatmentPlanTab({ patientId, token }: { patientId: string; token: stri
     try {
       const res = await fetch(`/api-proxy/clinical/patients/${patientId}/treatment-plans/${planId}`, {
         method: 'PUT', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-        body: JSON.stringify({ ...plan, notes: noteEditValue }),
+        body: JSON.stringify({ notes: noteEditValue, expectedUpdatedAt: plan.updatedAt }),
       })
-      if (!res.ok) return
+      if (!res.ok) { const data = await res.json().catch(() => null); setTreatmentError(data?.error || 'Note could not be saved.'); return }
       const updated = await res.json()
       setPlans(prev => prev.map(p => p.id === planId ? updated : p))
     } catch { return }
@@ -768,7 +781,8 @@ function TreatmentPlanTab({ patientId, token }: { patientId: string; token: stri
   return (
     <div className="space-y-4">
       {treatmentError && <div role="alert" className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">{treatmentError}</div>}
-      <div className="flex justify-end">
+      <div className="flex items-center justify-between gap-3">
+        <p className="text-xs text-slate-500 dark:text-slate-400">Edit completed treatments here. Changes to recorded treatment value are applied automatically; invoices and payments are separate.</p>
         <button onClick={() => setShowAdd(true)} className="flex items-center gap-2 px-4 py-2 text-sm font-medium text-white bg-blue-600 rounded-lg hover:bg-blue-700">
           <Plus size={14} /> Add Treatment
         </button>
@@ -852,7 +866,7 @@ function TreatmentPlanTab({ patientId, token }: { patientId: string; token: stri
             <tbody>
               {plans.map(p => {
                 const svc = services.find(s => s.id === p.serviceId)
-                const total = p.costPerUnit * p.quantity - p.discount
+                const total = p.status === 'Cancelled' ? 0 : p.costPerUnit * p.quantity - p.discount
                 const isEditing = editingId === p.id
                 const editTotal = editForm.costPerUnit * editForm.quantity - editForm.discount
                 if (isEditing) {
@@ -871,7 +885,7 @@ function TreatmentPlanTab({ patientId, token }: { patientId: string; token: stri
                         </select>
                       </td>
                       <td className="px-3 py-2">
-                        <select value={editForm.status} onChange={e => setEditForm(f => ({ ...f, status: e.target.value }))}
+                        <select value={editForm.status} disabled={p.status === 'Completed'} onChange={e => setEditForm(f => ({ ...f, status: e.target.value }))}
                           className={cn('text-xs px-2 py-0.5 rounded-full font-semibold border-0 cursor-pointer', statusStyles[editForm.status] || 'bg-slate-100 text-slate-700')}>
                           {['Planned','In Progress','Completed','On Hold','Declined','Cancelled'].map(s => <option key={s}>{s}</option>)}
                         </select>
@@ -897,7 +911,7 @@ function TreatmentPlanTab({ patientId, token }: { patientId: string; token: stri
                           className="w-40 text-sm border border-slate-200 dark:border-white/10 dark:bg-gray-800 dark:text-white rounded px-2 py-1 resize-none" rows={2} />
                       </td>
                       <td className="px-3 py-2">
-                        <input type="date" value={editForm.followUpAt} onChange={e => setEditForm(f => ({ ...f, followUpAt: e.target.value }))}
+                        <input type="date" disabled={p.status === 'Completed'} value={editForm.followUpAt} onChange={e => setEditForm(f => ({ ...f, followUpAt: e.target.value }))}
                           className="w-36 text-sm border border-slate-200 dark:border-white/10 dark:bg-gray-800 dark:text-white rounded px-2 py-1" />
                       </td>
                       <td className="px-3 py-2">
@@ -914,9 +928,9 @@ function TreatmentPlanTab({ patientId, token }: { patientId: string; token: stri
                     <td className="px-4 py-3 text-sm text-slate-600 dark:text-slate-300">{p.toothNumber || '—'}</td>
                     <td className="px-4 py-3 text-sm font-medium text-slate-800 dark:text-white">{svc?.name || 'Treatment'}</td>
                     <td className="px-4 py-3">
-                      <select value={p.status} onChange={e => handleStatusChange(p.id, e.target.value)}
+                      <select value={p.status} disabled={p.status === 'Cancelled'} onChange={e => handleStatusChange(p.id, e.target.value)}
                         className={cn('text-xs px-2 py-0.5 rounded-full font-semibold border-0 cursor-pointer', statusStyles[p.status] || 'bg-slate-100 text-slate-700')}>
-                        {['Planned','In Progress','Completed','On Hold','Declined','Cancelled'].map(s => <option key={s}>{s}</option>)}
+                        {(p.status === 'Completed' ? ['Completed','Cancelled'] : ['Planned','In Progress','Completed','On Hold','Declined','Cancelled']).map(s => <option key={s}>{s}</option>)}
                       </select>
                     </td>
                     <td className="px-4 py-3 text-sm text-slate-600 dark:text-slate-300 text-center">{p.quantity}</td>
@@ -964,8 +978,8 @@ function TreatmentPlanTab({ patientId, token }: { patientId: string; token: stri
                     </td>
                     <td className="px-4 py-3">
                       <div className="flex gap-1">
-                        <button onClick={() => handleStartEdit(p)} className="p-1 text-slate-400 hover:text-slate-600"><Pencil size={14} /></button>
-                        <button onClick={() => handleDelete(p.id)} className="p-1 text-red-400 hover:text-red-600"><Trash2 size={14} /></button>
+                        <button disabled={p.status === 'Cancelled'} title="Edit treatment" onClick={() => handleStartEdit(p)} className="p-1 text-slate-400 hover:text-slate-600"><Pencil size={14} /></button>
+                        <button disabled={p.status === 'Cancelled'} title="Remove treatment" onClick={() => handleDelete(p.id)} className="p-1 text-red-400 hover:text-red-600"><Trash2 size={14} /></button>
                       </div>
                     </td>
                   </tr>
