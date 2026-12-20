@@ -369,6 +369,13 @@ describe.skipIf(!isolatedUrl)('treatment scheduling with signed staff tokens and
     const summaryOnly=await summaryResponse.json() as {summary:Record<string,unknown>;rows:unknown[]}
     expect(summaryOnly.summary).toEqual(report.summary)
     expect(summaryOnly.rows).toEqual([])
+    const legacyResponse=await request('admin',`/reports/case-acceptance?from=2000-01-01&to=2099-12-31&doctorId=${doctorId}`)
+    expect(legacyResponse.status).toBe(200)
+    const legacy=await legacyResponse.json() as {summary:{presented:number;accepted:number;rawAcceptanceRate:number|null;followUp:number};byDoctor:{followUp:number}[]}
+    expect(legacy.summary.presented).toEqual(report.summary.presentedCount)
+    expect(legacy.summary.accepted).toEqual(report.summary.acceptedCount)
+    expect(legacy.summary.rawAcceptanceRate).toEqual(report.summary.caseAcceptanceRate)
+    expect(legacy.summary.followUp).toEqual(legacy.byDoctor.reduce((total,d)=>total+d.followUp,0))
     const pipelineResponse=await request('dentist','/pipeline/treatment?period=all')
     expect(pipelineResponse.status).toBe(200)
     const board=await pipelineResponse.json() as {metrics:Record<string,unknown>}

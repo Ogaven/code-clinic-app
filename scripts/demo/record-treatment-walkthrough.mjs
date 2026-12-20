@@ -291,7 +291,7 @@ await as('admin','/reports/treatment-conversion?period=all','Treatment conversio
   await page.goto(WEB+'/dashboard',{waitUntil:'domcontentloaded'})
   const overviewLink=page.getByRole('link',{name:/Accepted, unbooked/})
   await overviewLink.waitFor({timeout:20000})
-  await page.waitForFunction(()=>{const link=[...document.querySelectorAll('a')].find(a=>a.getAttribute('href')==='/reports/treatment-conversion?view=unbooked');return !!link&&/\d/.test(link.textContent||'')},{timeout:20000})
+  await page.waitForFunction(()=>{const link=[...document.querySelectorAll('a')].find(a=>a.getAttribute('href')==='/reports/treatment-conversion?view=unbooked');return !!link&&/\d/.test(link.textContent||'')},undefined,{timeout:20000})
   await snap('treatment-conversion-overview')
   await overviewLink.click()
   await page.waitForURL(u=>u.pathname==='/reports/treatment-conversion'&&u.searchParams.get('view')==='unbooked',{timeout:15000})

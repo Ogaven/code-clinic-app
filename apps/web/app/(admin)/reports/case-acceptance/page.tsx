@@ -9,7 +9,7 @@ import {
 import { cn } from '@/lib/utils'
 
 // ── Types ───────────────────────────────────────────────────────────────────────
-interface PatientEntry { name: string; service: string; date: string; value: number }
+interface PatientEntry { name: string; service: string; date: string; value: number | null }
 interface CASummary    { presented: number; accepted: number; followUp: number; declined: number; onHold: number; acceptanceRate: number; rawAcceptanceRate?: number | null; target: number; patientVolumeBenchmark?: number }
 interface CADoctor     {
   id: string; name: string
@@ -34,7 +34,7 @@ function fmtMonthLabel(from: string) {
   return new Date(from + 'T12:00:00Z').toLocaleDateString('en-GB', { month: 'long', year: 'numeric' })
 }
 function fmtRate(v: number | null | undefined) { return v == null ? 'Not measured' : v + '%' }
-function fmtUGX(v: number) { return v > 0 ? `UGX ${v.toLocaleString('en-UG')}` : '—' }
+function fmtUGX(v: number | null) { return v == null ? 'Not recorded' : `UGX ${v.toLocaleString('en-UG')}` }
 function fmtDate(d: string) { return new Date(d + 'T12:00:00Z').toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' }) }
 
 function rateColor(rate: number, target = 90) {
@@ -100,7 +100,7 @@ function PatientTable({ rows, type }: { rows: PatientEntry[]; type: 'accepted' |
 
 // ── Print template (injected into DOM for printing) ──────────────────────────────
 function printDoctorReport(doc: CADoctor, monthLabel: string) {
-  const totalValue = doc.patients.accepted.reduce((s, p) => s + p.value, 0)
+  const totalValue = doc.patients.accepted.reduce((s, p) => s + (p.value ?? 0), 0)
   const rows = (label: string, list: PatientEntry[], showValue: boolean) =>
     list.length === 0 ? `<tr><td colspan="4" style="padding:8px;color:#999;text-align:center">None</td></tr>` :
     list.map(p => `<tr>
@@ -135,7 +135,7 @@ function printDoctorReport(doc: CADoctor, monthLabel: string) {
     <div class="stat"><div class="rate">${doc.acceptanceRate}%</div><div class="l">Adjusted Score</div></div>
   </div>
   <p>Documented procedure acceptance: ${fmtRate(doc.rawAcceptanceRate)} | High-value accepted: ${doc.highValueAccepted} | Patient-volume benchmark: ${doc.patientVolumeBenchmark}</p>
-  ${totalValue > 0 ? `<p style="margin-bottom:20px;font-weight:600;color:#16a34a">Total accepted value: ${fmtUGX(totalValue)}</p>` : ''}
+  ${totalValue > 0 ? `<p style="margin-bottom:20px;font-weight:600;color:#16a34a">Known accepted quotes: ${fmtUGX(totalValue)}</p>` : ''}
   <h2>✅ Accepted (${doc.patients.accepted.length})</h2>
   <table><thead><tr><th>Patient</th><th>Service</th><th>Date</th><th style="text-align:right">Value</th></tr></thead>
   <tbody>${rows('accepted', doc.patients.accepted, true)}</tbody></table>
@@ -198,10 +198,10 @@ async function downloadDoctorWordDoc(doc: CADoctor, monthLabel: string) {
   children.push(new Table({ rows: statsRows, width: { size: 100, type: WidthType.PERCENTAGE } }))
   children.push(new Paragraph({ text: `Documented procedure acceptance: ${fmtRate(doc.rawAcceptanceRate)} | Patient-volume benchmark: ${doc.patientVolumeBenchmark} | High-value accepted: ${doc.highValueAccepted}. Adjusted score considers procedure acceptance, distinct patients seen and accepted crowns/aligners/braces.`, spacing: { after: 320 } }))
 
-  const totalValue = doc.patients.accepted.reduce((s, p) => s + p.value, 0)
+  const totalValue = doc.patients.accepted.reduce((s, p) => s + (p.value ?? 0), 0)
   if (totalValue > 0) {
     children.push(new Paragraph({
-      children: [new TextRun({ text: `Total accepted value: ${fmtUGX(totalValue)}`, bold: true, color: '16a34a' })],
+      children: [new TextRun({ text: `Known accepted quotes: ${fmtUGX(totalValue)}`, bold: true, color: '16a34a' })],
       spacing: { after: 240 },
     }))
   }
@@ -250,7 +250,7 @@ async function downloadDoctorWordDoc(doc: CADoctor, monthLabel: string) {
 // ── Drill-Down Modal ─────────────────────────────────────────────────────────────
 function DrilldownModal({ doc, monthLabel, onClose }: { doc: CADoctor; monthLabel: string; onClose: () => void }) {
   const [tab, setTab] = useState<'accepted' | 'declined' | 'pending'>('accepted')
-  const totalValue = doc.patients.accepted.reduce((s, p) => s + p.value, 0)
+  const totalValue = doc.patients.accepted.reduce((s, p) => s + (p.value ?? 0), 0)
 
   async function handleShare() {
     const text = `${doc.name} Case Acceptance — ${monthLabel}\nAdjusted performance score: ${doc.acceptanceRate}%\nDocumented procedure acceptance: ${fmtRate(doc.rawAcceptanceRate)}\nPatients seen: ${doc.patientsSeen} | Presented: ${doc.presented} | Accepted: ${doc.accepted} | High-value accepted: ${doc.highValueAccepted}\nCode Clinic`
@@ -319,7 +319,7 @@ function DrilldownModal({ doc, monthLabel, onClose }: { doc: CADoctor; monthLabe
           </p>
           {totalValue > 0 && (
             <p className="text-xs text-emerald-600 dark:text-emerald-400 font-semibold mt-2">
-              Total accepted value: {fmtUGX(totalValue)}
+              Known accepted quotes: {fmtUGX(totalValue)}
             </p>
           )}
         </div>
@@ -464,16 +464,16 @@ export default function CaseAcceptancePage() {
               <p className="text-sm font-medium text-blue-100">
                 {(s?.acceptanceRate ?? 0) >= target ? `✓ At or above ${target}% target` :
                  (s?.acceptanceRate ?? 0) >= 70     ? `⚠ Below ${target}% target — follow up on pending plans` :
-                                                      `✕ Needs attention — many plans not accepted`}
+                                                      s?.rawAcceptanceRate == null ? 'No documented presentation cohort — raw acceptance is not measured' : '✕ Needs attention — adjusted score below target'}
               </p>
             </div>
 
             {/* Four stat cards */}
             <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
               {[
-                { label: 'Presented', value: s?.presented ?? 0, color: '#0891b2', sub: 'total plans this period'     },
-                { label: 'Accepted',  value: s?.accepted  ?? 0, color: '#16a34a', sub: 'In Progress + Completed'     },
-                { label: 'Follow-up', value: s?.followUp  ?? 0, color: '#d97706', sub: 'Planned — awaiting decision' },
+                { label: 'Presented', value: s?.presented ?? 0, color: '#0891b2', sub: 'documented presentation evidence'     },
+                { label: 'Accepted',  value: s?.accepted  ?? 0, color: '#16a34a', sub: 'recorded full acceptance'     },
+                { label: 'Follow-up', value: s?.followUp  ?? 0, color: '#d97706', sub: 'Planned, without full acceptance or decline' },
                 { label: 'Declined',  value: s?.declined  ?? 0, color: '#dc2626', sub: 'patient declined'            },
               ].map(({ label, value, color, sub }) => (
                 <div key={label} className="bg-white dark:bg-white/5 rounded-2xl border border-gray-100 dark:border-white/10 shadow-sm p-5">
@@ -585,13 +585,13 @@ export default function CaseAcceptancePage() {
               <h3 className="text-sm font-bold text-blue-800 dark:text-blue-300 mb-2">How to read this report</h3>
               <ul className="text-sm text-blue-700 dark:text-blue-300/70 space-y-1.5 list-disc list-inside">
                 <li><strong>Patients Seen</strong> — distinct patients who reached a clinical/checkout state with that doctor in the period</li>
-                <li><strong>Presented</strong> — every treatment plan item created in the period</li>
-                <li><strong>Accepted</strong> — plans marked <em>In Progress</em> or <em>Completed</em></li>
+                <li><strong>Presented</strong> — procedures with first documented presentation evidence in the period (explicit presentation or first recorded decision)</li>
+                <li><strong>Accepted</strong> — procedures with a verified full patient acceptance decision</li>
                 <li><strong>Raw %</strong> — accepted plans divided by presented plans, without patient-volume adjustment</li>
                  <li><strong>Adjusted Score</strong> — procedure acceptance is reduced when patient volume is below the clinic's active-doctor benchmark, so a doctor cannot score 100% from only one or two cases</li>
                 <li><strong>High-value Yes</strong> — accepted crowns, aligners or braces. With none accepted, the adjusted score stays below the 70% performance band</li>
-                <li><strong>Follow-up</strong> — plans still <em>Planned</em> (patient hasn't decided — follow up)</li>
-                <li><strong>Declined</strong> — plans marked <em>Declined</em> by staff after patient said no</li>
+                <li><strong>Follow-up</strong> — presented procedures still <em>Planned</em> without full acceptance or a recorded decline</li>
+                <li><strong>Declined</strong> — procedures with a verified patient decline decision</li>
                 <li><strong>Target</strong> — {target}% provisional performance target. White marker on bar shows target position.</li>
                 <li>This performance formula is provisional and requires clinic management approval. Click a doctor row for patient details and a print-ready report.</li>
               </ul>

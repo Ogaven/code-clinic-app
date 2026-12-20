@@ -58,7 +58,7 @@ router.get('/treatment-conversion',requireAuth,adminOnly,async(req,res)=>{
   }catch(e){console.error('[Reports] treatment conversion error',e);res.status(500).json({error:'Unable to load treatment conversion'})}
 })
 
-type PatientEntry = { name: string; service: string; date: string; value: number }
+type PatientEntry = { name: string; service: string; date: string; value: number | null }
 
 // GET /reports/case-acceptance?from=YYYY-MM-DD&to=YYYY-MM-DD&doctorId=...
 router.get('/case-acceptance', requireAuth, adminOnly, async (req, res) => {
@@ -128,12 +128,12 @@ router.get('/case-acceptance', requireAuth, adminOnly, async (req, res) => {
 
     const presented  = plans.length
     const accepted   = conversion.summary.acceptedCount
-    const followUp   = plans.filter((p: any) => p.status === 'Planned').length
+    const planned    = plans.filter(p => p.status === 'Planned').length
+    const followUp   = plans.filter(p => p.status === 'Planned' && !acceptedDecision(p) && !declinedDecision(p)).length
     const declined   = conversion.summary.declinedCount
     const onHold     = plans.filter((p: any) => p.status === 'On Hold').length
     const inProgress = plans.filter((p: any) => p.status === 'In Progress').length
     const completed  = plans.filter((p: any) => p.status === 'Completed').length
-    const acceptanceRate = presented > 0 ? Math.round((accepted / presented) * 100) : 0
 
     const moneyAtRisk=conversion.summary.moneyAtRisk
 
@@ -179,7 +179,7 @@ router.get('/case-acceptance', requireAuth, adminOnly, async (req, res) => {
       // is a percentage formula applied to a currency amount — for any plan
       // with a real UGX discount (e.g. 100,000), that produced wildly wrong
       // (often deeply negative) values instead of a simple subtraction.
-      const value = byId.get(plan.id)?.quote ?? 0
+      const value = byId.get(plan.id)?.quote ?? null
       const pName    = patientName(plan.patient)
       const row      = { name: pName, service: svcName, date: dateStr, value }
       const isHighValue = highValueProcedure(String(svcName || ''))
@@ -239,7 +239,7 @@ router.get('/case-acceptance', requireAuth, adminOnly, async (req, res) => {
 
     res.json({
       summary: { presented, accepted, followUp, declined, onHold, completed, moneyAtRisk, acceptanceRate: adjustedClinicAcceptanceRate, rawAcceptanceRate: conversion.summary.caseAcceptanceRate, valueAcceptanceRate: conversion.summary.valueAcceptanceRate, presentedValue: conversion.summary.presentedValue, acceptedValue: conversion.summary.acceptedValue, partialCount: conversion.summary.partialCount, unknownPresentationCount: conversion.summary.undocumentedPresentations, target: 90, patientVolumeBenchmark },
-      byStatus: { planned: followUp, inProgress, completed, onHold, declined },
+      byStatus: { planned, inProgress, completed, onHold, declined },
       byDoctor,
     })
   } catch (e: any) {
