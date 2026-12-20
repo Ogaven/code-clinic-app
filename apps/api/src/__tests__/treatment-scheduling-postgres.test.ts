@@ -235,6 +235,30 @@ describe.skipIf(!isolatedUrl)('treatment scheduling with signed staff tokens and
     expect(await prisma.appointment.count({ where: { treatmentPlanId: plans.race } })).toBe(2)
   })
 
+  it('refuses overlapping calendar moves for the same linked treatment across different dentists', async () => {
+    const visits = await prisma.appointment.findMany({ where: { treatmentPlanId: plans.race }, orderBy: { startAt: 'asc' } })
+    expect(visits).toHaveLength(2)
+    const [moving, occupied] = visits
+    const alternativeDentist = occupied.doctorId === doctorId ? otherDoctorId : doctorId
+    const response = await request('admin', `/scheduling/appointments/${moving.id}`, 'PATCH', {
+      doctorId: alternativeDentist, startAt: occupied.startAt.toISOString(), endAt: occupied.endAt.toISOString(), notify: false,
+    })
+    expect(response.status).toBe(409)
+    expect(await response.json()).toMatchObject({ code: 'TREATMENT_DUPLICATE_SLOT' })
+    const unchanged = await prisma.appointment.findUniqueOrThrow({ where: { id: moving.id } })
+    expect(unchanged.startAt.toISOString()).toBe(moving.startAt.toISOString())
+    expect(unchanged.endAt.toISOString()).toBe(moving.endAt.toISOString())
+    expect(unchanged.doctorId).toBe(moving.doctorId)
+    // A regular booking with an explicit plan link cannot bypass the lock.
+    const legacy = await request('admin', '/scheduling/appointments', 'POST', {
+      patientId, doctorId: alternativeDentist, serviceId, treatmentPlanId: plans.race,
+      startAt: occupied.startAt.toISOString(), endAt: occupied.endAt.toISOString(), notify: false,
+    })
+    expect(legacy.status).toBe(409)
+    expect(await legacy.json()).toMatchObject({ code: 'TREATMENT_DUPLICATE_SLOT' })
+    expect(await prisma.appointment.count({ where: { treatmentPlanId: plans.race } })).toBe(2)
+  })
+
   it('returns cancelled visits to the worklist and keeps rescheduled visits booked', async () => {
     const plan = await prisma.treatmentPlan.findUniqueOrThrow({ where: { id: plans.accepted } })
     expect((await request('admin', `/pipeline/treatment/${plans.accepted}/coordination`, 'PATCH', {

@@ -430,6 +430,28 @@ router.post('/appointments', requireAuth, clinicalStaff, validate(createApptSche
       res.status(code === 'TREATMENT_NOT_FOUND' ? 404 : 409).json({ ...result, code, error: messages[code] }); return
     }
     appointment = result.booked
+  } else if (treatmentPlanId) {
+    // Legacy bookings may already carry an explicit treatment plan link.
+    // Coordinate those with the same lock; otherwise a regular booking and
+    // a Stage 2 booking/reschedule could reserve the same procedure together.
+    const result = await prisma.$transaction(async tx => {
+      await tx.$queryRaw`SELECT id FROM treatment_plans WHERE id = ${treatmentPlanId} FOR UPDATE`
+      const currentPlan = await tx.treatmentPlan.findFirst({ where: { id: treatmentPlanId, patientId }, select: { id: true } })
+      if (!currentPlan) return { error: 'TREATMENT_NOT_FOUND' as const }
+      const conflict = await tx.appointment.findFirst({
+        where: { treatmentPlanId, status: { notIn: [...LIVE_BOOKING_EXCLUDED_STATUSES] }, startAt: { lt: end }, endAt: { gt: start } },
+        select: { id: true },
+      })
+      if (conflict) return { error: 'TREATMENT_DUPLICATE_SLOT' as const }
+      return { booked: await tx.appointment.create(createArgs) }
+    })
+    if (!result.booked) {
+      res.status(409).json({
+        code: result.error,
+        error: result.error === 'TREATMENT_DUPLICATE_SLOT' ? 'This procedure already has an appointment at an overlapping time.' : 'Treatment procedure is no longer available for this patient',
+      }); return
+    }
+    appointment = result.booked
   } else {
     appointment = await prisma.appointment.create(createArgs)
   }
@@ -531,7 +553,7 @@ router.patch('/appointments/:id', requireAuth, clinicalStaff, validate(reschedul
     end = newEnd < minEnd ? minEnd : newEnd
   }
 
-  const updated = await prisma.appointment.update({
+  const updateArgs = {
     where: { id: req.params.id },
     data: {
       startAt: start, endAt: end,
@@ -544,7 +566,64 @@ router.patch('/appointments/:id', requireAuth, clinicalStaff, validate(reschedul
       doctor:  { include: { user: { select: { firstName: true, lastName: true } } } },
       service: true,
     },
-  })
+  }
+
+  // A calendar drag or resize of a linked treatment visit must use the
+  // same procedure lock as Stage 2 booking. The general calendar's
+  // clinician overlap setting cannot permit one procedure to occupy
+  // two appointments at once, including across different dentists.
+  const linkedPlanId = existing.treatmentPlanId
+  const effectiveStatus = req.body.status ?? existing.status
+  const changesBooking = !!rawStart || req.body.endAt !== undefined ||
+    doctorId !== existing.doctorId || serviceId !== existing.serviceId ||
+    ((LIVE_BOOKING_EXCLUDED_STATUSES as readonly string[]).includes(existing.status) &&
+      !(LIVE_BOOKING_EXCLUDED_STATUSES as readonly string[]).includes(effectiveStatus))
+  let updated: Awaited<ReturnType<typeof prisma.appointment.update<typeof updateArgs>>>
+  if (linkedPlanId && changesBooking && !(LIVE_BOOKING_EXCLUDED_STATUSES as readonly string[]).includes(effectiveStatus)) {
+    if (end <= start) { res.status(400).json({ error: 'Select a valid treatment appointment interval' }); return }
+    const result = await prisma.$transaction(async tx => {
+      await tx.$queryRaw`SELECT id FROM treatment_plans WHERE id = ${linkedPlanId} FOR UPDATE`
+      const current = await tx.appointment.findUnique({
+        where: { id: req.params.id },
+        select: { treatmentPlanId: true, updatedAt: true },
+      })
+      if (!current || current.treatmentPlanId !== linkedPlanId || current.updatedAt.getTime() !== existing.updatedAt.getTime()) {
+        return { error: 'TREATMENT_APPOINTMENT_CHANGED' as const }
+      }
+      const sameProcedure = await tx.appointment.findFirst({
+        where: {
+          treatmentPlanId: linkedPlanId, id: { not: existing.id },
+          status: { notIn: [...LIVE_BOOKING_EXCLUDED_STATUSES] },
+          startAt: { lt: end }, endAt: { gt: start },
+        }, select: { id: true },
+      })
+      if (sameProcedure) return { error: 'TREATMENT_DUPLICATE_SLOT' as const }
+      const blocked = await tx.blockedTime.findFirst({ where: { doctorId, startAt: { lt: end }, endAt: { gt: start } }, select: { id: true } })
+      if (blocked) return { error: 'TREATMENT_DENTIST_UNAVAILABLE' as const }
+      const overlapSetting = await tx.appSetting.findUnique({ where: { key: 'allow_overlapping_appointments' } })
+      if (overlapSetting?.value !== 'true') {
+        const conflict = await tx.appointment.findFirst({
+          where: { id: { not: existing.id }, doctorId, status: { notIn: [...LIVE_BOOKING_EXCLUDED_STATUSES] }, startAt: { lt: end }, endAt: { gt: start } },
+          select: { id: true },
+        })
+        if (conflict) return { error: 'DOCTOR_CONFLICT' as const }
+      }
+      return { updated: await tx.appointment.update(updateArgs) }
+    })
+    if (!result.updated) {
+      const code = result.error!
+      const messages: Record<string, string> = {
+        TREATMENT_APPOINTMENT_CHANGED: 'Appointment changed by another staff member. Refresh and try again.',
+        TREATMENT_DUPLICATE_SLOT: 'This procedure already has an appointment at an overlapping time.',
+        TREATMENT_DENTIST_UNAVAILABLE: 'Doctor is unavailable during this time',
+        DOCTOR_CONFLICT: 'Time slot conflict — doctor already booked',
+      }
+      res.status(409).json({ code, error: messages[code] }); return
+    }
+    updated = result.updated
+  } else {
+    updated = await prisma.appointment.update(updateArgs)
+  }
 
   // Auto-sync to Google Calendar (fire-and-forget)
   syncAppointmentToGCal(updated).catch(() => {})
