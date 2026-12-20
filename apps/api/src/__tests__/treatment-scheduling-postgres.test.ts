@@ -124,8 +124,8 @@ describe.skipIf(!isolatedUrl)('treatment scheduling with signed staff tokens and
     request(staff, '/scheduling/appointments', 'POST', {
       patientId, doctorId, serviceId, treatmentPlanId, treatmentCoordination: true, notify: false, ...nextSlot(), ...extra,
     })
-  type Row = { id: string; state: string; nextVisit: { id: string; startAt: string } | null; attendedVisits: number; patient: { firstName: string } }
-  type Worklist = { plans: Row[]; counts: Record<string, number>; metrics: Record<string, number | null> }
+  type Row = { id: string; state: string; nextVisit: { id: string; startAt: string } | null; attendedVisits: number; patient: { firstName: string }; taskAssigned: boolean; coordinatorName: string | null; firstBookingValueUGX: number | null }
+  type Worklist = { plans: Row[]; counts: Record<string, number>; metrics: Record<string, number | null>; queue: { firstBookingCount: number; nextVisitCount: number; missingTaskCount: number; firstBookingKnownValueUGX: number | null; firstBookingMissingValueCount: number | null } }
   const worklist = async (staff: Staff = 'admin') => {
     const response = await request(staff, '/pipeline/treatment/scheduling?days=all')
     expect(response.status).toBe(200)
@@ -166,6 +166,36 @@ describe.skipIf(!isolatedUrl)('treatment scheduling with signed staff tokens and
     expect((await missingDentist.json() as { code: string }).code).toBe('TREATMENT_DENTIST_REQUIRED')
     expect(await prisma.appointment.count({ where: { patientId } })).toBe(0)
     expect(await prisma.treatmentPlan.findUnique({ where: { id: plans.noDentist }, select: { doctorId: true } })).toEqual({ doctorId: null })
+  })
+
+  it('shows real current quote value only to administrators and saves an accountable scheduling task', async () => {
+    const plan = await prisma.treatmentPlan.update({ where: { id: plans.otherDentist }, data: { quantity: 2, costPerUnit: 100000, discount: 25000 } })
+    const before = await worklist()
+    expect(before.plans.find(p => p.id === plan.id)).toMatchObject({ state: 'ready-to-book', taskAssigned: false, firstBookingValueUGX: 175000 })
+    expect(before.queue.firstBookingKnownValueUGX).toBeGreaterThanOrEqual(175000)
+    expect(before.queue.missingTaskCount).toBeGreaterThan(0)
+    const reception = await worklist('receptionist')
+    expect(reception.plans.find(p => p.id === plan.id)?.firstBookingValueUGX).toBeNull()
+    expect(reception.queue.firstBookingKnownValueUGX).toBeNull()
+    expect(reception.queue.firstBookingMissingValueCount).toBeNull()
+    const due = new Date(Date.now() + DAY)
+    const response = await request('receptionist', `/pipeline/treatment/${plan.id}/coordination`, 'PATCH', {
+      coordinatorId: users.get('receptionist'), nextAction: 'Arrange the first visit', followUpAt: due.toISOString(), expectedUpdatedAt: plan.updatedAt.toISOString(),
+    })
+    expect(response.status).toBe(200)
+    expect((await worklist()).plans.find(p => p.id === plan.id)).toMatchObject({ taskAssigned: true, coordinatorName: 'Synthetic receptionist' })
+    expect(await prisma.treatmentFollowUpEvent.count({ where: { treatmentPlanId: plan.id, eventType: 'COORDINATION_UPDATED' } })).toBe(1)
+    expect(await prisma.appointment.count({ where: { treatmentPlanId: plan.id } })).toBe(0)
+  })
+
+  it('does not put an inactive patient in the current treatment scheduling queue', async () => {
+    await prisma.patient.update({ where: { id: patientId }, data: { isActive: false } })
+    try {
+      const view = await worklist()
+      expect(view.plans.some(p => Object.values(plans).includes(p.id))).toBe(false)
+    } finally {
+      await prisma.patient.update({ where: { id: patientId }, data: { isActive: true } })
+    }
   })
 
   it('books a clarified partial acceptance only after its scope is recorded', async () => {

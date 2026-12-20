@@ -34,7 +34,23 @@ interface WorklistItem {
   upcomingVisits: number
   nextVisit: { id: string; startAt: string; status: string } | null
   updatedAt: string
+  coordinatorId: string | null
+  coordinatorName: string | null
+  followUpAt: string | null
+  nextAction: string | null
+  taskAssigned: boolean
+  firstBookingValueUGX: number | null
 }
+
+interface CurrentQueue {
+  firstBookingCount: number
+  nextVisitCount: number
+  missingTaskCount: number
+  firstBookingKnownValueUGX: number | null
+  firstBookingMissingValueCount: number | null
+}
+
+interface Coordinator { id: string; name: string }
 
 interface Metrics {
   windowDays: number | null
@@ -95,6 +111,12 @@ export default function TreatmentSchedulingWorkspace({ patientHref, calendarHref
   const [items, setItems] = useState<WorklistItem[]>([])
   const [counts, setCounts] = useState<Record<string, number>>({})
   const [metrics, setMetrics] = useState<Metrics | null>(null)
+  const [queue, setQueue] = useState<CurrentQueue | null>(null)
+  const [coordinators, setCoordinators] = useState<Coordinator[]>([])
+  const [task, setTask] = useState<WorklistItem | null>(null)
+  const [taskOwner, setTaskOwner] = useState('')
+  const [taskDue, setTaskDue] = useState('')
+  const [taskAction, setTaskAction] = useState('')
   const [days, setDays] = useState('90')
   const [view, setView] = useState<ViewKey>('to-book')
   const [loading, setLoading] = useState(true)
@@ -117,6 +139,8 @@ export default function TreatmentSchedulingWorkspace({ patientHref, calendarHref
       setItems(Array.isArray(data.plans) ? data.plans : [])
       setCounts(data.counts || {})
       setMetrics(data.metrics || null)
+      setQueue(data.queue || null)
+      setCoordinators(Array.isArray(data.coordinators) ? data.coordinators : [])
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to load the treatment scheduling worklist')
     } finally {
@@ -158,6 +182,40 @@ export default function TreatmentSchedulingWorkspace({ patientHref, calendarHref
     }
   }
 
+  const openSchedulingTask = (item: WorklistItem) => {
+    setClarifying(null)
+    setError('')
+    setTask(item)
+    setTaskOwner(item.coordinatorName ? item.coordinatorId ?? '' : '')
+    const due = item.followUpAt ? new Date(item.followUpAt).getTime() : NaN
+    // datetime-local represents the clinic's wall clock, not the browser timezone.
+    setTaskDue(Number.isFinite(due) ? new Date(due + 3 * 60 * 60_000).toISOString().slice(0, 16) : '')
+    setTaskAction(item.nextAction?.trim() || 'Arrange booking for accepted treatment')
+  }
+
+  const saveSchedulingTask = async () => {
+    if (!task || !taskOwner || !taskDue || !taskAction.trim()) return
+    setSaving(true)
+    setError('')
+    try {
+      const deadline = new Date(taskDue + ':00+03:00')
+      if (!Number.isFinite(deadline.getTime())) throw new Error('Enter a valid Kampala deadline')
+      const response = await fetch(`/api-proxy/pipeline/treatment/${task.id}/coordination`, {
+        method: 'PATCH',
+        headers: { Authorization: `Bearer ${localStorage.getItem('cc_token')}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ coordinatorId: taskOwner, followUpAt: deadline.toISOString(), nextAction: taskAction.trim(), expectedUpdatedAt: task.updatedAt }),
+      })
+      const data = await response.json().catch(() => ({}))
+      if (!response.ok) throw new Error(data.error || 'Unable to save scheduling task')
+      setTask(null)
+      await load()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to save scheduling task')
+    } finally {
+      setSaving(false)
+    }
+  }
+
   const bookingContext: TreatmentBookingContext | undefined = booking ? {
     planId: booking.id,
     name: booking.treatmentName + (booking.toothNumber ? ` · tooth ${booking.toothNumber}` : ''),
@@ -180,7 +238,7 @@ export default function TreatmentSchedulingWorkspace({ patientHref, calendarHref
       detail: metrics.bookedAfterAcceptance ? `From ${metrics.bookedAfterAcceptance} booked procedure${metrics.bookedAfterAcceptance === 1 ? '' : 's'}` : 'No booking after a recorded acceptance yet',
     },
     { label: 'Recorded acceptances', value: String(metrics.acceptedRecorded), detail: metrics.windowDays ? `Last ${metrics.windowDays} days` : 'All recorded' },
-    { label: 'Accepted, not yet booked', value: String(metrics.awaitingBooking), detail: metrics.bookedBeforeDecisionRecorded ? `${metrics.bookedBeforeDecisionRecorded} booked before the decision was recorded (excluded)` : 'Recorded acceptances without a booking' },
+    { label: 'No recorded booking', value: String(metrics.awaitingBooking), detail: metrics.bookedBeforeDecisionRecorded ? `${metrics.bookedBeforeDecisionRecorded} booked before the decision was recorded (excluded)` : 'Recorded acceptances without a booking' },
   ] : []
 
   return (
@@ -227,6 +285,34 @@ export default function TreatmentSchedulingWorkspace({ patientHref, calendarHref
         </p>
       </section>
 
+      {queue && (
+        <section aria-label="Current scheduling queue" className="grid gap-3 sm:grid-cols-3">
+          <div className="rounded-xl border border-gray-200 bg-white p-4 dark:border-white/10 dark:bg-gray-900">
+            <p className="text-xs font-semibold text-gray-500 dark:text-gray-400">First visit needed</p>
+            <p className="mt-1 text-2xl font-bold text-clinic-navy dark:text-white">{queue.firstBookingCount}</p>
+            {queue.firstBookingKnownValueUGX !== null && (
+              <p className="mt-1 text-xs text-gray-600 dark:text-gray-300">
+                {queue.firstBookingCount > 0 && queue.firstBookingMissingValueCount === queue.firstBookingCount
+                  ? 'No recorded quotation value'
+                  : 'UGX ' + queue.firstBookingKnownValueUGX.toLocaleString('en-UG') + ' recorded quotation value'}
+                {!!queue.firstBookingMissingValueCount && <span> · {queue.firstBookingMissingValueCount} without a valid quote</span>}
+              </p>
+            )}
+            <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">Current accepted procedures, not period-limited</p>
+          </div>
+          <div className="rounded-xl border border-gray-200 bg-white p-4 dark:border-white/10 dark:bg-gray-900">
+            <p className="text-xs font-semibold text-gray-500 dark:text-gray-400">Next visit needed</p>
+            <p className="mt-1 text-2xl font-bold text-clinic-navy dark:text-white">{queue.nextVisitCount}</p>
+            <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">Attended a visit; procedure is still open</p>
+          </div>
+          <div className="rounded-xl border border-gray-200 bg-white p-4 dark:border-white/10 dark:bg-gray-900">
+            <p className="text-xs font-semibold text-gray-500 dark:text-gray-400">Scheduling task missing</p>
+            <p className="mt-1 text-2xl font-bold text-clinic-navy dark:text-white">{queue.missingTaskCount}</p>
+            <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">Needs an authorised owner, deadline or next action</p>
+          </div>
+        </section>
+      )}
+
       <div className="flex flex-wrap gap-2" role="tablist" data-sarah="treatment-scheduling-tabs">
         {VIEWS.map(v => (
           <button key={v.key} role="tab" aria-selected={view === v.key} onClick={() => setView(v.key)}
@@ -237,6 +323,31 @@ export default function TreatmentSchedulingWorkspace({ patientHref, calendarHref
       </div>
 
       {error && <div className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">{error}</div>}
+
+      {task && (
+        <div className="rounded-xl border border-gray-200 bg-white p-4 dark:border-white/10 dark:bg-gray-900" aria-label="Scheduling task editor">
+          <p className="text-sm font-semibold text-gray-800 dark:text-gray-100">Scheduling task · {task.patient.firstName} {task.patient.lastName}</p>
+          <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">Updates the existing audited coordination task; does not send a message or book a visit.</p>
+          <div className="mt-3 grid gap-3 sm:grid-cols-2">
+            <label className="text-xs font-semibold text-gray-700 dark:text-gray-200">Responsible coordinator
+              <select value={taskOwner} onChange={e => setTaskOwner(e.target.value)} className="mt-1 block w-full rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm dark:border-white/10 dark:bg-gray-800 dark:text-gray-100" required>
+                <option value="">Choose staff member</option>
+                {coordinators.map(owner => <option key={owner.id} value={owner.id}>{owner.name}</option>)}
+              </select>
+            </label>
+            <label className="text-xs font-semibold text-gray-700 dark:text-gray-200">Deadline (Kampala time)
+              <input type="datetime-local" value={taskDue} onChange={e => setTaskDue(e.target.value)} className="mt-1 block w-full rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm dark:border-white/10 dark:bg-gray-800 dark:text-gray-100" required />
+            </label>
+            <label className="text-xs font-semibold text-gray-700 dark:text-gray-200 sm:col-span-2">Next action
+              <textarea value={taskAction} onChange={e => setTaskAction(e.target.value)} rows={2} maxLength={2000} className="mt-1 block w-full rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm dark:border-white/10 dark:bg-gray-800 dark:text-gray-100" required />
+            </label>
+          </div>
+          <div className="mt-3 flex gap-2">
+            <button onClick={saveSchedulingTask} disabled={saving || !taskOwner || !taskDue || !taskAction.trim()} className="rounded-lg bg-clinic-navy px-4 py-2 text-sm font-semibold text-white disabled:opacity-50 dark:bg-blue-600">{saving ? 'Saving…' : 'Save scheduling task'}</button>
+            <button onClick={() => setTask(null)} className="rounded-lg px-4 py-2 text-sm font-semibold text-gray-600 dark:text-gray-300">Cancel</button>
+          </div>
+        </div>
+      )}
 
       {clarifying && (
         <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 dark:border-amber-700/40 dark:bg-amber-900/10">
@@ -267,13 +378,14 @@ export default function TreatmentSchedulingWorkspace({ patientHref, calendarHref
               <th className="px-4 py-3">Dentist</th>
               <th className="px-4 py-3">Status</th>
               <th className="px-4 py-3">Visits</th>
+              <th className="px-4 py-3">Scheduling task</th>
               <th className="px-4 py-3 text-right">Action</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-gray-100 dark:divide-white/5">
-            {loading && !items.length && <tr><td colSpan={6} className="px-4 py-8 text-center text-gray-400">Loading…</td></tr>}
+            {loading && !items.length && <tr><td colSpan={7} className="px-4 py-8 text-center text-gray-400">Loading…</td></tr>}
             {!loading && !visible.length && (
-              <tr><td colSpan={6} className="px-4 py-8 text-center text-gray-400">
+              <tr><td colSpan={7} className="px-4 py-8 text-center text-gray-400">
                 {view === 'to-book' ? 'No accepted procedures are waiting to be booked.' : 'Nothing in this view.'}
               </td></tr>
             )}
@@ -299,6 +411,20 @@ export default function TreatmentSchedulingWorkspace({ patientHref, calendarHref
                   {item.unrecordedVisits > 0 && <p className="text-amber-700 dark:text-amber-300">{item.unrecordedVisits} past visit{item.unrecordedVisits === 1 ? '' : 's'} without outcome</p>}
                   {!item.nextVisit && !item.attendedVisits && !item.unrecordedVisits && <p className="text-gray-400">None booked</p>}
                 </td>
+                <td className="px-4 py-3 text-xs text-gray-600 dark:text-gray-300">
+                  {(item.state === 'ready-to-book' || item.state === 'next-visit') ? (
+                    <div className="space-y-1">
+                      {item.taskAssigned ? (
+                        <>
+                          <p className="font-semibold">{item.coordinatorName}</p>
+                          {item.followUpAt && <p className={new Date(item.followUpAt).getTime() < Date.now() ? 'text-amber-700 dark:text-amber-300' : ''}>Due: {formatKampala(item.followUpAt)}</p>}
+                          <p className="max-w-48 break-words">{item.nextAction}</p>
+                        </>
+                      ) : <p className="font-semibold text-amber-700 dark:text-amber-300">Assignment needed</p>}
+                      <button onClick={() => openSchedulingTask(item)} className="font-semibold text-blue-600 hover:underline dark:text-blue-300">{item.taskAssigned ? 'Edit scheduling task' : 'Assign scheduling task'}</button>
+                    </div>
+                  ) : <span className="text-gray-400">—</span>}
+                </td>
                 <td className="px-4 py-3 text-right">
                   {(item.state === 'ready-to-book' || item.state === 'next-visit') && (
                     <button onClick={() => setBooking(item)} className="inline-flex items-center gap-1.5 rounded-lg bg-clinic-navy px-3 py-1.5 text-xs font-semibold text-white hover:opacity-90 dark:bg-blue-600">
@@ -312,7 +438,7 @@ export default function TreatmentSchedulingWorkspace({ patientHref, calendarHref
                     </div>
                   )}
                   {item.state === 'scope-required' && (
-                    <button onClick={() => { setClarifying(item); setScopeDecision('Accepted'); setScopeNote('') }} className="rounded-lg border border-amber-300 px-3 py-1.5 text-xs font-semibold text-amber-800 hover:bg-amber-50 dark:text-amber-300">
+                    <button onClick={() => { setTask(null); setClarifying(item); setScopeDecision('Accepted'); setScopeNote('') }} className="rounded-lg border border-amber-300 px-3 py-1.5 text-xs font-semibold text-amber-800 hover:bg-amber-50 dark:text-amber-300">
                       Clarify scope
                     </button>
                   )}

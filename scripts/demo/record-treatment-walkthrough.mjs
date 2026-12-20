@@ -186,6 +186,16 @@ await as('coordinator', '/receptionist/crm/treatment-scheduling', 'Treatment sch
   check('Only recorded decisions count; no estimated metrics', await page.getByText('Based only on recorded decisions').isVisible())
   await snap('scheduling-worklist')
 
+  // Scheduling task uses the existing owner, next action and Kampala deadline.
+  await row(page, 'Okello').getByRole('button', { name: 'Edit scheduling task' }).click()
+  const taskEditor = page.locator('[aria-label="Scheduling task editor"]')
+  await taskEditor.getByLabel('Deadline (Kampala time)').fill(`${kampalaDate(2)}T10:30`)
+  await taskEditor.getByLabel('Next action').fill('Confirm the preferred time for this procedure')
+  await taskEditor.getByRole('button', { name: 'Save scheduling task' }).click()
+  await taskEditor.waitFor({ state: 'detached', timeout: 15000 })
+  check('Scheduling task retains the owner, next action and Kampala deadline', await row(page, 'Okello').getByText('Confirm the preferred time for this procedure', { exact: true }).waitFor({ timeout: 15000 }).then(() => true, () => false))
+  await snap('scheduling-task-assigned')
+
   await row(page, 'Okello').getByRole('button', { name: 'Book visit' }).click()
   await bookInDrawer(page, 9, '10:00')
   check('Booking drawer locks the patient and planned service', await page.getByPlaceholder('Search name or phone...').count() === 0)

@@ -1,5 +1,5 @@
 import { recordCompletedTreatment } from '../services/record-completed-treatment'
-import { recordedAcceptances, treatmentBookingEligibility, treatmentBookingMetrics, treatmentSchedulingState, treatmentVisitSummary } from '../utils/treatment-booking'
+import { recordedAcceptances, treatmentBookingEligibility, treatmentBookingMetrics, treatmentSchedulingState, treatmentVisitSummary, needsTreatmentScheduling, hasAccountableSchedulingTask, recordedProcedureValue, summarizeTreatmentSchedulingQueue } from '../utils/treatment-booking'
 import { isPatientDecision } from '../utils/treatment-decision'
 import { Router } from 'express'
 import { requireAuth, type AuthUser } from '../middleware/auth'
@@ -180,11 +180,12 @@ router.get('/treatment/scheduling', requireAuth, async (req, res) => {
     const now = new Date()
     const scope = doctorId ? { doctorId } : {}
     const plans = await prisma.treatmentPlan.findMany({
-      where: { ...scope, patientDecision: { in: ['Accepted', 'Partially Accepted'] }, status: { in: ['Planned', 'In Progress'] } },
+      where: { ...scope, patient: { isActive: true }, patientDecision: { in: ['Accepted', 'Partially Accepted'] }, status: { in: ['Planned', 'In Progress'] } },
       select: {
         id: true, patientId: true, doctorId: true, serviceId: true, status: true, toothNumber: true,
         patientDecision: true, decisionReason: true, clinicalReviewRequired: true, createdAt: true, followUpAt: true,
         coordinatorId: true, nextAction: true, updatedAt: true,
+        quantity: true, costPerUnit: true, discount: true,
         patient: { select: { id: true, firstName: true, lastName: true, patientNumber: true, phone: true } },
         doctor: { select: { id: true, user: { select: { firstName: true, lastName: true } } } },
         appointments: { select: { id: true, status: true, startAt: true, endAt: true } },
@@ -197,8 +198,16 @@ router.get('/treatment/scheduling', requireAuth, async (req, res) => {
       ? await prisma.service.findMany({ where: { id: { in: serviceIds } }, select: { id: true, name: true, durationMins: true } })
       : []
     const serviceMap = new Map(services.map(s => [s.id, s]))
+    const staff = await prisma.user.findMany({
+      where: { isActive: true, role: { in: ['ADMIN', 'RECEPTIONIST'] } },
+      select: { id: true, firstName: true, lastName: true, role: true, permissions: true },
+      orderBy: [{ firstName: 'asc' }, { lastName: 'asc' }],
+    })
+    const coordinators = staff.filter(canAccessTreatmentCoordination).map(({ id, firstName, lastName }) => ({ id, name: `${firstName} ${lastName}` }))
+    const ownerNames = new Map(coordinators.map(owner => [owner.id, owner.name]))
+    const eligibleOwners = new Set(ownerNames.keys())
     const cutoff = treatmentCurrentCaseStart(now)
-    const worklist = plans.map(({ coordinationEvents, appointments, doctor, ...plan }) => {
+    const worklist = plans.map(({ coordinationEvents, appointments, doctor, quantity, costPerUnit, discount, ...plan }) => {
       const historical = !plan.followUpAt && plan.createdAt < cutoff && coordinationEvents.length === 0
       const state = treatmentSchedulingState(plan, historical, appointments, now)
       const visits = treatmentVisitSummary(appointments, now)
@@ -210,6 +219,10 @@ router.get('/treatment/scheduling', requireAuth, async (req, res) => {
         doctorName: doctor ? `Dr. ${doctor.user.firstName} ${doctor.user.lastName}` : null,
         eligibility: treatmentBookingEligibility(plan, historical),
         state,
+        taskAssigned: needsTreatmentScheduling(state) && hasAccountableSchedulingTask(plan, eligibleOwners),
+        coordinatorName: plan.coordinatorId ? ownerNames.get(plan.coordinatorId) ?? null : null,
+        firstBookingValueUGX: req.user!.role === 'ADMIN' && state === 'ready-to-book'
+          ? recordedProcedureValue({ quantity: Number(quantity), costPerUnit: Number(costPerUnit), discount: Number(discount) }) : null,
         attendedVisits: visits.attendedCount,
         unrecordedVisits: visits.unrecordedCount,
         nextVisit: visits.upcoming[0] ? { id: visits.upcoming[0].id, startAt: visits.upcoming[0].startAt, status: visits.upcoming[0].status } : null,
@@ -243,7 +256,15 @@ router.get('/treatment/scheduling', requireAuth, async (req, res) => {
       windowStart,
       now,
     })
-    res.json({ plans: worklist, counts, metrics: { ...metrics, windowDays: days } })
+    const queue = summarizeTreatmentSchedulingQueue(worklist)
+    res.json({
+      plans: worklist, counts, coordinators, metrics: { ...metrics, windowDays: days },
+      queue: {
+        firstBookingCount: queue.firstBookingCount, nextVisitCount: queue.nextVisitCount, missingTaskCount: queue.missingTaskCount,
+        firstBookingKnownValueUGX: req.user!.role === 'ADMIN' ? queue.firstBookingKnownValueUGX : null,
+        firstBookingMissingValueCount: req.user!.role === 'ADMIN' ? queue.firstBookingMissingValueCount : null,
+      },
+    })
   } catch (error) {
     console.error('[Pipeline] scheduling worklist failed:', (error as Error)?.message)
     res.status(500).json({ error: 'Unable to load treatment scheduling worklist' })

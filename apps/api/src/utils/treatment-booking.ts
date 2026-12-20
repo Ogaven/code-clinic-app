@@ -140,3 +140,51 @@ export function treatmentBookingMetrics(input: {
     awaitingBooking: measurable.filter(([planId]) => !firstBookingAfter.has(planId)).length,
   }
 }
+
+// Current operational queue, distinct from the historical acceptance cohort.
+// A completed/held/partial procedure or an unresolved visit must not be
+// presented as an immediately bookable opportunity.
+export function needsTreatmentScheduling(state: SchedulingState): boolean {
+  return state === 'ready-to-book' || state === 'next-visit'
+}
+
+export function hasAccountableSchedulingTask(plan: {
+  coordinatorId: string | null
+  followUpAt: Date | null
+  nextAction: string | null
+}, eligibleOwners: ReadonlySet<string>): boolean {
+  return !!plan.coordinatorId && eligibleOwners.has(plan.coordinatorId) &&
+    !!plan.followUpAt && Number.isFinite(plan.followUpAt.getTime()) &&
+    !!plan.nextAction?.trim()
+}
+
+// A zero default or invalid price is evidence of an unavailable quote,
+// not proof that the patient has a zero-value procedure.
+export function recordedProcedureValue(plan: {
+  quantity: number
+  costPerUnit: number
+  discount: number
+}): number | null {
+  const { quantity, costPerUnit, discount } = plan
+  if (![quantity, costPerUnit, discount].every(Number.isSafeInteger) ||
+      quantity < 1 || costPerUnit <= 0 || discount < 0) return null
+  const value = quantity * costPerUnit - discount
+  return Number.isSafeInteger(value) && value >= 0 ? value : null
+}
+
+export function summarizeTreatmentSchedulingQueue(items: ReadonlyArray<{
+  state: SchedulingState
+  taskAssigned: boolean
+  firstBookingValueUGX: number | null
+}>) {
+  const pending = items.filter(item => needsTreatmentScheduling(item.state))
+  const first = pending.filter(item => item.state === 'ready-to-book')
+  const known = first.filter(item => item.firstBookingValueUGX !== null)
+  return {
+    firstBookingCount: first.length,
+    nextVisitCount: pending.length - first.length,
+    missingTaskCount: pending.filter(item => !item.taskAssigned).length,
+    firstBookingKnownValueUGX: known.reduce((sum, item) => sum + item.firstBookingValueUGX!, 0),
+    firstBookingMissingValueCount: first.length - known.length,
+  }
+}

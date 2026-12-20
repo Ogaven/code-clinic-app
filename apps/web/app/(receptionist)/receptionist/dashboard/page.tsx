@@ -498,7 +498,7 @@ export default function ReceptionistDashboard() {
       </div>
 
       {/* ═══ ROW 2 — Patient Satisfaction | Detailed Live Flow (draggable) | Growth & CRM ═══ */}
-      <div className="grid grid-cols-1 gap-4 xl:grid-cols-[0.85fr_1.6fr_0.85fr]">
+      <div className="grid grid-cols-1 items-start gap-4 xl:grid-cols-[0.8fr_1.25fr_1.15fr]">
         <PatientSatisfactionCard />
         {/* Detailed, operational Live Flow board — the real Receptionist
             board (same data/statuses/transitions as /receptionist/flow),

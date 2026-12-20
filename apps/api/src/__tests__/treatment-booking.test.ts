@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   recordedAcceptances, treatmentBookingEligibility, treatmentBookingMetrics, treatmentSchedulingState, treatmentVisitSummary,
+  hasAccountableSchedulingTask, recordedProcedureValue, summarizeTreatmentSchedulingQueue,
 } from '../utils/treatment-booking'
 
 const accepted = { status: 'Planned', patientDecision: 'Accepted', clinicalReviewRequired: false }
@@ -155,5 +156,34 @@ describe('treatment booking metrics', () => {
       now: nowM,
     })
     expect(m.acceptedRecorded).toBe(1)
+  })
+})
+
+describe('current accepted scheduling queue', () => {
+  it('requires an active authorised coordinator, a valid deadline and a documented next action', () => {
+    const owners = new Set(['owner'])
+    const good = { coordinatorId: 'owner', followUpAt: now, nextAction: 'Arrange a booking' }
+    expect(hasAccountableSchedulingTask(good, owners)).toBe(true)
+    for (const change of [{ coordinatorId: null }, { coordinatorId: 'inactive' }, { followUpAt: null }, { followUpAt: new Date(NaN) }, { nextAction: '  ' }]) {
+      expect(hasAccountableSchedulingTask({ ...good, ...change }, owners)).toBe(false)
+    }
+  })
+  it('does not treat missing or invalid quotes as zero and honours an explicit full discount', () => {
+    expect(recordedProcedureValue({ quantity: 2, costPerUnit: 100000, discount: 25000 })).toBe(175000)
+    expect(recordedProcedureValue({ quantity: 1, costPerUnit: 0, discount: 0 })).toBeNull()
+    expect(recordedProcedureValue({ quantity: 0, costPerUnit: 100000, discount: 0 })).toBeNull()
+    expect(recordedProcedureValue({ quantity: 1, costPerUnit: 100000, discount: 120000 })).toBeNull()
+    expect(recordedProcedureValue({ quantity: 1, costPerUnit: 100000, discount: 100000 })).toBe(0)
+  })
+  it('separates first bookings from further visits and held, partial or scheduled cases', () => {
+    expect(summarizeTreatmentSchedulingQueue([
+      { state: 'ready-to-book', taskAssigned: true, firstBookingValueUGX: 600000 },
+      { state: 'ready-to-book', taskAssigned: false, firstBookingValueUGX: null },
+      { state: 'next-visit', taskAssigned: false, firstBookingValueUGX: null },
+      { state: 'scheduled', taskAssigned: false, firstBookingValueUGX: 900000 },
+      { state: 'scope-required', taskAssigned: false, firstBookingValueUGX: 900000 },
+      { state: 'review-required', taskAssigned: false, firstBookingValueUGX: 900000 },
+      { state: 'inactive', taskAssigned: false, firstBookingValueUGX: 900000 },
+    ])).toEqual({ firstBookingCount: 2, nextVisitCount: 1, missingTaskCount: 2, firstBookingKnownValueUGX: 600000, firstBookingMissingValueCount: 1 })
   })
 })
