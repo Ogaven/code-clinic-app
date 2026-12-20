@@ -31,8 +31,9 @@ async function as(role, landing, title, fn) {
   await page.fill('input[type=email]', `demo.${role}@codeclinic-demo.invalid`)
   await page.fill('input[placeholder="••••••••"]', PASSWORD)
   await Promise.all([page.waitForURL(u => !u.pathname.startsWith('/login'), { timeout: 30000 }), page.click('button[type=submit]')])
-  await page.goto(WEB + landing)
-  await page.waitForLoadState('networkidle')
+  // The app polls notifications in the background: wait for the document,
+  // then let each role's specific locators verify readiness.
+  await page.goto(WEB + landing, { waitUntil: 'domcontentloaded' })
   const snap = async label => {
     const file = `${String(++shot).padStart(2, '0')}-${role}-${label}.png`
     await page.screenshot({ path: path.join(out, file) })
@@ -126,6 +127,7 @@ await as('manager', '/receptionist/crm/treatment-followup', 'Practice manager', 
 
 // 3. Front desk without treatment access: refused.
 await as('reception', '/receptionist/crm/treatment-followup', 'Front desk (no treatment access)', async (page, snap) => {
+  await page.waitForURL(u => !u.pathname.includes('treatment-followup'), { timeout: 15000 })
   check('Front desk without Treatment Pipeline access is redirected', !page.url().includes('treatment-followup'))
   await snap('front-desk-redirected')
 })
@@ -234,6 +236,7 @@ await as('coordinator', '/receptionist/crm/treatment-scheduling', 'Treatment sch
 
 // 7. Front desk without treatment access cannot open scheduling.
 await as('reception', '/receptionist/crm/treatment-scheduling', 'Treatment scheduling — front desk (no access)', async (page, snap) => {
+  await page.waitForURL(u => !u.pathname.includes('treatment-scheduling'), { timeout: 15000 })
   check('Front desk without Treatment Pipeline access is redirected from scheduling', !page.url().includes('treatment-scheduling'))
   await snap('scheduling-front-desk-redirected')
 })
