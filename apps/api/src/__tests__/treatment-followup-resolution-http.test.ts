@@ -14,6 +14,14 @@ const { prismaMock, authenticatedDoctorId } = vi.hoisted(() => ({
   },
   authenticatedDoctorId: vi.fn(),
 }))
+// This suite isolates the Stage 1 HTTP/CRM boundary. The real scheduling
+// task transaction, lock, and persistence are covered by
+// treatment-scheduling-postgres.test.ts (disposable PostgreSQL).
+const { reconcileSchedulingTask } = vi.hoisted(() => ({ reconcileSchedulingTask: vi.fn() }))
+vi.mock('../services/treatment-scheduling-task.service', async importOriginal => ({
+  ...await importOriginal<typeof import('../services/treatment-scheduling-task.service')>(),
+  reconcileSchedulingTask,
+}))
 vi.mock('../lib/prisma', () => ({ prisma: prismaMock }))
 vi.mock('../lib/doctor-access', () => ({ authenticatedDoctorId }))
 vi.mock('../services/audit.service', () => ({ logAudit: vi.fn() }))
@@ -40,6 +48,7 @@ beforeEach(() => {
   vi.clearAllMocks()
   prismaMock.$transaction.mockImplementation(async (callback: any) => callback(prismaMock))
   syncTreatmentPlanStatusFromPipeline.mockResolvedValue(undefined)
+  reconcileSchedulingTask.mockResolvedValue({ task: null })
   currentUser = { id: 'staff-1', role: 'RECEPTIONIST', firstName: 'Front', lastName: 'Desk' }
 })
 function resolve(body: any) {
@@ -153,6 +162,7 @@ describe('treatment coordination HTTP access and clinical holds', () => {
     })
     const response = await coordinate({ clinicalReviewRequired: false })
     expect(response.status).toBe(200)
+    expect(reconcileSchedulingTask).toHaveBeenCalledWith(prismaMock, 'plan-1', 'staff-1')
     expect(prismaMock.treatmentPlan.updateMany).toHaveBeenCalledWith(expect.objectContaining({
       where: expect.objectContaining({ doctorId: 'doctor-a', clinicalReviewRequired: true }),
       data: { clinicalReviewRequired: false },
@@ -216,6 +226,7 @@ describe('treatment coordination HTTP access and clinical holds', () => {
     })
     const response = await coordinate({ patientDecision: 'Declined', decisionReason: 'Patient declined', followUpAt: null })
     expect(response.status).toBe(200)
+    expect(reconcileSchedulingTask).toHaveBeenCalledWith(prismaMock, 'plan-1', 'staff-1')
     expect(prismaMock.treatmentFollowUpEvent.create).toHaveBeenCalledWith(expect.objectContaining({
       data: expect.objectContaining({
         eventType: 'COORDINATION_UPDATED',
@@ -613,6 +624,7 @@ describe('automated outreach eligibility after coordination changes', () => {
     prismaMock.treatmentPlan.updateMany.mockResolvedValue({ count: 1 })
     prismaMock.treatmentPlan.findUniqueOrThrow.mockResolvedValue({ id: 'plan-1', patientId: 'patient-1' })
     expect((await coordinate({ coordinatorId: 'staff-2' })).status).toBe(200)
+    expect(reconcileSchedulingTask).toHaveBeenCalledWith(prismaMock, 'plan-1', 'staff-1')
     expect(syncTreatmentPlanStatusFromPipeline).not.toHaveBeenCalled()
   })
 
