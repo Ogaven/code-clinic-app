@@ -2,16 +2,16 @@
 
 import { useEffect, useState } from 'react'
 import Link from 'next/link'
-import NextImage from 'next/image'
 import {
   Plus, Calendar, Download, Users, TrendingUp, TrendingDown, ArrowUpRight,
-  UserCheck, MessageSquareText, Phone,
+  UserCheck,
 } from 'lucide-react'
 import { cn, formatUGX, getGreeting, kampalaMonthToDateLabel } from '@/lib/utils'
 import { readTheme, applyTheme } from '@/lib/theme'
 import Avatar from '@/components/ui/Avatar'
 import InfoTooltip from '@/components/ui/InfoTooltip'
 import GrowthCrmCard from '@/components/receptionist/GrowthCrmCard'
+import AiSuiteSnapshotCard from '@/components/receptionist/AiSuiteSnapshotCard'
 import ExecutiveBriefing from '@/components/practice-intelligence/ExecutiveBriefing'
 
 // Dashboard finance figures use recorded sources only; no demonstration balances.
@@ -41,14 +41,6 @@ interface Appt {
   patient: { firstName: string; lastName: string }
   doctor: { user: { firstName: string; lastName: string } }
   service: { name: string; colour: string }
-}
-interface AiSnapshot {
-  totalConversations: number
-  customerLast:       number
-  clinicLast:         number
-  aiHandling:         number
-  humanHandling:      number
-  channels:           Record<string, number>
 }
 interface MiniPatient { id: string; firstName: string; lastName: string; avatarUrl?: string | null }
 interface SatisfactionSummary { total: number; averageRating: number | null; satisfiedCount: number; satisfactionPct: number | null }
@@ -155,37 +147,6 @@ function SatisfactionGauge({ pct, ratingLabel }: { pct: number | null; ratingLab
   )
 }
 
-// Real AiConversation.channel values only (packages/database/prisma/schema.prisma
-// + the literal channel strings every ai-suite/* service actually writes) —
-// icons/labels/colors copied verbatim from the real Conversations workspace's
-// own channel list (apps/web/app/(receptionist)/receptionist/ai-suite/inbox/
-// page.tsx CHANNELS array) so this card is a genuine sneak peek of it, not a
-// re-invented one. FB/IG comment threads are kept as their own distinct,
-// truthfully-labelled rows there — never folded into "Facebook"/"Instagram" —
-// so this card does the same. Rendered only for channels that actually have
-// activity (see GET /ai-suite/snapshot), never a fixed list padded with zeros.
-type ChannelIcon = { imgSrc: string } | { Icon: React.ComponentType<{ size?: number | string; className?: string }> }
-const CHANNEL_CONFIG: { key: string; label: string; color: string; icon: ChannelIcon }[] = [
-  { key: 'WHATSAPP',          label: 'WhatsApp',    color: '#25D366', icon: { imgSrc: '/icons/whatsapp.png' } },
-  { key: 'INSTAGRAM',         label: 'Instagram',   color: '#E4405F', icon: { imgSrc: '/icons/instagram.png' } },
-  { key: 'FACEBOOK',          label: 'Facebook',    color: '#1877F2', icon: { imgSrc: '/icons/facebook.png' } },
-  { key: 'WEBSITE',           label: 'Website',     color: '#6366F1', icon: { imgSrc: '/icons/website.png' } },
-  { key: 'FACEBOOK_COMMENT',  label: 'FB Comments', color: '#1877F2', icon: { imgSrc: '/icons/facebook.png' } },
-  { key: 'INSTAGRAM_COMMENT', label: 'IG Comments', color: '#E4405F', icon: { imgSrc: '/icons/instagram.png' } },
-  // No brand asset for these two — they're carrier channels, not platforms —
-  // so a plain recognizable Lucide icon is the honest choice.
-  { key: 'SMS',   label: 'SMS',   color: '#64748B', icon: { Icon: MessageSquareText } },
-  { key: 'VOICE', label: 'Voice', color: '#64748B', icon: { Icon: Phone } },
-]
-
-function ChannelIconView({ icon, label }: { icon: ChannelIcon; label: string }) {
-  if ('imgSrc' in icon) {
-    return <NextImage src={icon.imgSrc} alt={label} width={14} height={14} className="h-3.5 w-3.5 object-contain" />
-  }
-  const { Icon } = icon
-  return <Icon size={13} className="text-gray-400 dark:text-white/40" />
-}
-
 // Themed Recharts tooltip content — rendered as real DOM (not inline SVG
 // paint), so it can use the app's existing .dark ancestor-class mechanism
 // via Tailwind dark: classes instead of a second theme system.
@@ -214,7 +175,6 @@ export default function DashboardPage() {
   const [weekAppts, setWeekAppts] = useState<Appt[] | null>(null)
   const [todayAppts, setTodayAppts] = useState<Appt[] | null>(null)
   const [upcoming, setUpcoming] = useState<Appt[] | null>(null)
-  const [aiSnapshot, setAiSnapshot] = useState<AiSnapshot | null>(null)
   const [avatars, setAvatars] = useState<Record<string, MiniPatient[]>>({})
   const [reviewerPhotos, setReviewerPhotos] = useState<{ reviewId: string; name: string; url: string }[]>([])
   const [practiceFinancial, setPracticeFinancial] = useState<{ invoicedUGX: number; collectedUGX: number; invoicesCount: number; paymentsCount: number } | null>(null)
@@ -320,9 +280,6 @@ export default function DashboardPage() {
       .then(r => r.ok ? r.json() : []).then(d => {
         if (Array.isArray(d)) { setTodayAppts(d); setUpcoming(d) }
       }).catch(() => {})
-
-    fetch('/api-proxy/ai-suite/snapshot', { headers: auth })
-      .then(r => r.ok ? r.json() : null).then(d => { if (d) setAiSnapshot(d) }).catch(() => {})
 
     fetch('/api-proxy/receptionist/patient-satisfaction', { headers: auth })
       .then(r => r.ok ? r.json() : null).then(d => { if (d && typeof d.total === 'number') setSatisfaction(d) }).catch(() => {})
@@ -501,9 +458,9 @@ export default function DashboardPage() {
         </div>
       </div>
 
-      {/* ═══ ROW 2 — Patient Satisfaction | Financial Snapshot | CRM Growth ═══ */}
-      <div className="grid grid-cols-1 items-start gap-3 lg:grid-cols-2 xl:grid-cols-[0.8fr_1.15fr_1.25fr]">
-
+      {/* Independent columns avoid stretching cards or reserving blank grid rows. */}
+      <div className="grid grid-cols-1 items-start gap-3 xl:grid-cols-[0.9fr_1.1fr_1.15fr]">
+        <div className="flex min-w-0 flex-col gap-3">
         {/* Google rating is fetched from the authorized Business Profile; internal feedback stays separate. */}
         <Link href="/crm/reviews" data-testid="dashboard-satisfaction" className="block min-w-0 self-start rounded-2xl border border-gray-100 bg-white p-4 shadow-sm transition hover:border-blue-200 hover:shadow-md dark:border-white/10 dark:bg-white/5" aria-label="Open Google patient reviews">
           <div className="flex items-center justify-between gap-3">
@@ -539,49 +496,6 @@ export default function DashboardPage() {
             )}
           </div>
         </Link>
-
-        {/* Live, recorded activity only. Expenses and net income require a
-            separately verified ledger source; never infer them from invoices. */}
-        <div data-testid="dashboard-financial" className="min-w-0 self-start rounded-2xl border border-gray-100 bg-white p-4 shadow-sm dark:border-white/10 dark:bg-white/5">
-          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-            <p className="text-[11px] font-bold uppercase tracking-wide text-gray-700 dark:text-slate-200">Financial snapshot</p>
-            <span className="text-[10px] text-gray-500">Kampala month to date</span>
-          </div>
-          {user?.role !== 'ADMIN' ? (
-            <p className="text-sm text-gray-500">Financial activity is available to clinic administrators.</p>
-          ) : practiceFinancial ? (
-            <div className="grid grid-cols-2 gap-2">
-              <div className="rounded-xl border border-gray-100 bg-slate-50 p-3 dark:border-white/10 dark:bg-white/5">
-                <p className="text-base font-extrabold break-words text-clinic-navy dark:text-white">{formatUGX(practiceFinancial.invoicedUGX)}</p>
-                <p className="text-xs text-gray-500">Invoiced · {practiceFinancial.invoicesCount.toLocaleString()} invoices</p>
-              </div>
-              <div className="rounded-xl border border-gray-100 bg-slate-50 p-3 dark:border-white/10 dark:bg-white/5">
-                <p className="text-base font-extrabold break-words text-clinic-navy dark:text-white">{practiceFinancial.paymentsCount > 0 ? formatUGX(practiceFinancial.collectedUGX) : "—"}</p>
-                <p className="text-xs text-gray-500">Recorded payments</p>
-                <p className="mt-0.5 text-[10px] text-gray-500 dark:text-slate-300">{practiceFinancial.paymentsCount > 0 ? `${practiceFinancial.paymentsCount.toLocaleString()} payment records` : "No payment records this month"}</p>
-              </div>
-              <div className="rounded-xl border border-gray-100 bg-slate-50 p-3 dark:border-white/10 dark:bg-white/5">
-                <p className="text-base font-bold break-words text-clinic-navy dark:text-white">
-                  {clinicalProduction ? formatUGX(clinicalProduction.netClinicalProductionUGX) : 'Unavailable'}
-                </p>
-                <p className="text-xs text-gray-500">Completed treatment value</p>
-                {clinicalProduction && <p className="mt-0.5 text-[10px] text-gray-500 dark:text-slate-300">{clinicalProduction.deliveryCount.toLocaleString()} recorded deliveries</p>}
-              </div>
-              <div className="rounded-xl border border-gray-100 bg-slate-50 p-3 dark:border-white/10 dark:bg-white/5">
-                <p className="text-base font-bold break-words text-gray-500">Not verified</p>
-                <p className="text-xs text-gray-500">Expenses and net income</p>
-              </div>
-            </div>
-          ) : <p className="text-sm text-gray-500">
-            {practiceFinancialError ? 'Financial activity unavailable; no values are estimated.' : 'Loading recorded financial activity…'}
-          </p>}
-        </div>
-
-        <GrowthCrmCard basePath="/leads" />
-      </div>
-
-      {/* ═══ ROW 3 — Patients Overview | Upcoming Appointments | Utilization AI Summary ═══ */}
-      <div className="grid grid-cols-1 gap-3 xl:grid-cols-[1.05fr_1.3fr_0.85fr]">
 
         {/* Patients Overview — real Total/Seen/Returning/New + real avatars */}
         <CompactCard title="Patients Overview" action={<Link href="/patients" className="text-[11px] font-bold text-clinic-blue hover:underline dark:text-cyan-400">View all patients</Link>}>
@@ -683,6 +597,45 @@ export default function DashboardPage() {
           })()}
         </CompactCard>
 
+        </div>
+        <div className="flex min-w-0 flex-col gap-3">
+        {/* Live, recorded activity only. Expenses and net income require a
+            separately verified ledger source; never infer them from invoices. */}
+        <div data-testid="dashboard-financial" className="min-w-0 self-start rounded-2xl border border-gray-100 bg-white p-4 shadow-sm dark:border-white/10 dark:bg-white/5">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <p className="text-[11px] font-bold uppercase tracking-wide text-gray-700 dark:text-slate-200">Financial snapshot</p>
+            <span className="text-[10px] text-gray-500">Kampala month to date</span>
+          </div>
+          {user?.role !== 'ADMIN' ? (
+            <p className="text-sm text-gray-500">Financial activity is available to clinic administrators.</p>
+          ) : practiceFinancial ? (
+            <div className="grid grid-cols-2 gap-2">
+              <div className="rounded-xl border border-gray-100 bg-slate-50 p-3 dark:border-white/10 dark:bg-white/5">
+                <p className="text-base font-extrabold break-words text-clinic-navy dark:text-white">{formatUGX(practiceFinancial.invoicedUGX)}</p>
+                <p className="text-xs text-gray-500">Invoiced · {practiceFinancial.invoicesCount.toLocaleString()} invoices</p>
+              </div>
+              <div className="rounded-xl border border-gray-100 bg-slate-50 p-3 dark:border-white/10 dark:bg-white/5">
+                <p className="text-base font-extrabold break-words text-clinic-navy dark:text-white">{practiceFinancial.paymentsCount > 0 ? formatUGX(practiceFinancial.collectedUGX) : "—"}</p>
+                <p className="text-xs text-gray-500">Recorded payments</p>
+                <p className="mt-0.5 text-[10px] text-gray-500 dark:text-slate-300">{practiceFinancial.paymentsCount > 0 ? `${practiceFinancial.paymentsCount.toLocaleString()} payment records` : "No payment records this month"}</p>
+              </div>
+              <div className="rounded-xl border border-gray-100 bg-slate-50 p-3 dark:border-white/10 dark:bg-white/5">
+                <p className="text-base font-bold break-words text-clinic-navy dark:text-white">
+                  {clinicalProduction ? formatUGX(clinicalProduction.netClinicalProductionUGX) : 'Unavailable'}
+                </p>
+                <p className="text-xs text-gray-500">Completed treatment value</p>
+                {clinicalProduction && <p className="mt-0.5 text-[10px] text-gray-500 dark:text-slate-300">{clinicalProduction.deliveryCount.toLocaleString()} recorded deliveries</p>}
+              </div>
+              <div className="rounded-xl border border-gray-100 bg-slate-50 p-3 dark:border-white/10 dark:bg-white/5">
+                <p className="text-base font-bold break-words text-gray-500">Not verified</p>
+                <p className="text-xs text-gray-500">Expenses and net income</p>
+              </div>
+            </div>
+          ) : <p className="text-sm text-gray-500">
+            {practiceFinancialError ? 'Financial activity unavailable; no values are estimated.' : 'Loading recorded financial activity…'}
+          </p>}
+        </div>
+
         {/* Upcoming Appointments — real scheduling data, horizontally-scrollable timeline */}
         <CompactCard title="Upcoming Appointments" action={<Link href="/scheduling" className="text-[11px] font-bold text-clinic-blue hover:underline dark:text-cyan-400">View all</Link>}>
           {upcoming === null ? (
@@ -731,74 +684,11 @@ export default function DashboardPage() {
           )}
         </CompactCard>
 
-        {/* Today's AI Activity — replaces the old "Today's AI Utilization"
-            ring card (AI Bookings/Reminders were permanently unavailable —
-            "AI Bookings" had no today-scoped backend source and "Reminders"
-            had no read endpoint at all, so two of three rings were always
-            empty dashes). This reuses GET /ai-suite/snapshot (see
-            takeover.routes.ts), a small read-only aggregate over today's
-            AiConversation/AiMessage activity — real counts only, no invented
-            "AI performance %" and no gauge for gauge's sake.
-            Customer/Clinic-replied-last uses the same message-direction
-            semantics already established in the inbox (lastMessage.role),
-            but only over USER/AGENT messages — SYSTEM audit notices (staff
-            takeover/handback, internal alert flags) are excluded server-side
-            so a conversation is never counted as "clinic replied" just
-            because its latest row wasn't a customer message.
-            AI-vs-human handling is the separate `agentEnabled` signal the
-            inbox's "🤖 AI handling / 👤 Human handling" pill already reads —
-            it describes who currently OWNS the conversation, not who sent
-            the last message, so the two are deliberately not conflated.
-            Channel breakdown uses the same icons/labels/colors as the real
-            Conversations workspace's own channel list (see CHANNEL_CONFIG
-            above), including keeping FB/IG comment threads as their own
-            distinct rows rather than folding them into Facebook/Instagram —
-            this card is meant to genuinely match what /ai-suite shows, not
-            a simplified re-interpretation of it. */}
-        <CompactCard title="Today's AI Activity" action={<Link href="/ai-suite" className="flex items-center gap-0.5 text-[11px] font-bold text-clinic-blue hover:underline dark:text-cyan-400">View AI Suite <ArrowUpRight size={11} /></Link>}>
-          {!aiSnapshot ? (
-            <div className="h-32 animate-pulse rounded-xl bg-gray-50 dark:bg-white/5" />
-          ) : (
-            <>
-              <div className="flex items-center gap-2.5">
-                <span className="text-2xl leading-none">💬</span>
-                <div>
-                  <p className="text-2xl font-extrabold leading-none text-clinic-navy dark:text-white">{aiSnapshot.totalConversations}</p>
-                  <p className="text-[10px] font-medium text-gray-500 dark:text-slate-400">Conversations Today</p>
-                </div>
-              </div>
-
-              <div className="mt-2.5 grid grid-cols-2 gap-1.5">
-                <div className="rounded-xl bg-red-50 dark:bg-red-400/10 px-2.5 py-1.5">
-                  <p className="text-base font-extrabold leading-none text-red-600 dark:text-red-400">{aiSnapshot.customerLast}</p>
-                  <p className="mt-1 text-[9px] font-semibold leading-tight text-red-500/80 dark:text-red-300/70">Customer replied last</p>
-                </div>
-                <div className="rounded-xl bg-blue-50 dark:bg-blue-400/10 px-2.5 py-1.5">
-                  <p className="text-base font-extrabold leading-none text-blue-600 dark:text-blue-400">{aiSnapshot.clinicLast}</p>
-                  <p className="mt-1 text-[9px] font-semibold leading-tight text-blue-500/80 dark:text-blue-300/70">Clinic replied last</p>
-                </div>
-              </div>
-
-              <div className="mt-2.5 flex items-center justify-between text-[10px] font-semibold text-gray-500 dark:text-slate-400">
-                <span>🤖 {aiSnapshot.aiHandling} AI handling</span>
-                <span>🙋 {aiSnapshot.humanHandling} Human handling</span>
-              </div>
-
-              {CHANNEL_CONFIG.some(c => aiSnapshot.channels[c.key] > 0) && (
-                <div className="mt-2.5 space-y-1 border-t border-gray-100 dark:border-white/10 pt-2">
-                  {CHANNEL_CONFIG.filter(c => aiSnapshot.channels[c.key] > 0).map(c => (
-                    <div key={c.key} className="flex items-center justify-between text-[10px]">
-                      <span className="flex items-center gap-1.5 text-gray-500 dark:text-slate-400">
-                        <ChannelIconView icon={c.icon} label={c.label} /> {c.label}
-                      </span>
-                      <span className="font-bold text-gray-700 dark:text-slate-200">{aiSnapshot.channels[c.key]}</span>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </>
-          )}
-        </CompactCard>
+        </div>
+        <div className="flex min-w-0 flex-col gap-3">
+          <GrowthCrmCard basePath="/leads" />
+          <AiSuiteSnapshotCard inboxHref="/ai-suite/inbox" />
+        </div>
       </div>
     </div>
   )

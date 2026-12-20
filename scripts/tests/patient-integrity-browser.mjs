@@ -13,9 +13,21 @@ try {
     await page.fill('input[placeholder="••••••••"]', 'Demo-Clinic-2026!')
     await Promise.all([page.waitForURL(url => !url.pathname.startsWith('/login'), { timeout: 30000 }), page.click('button[type=submit]')])
     if (role === 'admin') {
+      const aiLoaded = page.waitForResponse(r => r.url().includes('/ai-suite/reception-performance') && r.ok())
       const loaded = page.waitForResponse(r => r.url().includes('/reports/enquiry-overview') && r.ok())
       await page.goto(web + '/dashboard')
       const data = await (await loaded).json()
+      const ai = await (await aiLoaded).json()
+      assert.equal(ai.incomingConversations, 2)
+      assert.equal(ai.channels.WEBSITE.incomingThreads, 2)
+      assert.equal(ai.channels.WEBSITE.inboxChats, 2)
+      assert.equal(ai.channels.FACEBOOK_COMMENT.trackedPosts, 0)
+      const performance = page.getByTestId('dashboard-ai-performance')
+      await performance.getByText('Incoming conversations', {exact:true}).waitFor()
+      for (const [label,channel] of [['WhatsApp','whatsapp'],['Instagram messages','instagram'],['Facebook messages','facebook'],['Website','website'],['Facebook comments','facebook_comment'],['Instagram comments','instagram_comment']]) {
+        assert.equal(await performance.getByRole('link',{name:new RegExp(label,'i')}).getAttribute('href'), '/ai-suite/inbox?channel='+channel)
+      }
+      assert.equal(data.suggestions.PENDING,1)
       assert.equal(data.enquiries.total, 2)
       assert.equal(data.enquiries.pending, 1)
       assert.equal(data.enquiries.service, 1)
@@ -32,7 +44,10 @@ try {
           return el.getBoundingClientRect().bottom - children.at(-1).getBoundingClientRect().bottom < 28
         }), 'dashboard tile must not stretch below its own content')
       }
+      assert.ok(await satisfaction.evaluate(el => el.nextElementSibling.getBoundingClientRect().top - el.getBoundingClientRect().bottom < 20))
+      assert.ok(await financial.evaluate(el => el.nextElementSibling.getBoundingClientRect().top - el.getBoundingClientRect().bottom < 20))
       await page.setViewportSize({width:390,height:844})
+      assert.ok(await performance.evaluate(el => el.scrollWidth <= el.clientWidth + 1), 'AI card must fit on mobile')
       assert.ok(await card.evaluate(el => el.scrollWidth <= el.clientWidth + 1), 'CRM card must fit on mobile')
       await page.setViewportSize({width:1440,height:900})
       console.log('PASS: dashboard verified counts, payment empty state, heading contrast, compact cards and mobile width')
