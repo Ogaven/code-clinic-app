@@ -14,7 +14,7 @@ interface CASummary    { presented: number; accepted: number; followUp: number; 
 interface CADoctor     {
   id: string; name: string
   presented: number; accepted: number; followUp: number; declined: number; onHold: number; acceptanceRate: number
-  patientsSeen: number; rawAcceptanceRate: number; patientVolumeBenchmark: number; highValuePresented: number; highValueAccepted: number
+  patientsSeen: number; rawAcceptanceRate: number | null; patientVolumeBenchmark: number; highValuePresented: number; highValueAccepted: number
   patients: { accepted: PatientEntry[]; declined: PatientEntry[]; pending: PatientEntry[] }
 }
 interface CAData { summary: CASummary; byStatus: Record<string, number>; byDoctor: CADoctor[] }
@@ -33,6 +33,7 @@ function lastMonthRange() {
 function fmtMonthLabel(from: string) {
   return new Date(from + 'T12:00:00Z').toLocaleDateString('en-GB', { month: 'long', year: 'numeric' })
 }
+function fmtRate(v: number | null | undefined) { return v == null ? 'Not measured' : v + '%' }
 function fmtUGX(v: number) { return v > 0 ? `UGX ${v.toLocaleString('en-UG')}` : '—' }
 function fmtDate(d: string) { return new Date(d + 'T12:00:00Z').toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' }) }
 
@@ -133,7 +134,7 @@ function printDoctorReport(doc: CADoctor, monthLabel: string) {
     <div class="stat"><div class="n" style="color:#d97706">${doc.followUp}</div><div class="l">Pending</div></div>
     <div class="stat"><div class="rate">${doc.acceptanceRate}%</div><div class="l">Adjusted Score</div></div>
   </div>
-  <p>Documented procedure acceptance: ${doc.rawAcceptanceRate}% | High-value accepted: ${doc.highValueAccepted} | Patient-volume benchmark: ${doc.patientVolumeBenchmark}</p>
+  <p>Documented procedure acceptance: ${fmtRate(doc.rawAcceptanceRate)} | High-value accepted: ${doc.highValueAccepted} | Patient-volume benchmark: ${doc.patientVolumeBenchmark}</p>
   ${totalValue > 0 ? `<p style="margin-bottom:20px;font-weight:600;color:#16a34a">Total accepted value: ${fmtUGX(totalValue)}</p>` : ''}
   <h2>✅ Accepted (${doc.patients.accepted.length})</h2>
   <table><thead><tr><th>Patient</th><th>Service</th><th>Date</th><th style="text-align:right">Value</th></tr></thead>
@@ -195,7 +196,7 @@ async function downloadDoctorWordDoc(doc: CADoctor, monthLabel: string) {
     }),
   ]
   children.push(new Table({ rows: statsRows, width: { size: 100, type: WidthType.PERCENTAGE } }))
-  children.push(new Paragraph({ text: `Documented procedure acceptance: ${doc.rawAcceptanceRate}% | Patient-volume benchmark: ${doc.patientVolumeBenchmark} | High-value accepted: ${doc.highValueAccepted}. Adjusted score considers procedure acceptance, distinct patients seen and accepted crowns/aligners/braces.`, spacing: { after: 320 } }))
+  children.push(new Paragraph({ text: `Documented procedure acceptance: ${fmtRate(doc.rawAcceptanceRate)} | Patient-volume benchmark: ${doc.patientVolumeBenchmark} | High-value accepted: ${doc.highValueAccepted}. Adjusted score considers procedure acceptance, distinct patients seen and accepted crowns/aligners/braces.`, spacing: { after: 320 } }))
 
   const totalValue = doc.patients.accepted.reduce((s, p) => s + p.value, 0)
   if (totalValue > 0) {
@@ -252,7 +253,7 @@ function DrilldownModal({ doc, monthLabel, onClose }: { doc: CADoctor; monthLabe
   const totalValue = doc.patients.accepted.reduce((s, p) => s + p.value, 0)
 
   async function handleShare() {
-    const text = `${doc.name} Case Acceptance — ${monthLabel}\nAdjusted performance score: ${doc.acceptanceRate}%\nDocumented procedure acceptance: ${doc.rawAcceptanceRate}%\nPatients seen: ${doc.patientsSeen} | Presented: ${doc.presented} | Accepted: ${doc.accepted} | High-value accepted: ${doc.highValueAccepted}\nCode Clinic`
+    const text = `${doc.name} Case Acceptance — ${monthLabel}\nAdjusted performance score: ${doc.acceptanceRate}%\nDocumented procedure acceptance: ${fmtRate(doc.rawAcceptanceRate)}\nPatients seen: ${doc.patientsSeen} | Presented: ${doc.presented} | Accepted: ${doc.accepted} | High-value accepted: ${doc.highValueAccepted}\nCode Clinic`
     if (navigator.share) {
       try { await navigator.share({ title: `${doc.name} — Case Acceptance`, text }) } catch {}
     } else {
@@ -314,7 +315,7 @@ function DrilldownModal({ doc, monthLabel, onClose }: { doc: CADoctor; monthLabe
           </div>
           <RateBar rate={doc.acceptanceRate} />
           <p className="text-xs text-gray-500 dark:text-white/50 mt-2">
-            Documented procedure acceptance: <strong>{doc.rawAcceptanceRate}%</strong> · High-value accepted: <strong>{doc.highValueAccepted}</strong> · Patient-volume benchmark: <strong>{doc.patientVolumeBenchmark}</strong>
+            Documented procedure acceptance: <strong>{fmtRate(doc.rawAcceptanceRate)}</strong> · High-value accepted: <strong>{doc.highValueAccepted}</strong> · Patient-volume benchmark: <strong>{doc.patientVolumeBenchmark}</strong>
           </p>
           {totalValue > 0 && (
             <p className="text-xs text-emerald-600 dark:text-emerald-400 font-semibold mt-2">
@@ -512,8 +513,8 @@ export default function CaseAcceptancePage() {
                       </div>
                       <div className="relative z-10 h-full grid gap-3 px-3" style={{ gridTemplateColumns: `repeat(${data.byDoctor.length}, minmax(72px, 1fr))` }}>
                         {data.byDoctor.map(d => (
-                          <div key={d.id} className="h-full flex items-end justify-center gap-1.5" title={`${d.name}: raw ${d.rawAcceptanceRate}%, adjusted ${d.acceptanceRate}%`}>
-                            <div className="w-full max-w-9 rounded-t-md bg-blue-600 transition-all duration-500" style={{ height: `${Math.max(0, Math.min(100, d.rawAcceptanceRate ?? 0))}%` }} aria-label={`${d.name} raw acceptance ${d.rawAcceptanceRate}%`} />
+                          <div key={d.id} className="h-full flex items-end justify-center gap-1.5" title={`${d.name}: raw ${fmtRate(d.rawAcceptanceRate)}, adjusted ${d.acceptanceRate}%`}>
+                            <div className="w-full max-w-9 rounded-t-md bg-blue-600 transition-all duration-500" style={{ height: `${Math.max(0, Math.min(100, d.rawAcceptanceRate ?? 0))}%` }} aria-label={`${d.name} raw acceptance ${fmtRate(d.rawAcceptanceRate)}`} />
                             <div className="w-full max-w-9 rounded-t-md bg-emerald-500 transition-all duration-500" style={{ height: `${Math.max(0, Math.min(100, d.acceptanceRate ?? 0))}%` }} aria-label={`${d.name} adjusted performance ${d.acceptanceRate}%`} />
                           </div>
                         ))}
@@ -523,7 +524,7 @@ export default function CaseAcceptancePage() {
                       {data.byDoctor.map(d => (
                         <div key={d.id} className="text-center min-w-0">
                           <p className="text-xs font-semibold text-gray-700 dark:text-gray-200 break-words">{d.name.replace(/^Dr\\.?\\s*/i, '')}</p>
-                          <p className="text-[11px] text-gray-500 dark:text-gray-300 tabular-nums">{d.rawAcceptanceRate}% / {d.acceptanceRate}%</p>
+                          <p className="text-[11px] text-gray-500 dark:text-gray-300 tabular-nums">{fmtRate(d.rawAcceptanceRate)} / {d.acceptanceRate}%</p>
                         </div>
                       ))}
                     </div>
@@ -566,7 +567,7 @@ export default function CaseAcceptancePage() {
                           <td className="px-4 py-3 font-bold text-blue-600 dark:text-blue-400">{d.highValueAccepted}</td>
                           <td className="px-4 py-3 text-amber-600 dark:text-amber-400">{d.followUp}</td>
                           <td className="px-4 py-3 text-red-500 dark:text-red-400">{d.declined}</td>
-                          <td className="px-4 py-3 font-semibold tabular-nums text-gray-700 dark:text-gray-200">{d.rawAcceptanceRate}%</td>
+                          <td className="px-4 py-3 font-semibold tabular-nums text-gray-700 dark:text-gray-200">{fmtRate(d.rawAcceptanceRate)}</td>
                            <td className="px-4 py-3 min-w-[155px]"><div className="flex items-center gap-3"><span className={cn('font-black text-base tabular-nums whitespace-nowrap', rateColor(d.acceptanceRate, target))}>{d.acceptanceRate}%</span><div className="min-w-[64px] flex-1"><RateBar rate={d.acceptanceRate} target={target} /></div></div></td>
                           <td className="px-4 py-3 w-8">
                             <ChevronRight size={14} className="text-gray-300 dark:text-white/20 group-hover:text-cyan-400 transition-colors" />

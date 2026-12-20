@@ -33,8 +33,6 @@ interface DashTrend {
   totalPatients: MetricTrend; patientsSeen: MetricTrend
   newPatients: MetricTrend; returningPatients: MetricTrend
 }
-interface PipelineEntry { count: number; totalUGX: number }
-interface DentalData { pipeline: Record<string, PipelineEntry> }
 interface TreatmentQueueSummary { caseAcceptanceRate: number | null; acceptedValue: number; acceptedCount: number; acceptedMissingValue: number; acceptedUnbookedCount: number; overdueFollowUps: number }
 interface Appt {
   id: string; startAt: string; endAt?: string; status: string
@@ -44,14 +42,6 @@ interface Appt {
 }
 interface MiniPatient { id: string; firstName: string; lastName: string; avatarUrl?: string | null }
 interface SatisfactionSummary { total: number; averageRating: number | null; satisfiedCount: number; satisfactionPct: number | null }
-const PIPELINE_STATUSES = [
-  { key: 'Planned', label: 'Planned', color: '#1D4ED8' },
-  { key: 'In Progress', label: 'In Progress', color: '#D97706' },
-  { key: 'Completed', label: 'Completed', color: '#059669' },
-  { key: 'On Hold', label: 'On Hold', color: '#CA8A04' },
-  { key: 'Cancelled', label: 'Cancelled', color: '#9CA3AF' },
-]
-
 // Same live-flow grouping the real <LivePatientFlow /> component uses
 // (apps/web/components/scheduling/LivePatientFlow.tsx) — reused here, not reinvented.
 const FLOW_STAGES = [
@@ -81,35 +71,6 @@ const WEEK_STATUSES = [
 const CATEGORY_FILTERS = { total: '' } as const
 
 // ── Shared visual primitives ────────────────────────────────────────────
-
-// Compact stacked distribution bar — used by the three top KPI cards instead
-// of a tall list of rows, per the "reduce height, use width" design rule.
-function DistributionBar({ segments, total }: { segments: { color: string; count: number }[]; total: number }) {
-  const denom = Math.max(total, 1)
-  return (
-    <div className="flex h-2 min-w-0 flex-1 overflow-hidden rounded-full bg-gray-100 dark:bg-white/10">
-      {segments.filter(s => s.count > 0).map((s, i) => (
-        <div key={i} style={{ width: `${(s.count / denom) * 100}%`, background: s.color }} />
-      ))}
-    </div>
-  )
-}
-
-// Wrapping chip legend — denser than a fixed grid, so the card only takes
-// the height its actual content needs rather than reserving full grid rows.
-function ChipLegend({ items, loading }: { items: { label: string; count: number; color: string }[]; loading: boolean }) {
-  return (
-    <div className="mt-3 flex flex-wrap gap-x-3 gap-y-1.5">
-      {items.map(it => (
-        <span key={it.label} className="inline-flex items-center gap-1 text-[10px]">
-          <span className="h-1.5 w-1.5 flex-shrink-0 rounded-full" style={{ background: it.color }} />
-          <span className="text-gray-500 dark:text-slate-400">{it.label}</span>
-          <span className="font-bold text-gray-700 dark:text-slate-200">{loading ? '—' : it.count}</span>
-        </span>
-      ))}
-    </div>
-  )
-}
 
 // Large semicircular satisfaction gauge — full size in both the real and
 // pending states (per design rule: never collapse to a tiny placeholder).
@@ -170,7 +131,6 @@ export default function DashboardPage() {
   const [dark, setDark] = useState(false)
   const [dashData, setDashData] = useState<DashData | null>(null)
   const [trend, setTrend] = useState<DashTrend | null>(null)
-  const [dentalData, setDentalData] = useState<DentalData | null>(null)
   const [treatmentQueue, setTreatmentQueue] = useState<TreatmentQueueSummary | null>(null)
   const [weekAppts, setWeekAppts] = useState<Appt[] | null>(null)
   const [todayAppts, setTodayAppts] = useState<Appt[] | null>(null)
@@ -255,14 +215,10 @@ export default function DashboardPage() {
     fetch('/api-proxy/clinical/analytics/dashboard/trend', { headers: auth })
       .then(r => r.ok ? r.json() : null).then(d => { if (d?.trends) setTrend(d.trends) }).catch(() => {})
 
-    fetch('/api-proxy/clinical/analytics/dental-dashboard', { headers: auth })
-      .then(r => r.json()).then(d => { if (d && !d.error) setDentalData(d) }).catch(() => {})
-
-    // Same all-period follow-up queue used by the Treatment Pipeline board.
-    // Follow-ups overlap treatment statuses, so they are NOT added to the unique treatment total.
-    fetch('/api-proxy/pipeline/treatment?period=month', { headers: auth })
+    // Use the shared report summary without loading patient-level detail.
+    fetch('/api-proxy/reports/treatment-conversion?summary=1', { headers: auth })
       .then(r => r.ok ? r.json() : null)
-      .then(d => { if (d?.metrics && typeof d.metrics.acceptedUnbookedCount === 'number') setTreatmentQueue(d.metrics) })
+      .then(d => { if (d?.summary && typeof d.summary.acceptedUnbookedCount === 'number') setTreatmentQueue(d.summary) })
       .catch(() => {})
 
     // This week's date range (Mon–Sun), real appointments, reused endpoint —

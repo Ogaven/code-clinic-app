@@ -364,6 +364,11 @@ describe.skipIf(!isolatedUrl)('treatment scheduling with signed staff tokens and
     expect(report.rows.find(r=>r.id===plans.sequence)).toMatchObject({decision:null,presentationSource:'explicit'})
     expect(report.rows.find(r=>r.id===plans.partial)).toMatchObject({decision:'Accepted'})
     expect(report.rows.some(r=>r.id===plans.otherDentist)).toBe(false)
+    const summaryResponse=await request('admin',reportPath+'&summary=1')
+    expect(summaryResponse.status).toBe(200)
+    const summaryOnly=await summaryResponse.json() as {summary:Record<string,unknown>;rows:unknown[]}
+    expect(summaryOnly.summary).toEqual(report.summary)
+    expect(summaryOnly.rows).toEqual([])
     const pipelineResponse=await request('dentist','/pipeline/treatment?period=all')
     expect(pipelineResponse.status).toBe(200)
     const board=await pipelineResponse.json() as {metrics:Record<string,unknown>}

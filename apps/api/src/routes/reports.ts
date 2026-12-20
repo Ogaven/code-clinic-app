@@ -53,16 +53,8 @@ router.get('/treatment-conversion',requireAuth,adminOnly,async(req,res)=>{
     if(!all&&(!start||!end||start>=end)){res.status(400).json({error:'Choose a valid date range'});return}
     const mode=req.query.mode==='decision'?'decision':'presentation'
     const filter=(key:string)=>typeof req.query[key]==='string'?String(req.query[key]).trim().slice(0,200)||undefined:undefined
-    const result=await loadTreatmentConversion({start,end,mode,now,doctorId:filter('doctorId'),coordinatorId:filter('coordinatorId'),category:filter('category'),includeDetails:true})
-    // Historical/deferred/unknown records remain reviewable, never activated.
-    // Page the detail records while all KPI calculations use the complete scope.
-    const allowed=['cohort','accepted','unbooked','next-visit','overdue','review','undocumented','all']
-    const view=allowed.includes(String(req.query.view))?String(req.query.view):'cohort'
-    const rows=result.rows.filter(row=>view==='all'||(view==='cohort'&&row.cohort)||(view==='accepted'&&row.cohort&&row.decision==='Accepted')||
-      (view==='unbooked'&&row.schedulingState==='ready-to-book')||(view==='next-visit'&&row.schedulingState==='next-visit')||
-      (view==='overdue'&&row.overdue)||(view==='review'&&row.historicalReview)||(view==='undocumented'&&row.recordCreatedInWindow&&!row.presentationEvidenceAt))
-    const page=Math.max(1,Math.min(100000,Math.floor(Number(req.query.page)||1)))
-    res.json({...result,rows:rows.slice((page-1)*50,page*50),totalRows:rows.length,page,pageSize:50,view,start,end})
+    const result=await loadTreatmentConversion({start,end,mode,now,doctorId:filter('doctorId'),coordinatorId:filter('coordinatorId'),category:filter('category'),includeDetails:req.query.summary!=='1',view:filter('view'),page:Number(req.query.page)||1})
+    res.json({...result,start,end})
   }catch(e){console.error('[Reports] treatment conversion error',e);res.status(500).json({error:'Unable to load treatment conversion'})}
 })
 
@@ -221,9 +213,9 @@ router.get('/case-acceptance', requireAuth, adminOnly, async (req, res) => {
     const byDoctor = Array.from(doctorMap.values())
       .map(d => {
         const patientsSeen = seenByDoctor.get(d.id)?.size ?? 0
-        const rawAcceptanceRate = d.presented > 0 ? Math.round((d.accepted / d.presented) * 100) : 0
+        const rawAcceptanceRate = d.presented > 0 ? Math.round((d.accepted / d.presented) * 1000) / 10 : null
         const volumeFactor = Math.min(1, patientsSeen / patientVolumeBenchmark)
-        let acceptanceRate = Math.round(rawAcceptanceRate * volumeFactor)
+        let acceptanceRate = Math.round((rawAcceptanceRate ?? 0) * volumeFactor)
 
         // A 100% result made only from low-volume routine cases must not read as
         // target achievement. Until at least one requested high-value procedure
