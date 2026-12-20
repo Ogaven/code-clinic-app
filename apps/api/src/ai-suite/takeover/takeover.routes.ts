@@ -1,3 +1,5 @@
+import { receptionPerformance } from './reception-performance'
+import { enquiryDateRange } from '../../crm-automation/enquiry-overview.service'
 import { uniqueActivePatientForPhone } from '../../utils/patient-integrity'
 import { claimWhatsAppSend, DuplicateWhatsAppSendError } from '../whatsapp/outbound-claim'
 import { hasOpenWhatsAppWindow, WhatsAppWindowClosedError } from '../whatsapp/customer-service-window'
@@ -811,6 +813,21 @@ router.post('/conversations/:conversationId/send', adminAndReceptionist, async (
   } catch (err: any) {
     console.error('[Takeover] send error:', err.message)
     res.status(500).json({ error: 'Failed to send message' })
+  }
+})
+
+// Read-only communication performance, scoped to the authenticated clinic/doctor.
+router.get('/reception-performance', requireAuth, async (req, res) => {
+  if (!['ADMIN', 'RECEPTIONIST', 'DOCTOR'].includes(req.user!.role)) return res.status(403).json({ error: 'Access denied' })
+  let dates
+  try { dates = enquiryDateRange(req.query.dateFrom, req.query.dateTo) }
+  catch { return res.status(400).json({ error: 'Invalid date range' }) }
+  try {
+    const doctorId = await authenticatedDoctorId(prisma, req.user!)
+    if (req.user!.role === 'DOCTOR' && !doctorId) return res.status(404).json({ error: 'Doctor record not found' })
+    res.json(await receptionPerformance(dates, doctorId || undefined))
+  } catch {
+    res.status(500).json({ error: 'Could not load reception performance' })
   }
 })
 

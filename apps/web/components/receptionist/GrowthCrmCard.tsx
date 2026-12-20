@@ -7,6 +7,7 @@ import { ArrowUpRight, Info } from 'lucide-react'
 type Period = 'today' | 'week' | 'month' | 'year' | 'all'
 type Report = {
   enquiries: { total: number; pending: number; newPatient: number; existingPatient: number; service: number; excluded: number; historicalPending: number }
+  suggestions?: Record<string, number>
   funnel: { leadCount: number; contactedCount: number; qualifiedCount: number; convertedCount: number; linkedPatientCount: number; bookedCount: number; payingClientCount: number }
   revenue: { collectedUGX: number }
   ambiguousPatientCount: number
@@ -77,9 +78,14 @@ export default function GrowthCrmCard({ basePath = '/receptionist/leads' }: { ba
         <div className="mt-1.5 flex h-1.5 overflow-hidden rounded-full bg-white/10" aria-hidden="true">{e && e.total>0 && [ ...categories.map(([,n,,c])=>[n,c]),[e.pending,'#fcd34d'] ].map(([n,c])=><span key={String(c)} style={{width:(Number(n)/e.total*100)+'%',background:String(c)}}/>)}</div>
         <p className="mt-1 text-[10px] text-blue-50">{reviewed===undefined?'Reviewed conversations —':`${number(reviewed)} of ${number(e?.total)} reviewed`}{reviewed===0 && e && e.total>0?' · categories not yet verified':''}</p>
         <div className="mt-1.5 grid grid-cols-2 gap-x-3 gap-y-1 text-[11px] leading-tight">
-          {categories.map(([label,value,category,color])=><Link key={category} href={reviewLink(category)} className="flex justify-between items-start gap-1 text-white hover:underline"><span className="flex items-center gap-1"><i className="w-1.5 h-1.5 rounded-full shrink-0" style={{background:color}}/>{label}</span><strong className="tabular-nums">{reviewed===0 && !!e?.pending?'—':number(value)}</strong></Link>)}
+          {categories.map(([label,value,category,color])=><Link key={category} href={reviewLink(category)} className="flex justify-between items-start gap-1 text-white hover:underline"><span className="flex items-center gap-1"><i className="w-1.5 h-1.5 rounded-full shrink-0" style={{background:color}}/>{label}</span><strong className="tabular-nums">{number(value)}</strong></Link>)}
         </div>
       </div>
+      {report?.suggestions && !!e?.pending && <div className="rounded-xl bg-white/10 p-2.5">
+        <div className="flex justify-between items-center gap-2"><p className="text-[11px] font-semibold text-white">Suggested enquiry types</p><Link className="text-[11px] text-amber-100 hover:underline" href={reviewLink('PENDING')}>Review suggestions ↗</Link></div>
+        <div className="mt-1.5 grid grid-cols-2 gap-1.5 text-[11px] text-white">{categories.map(([label,,category,color])=><div className="flex gap-1 justify-between" key={category}><span><i className="inline-block w-1.5 h-1.5 rounded-full mr-1" style={{background:color}}/>{label}</span><strong>{number(report.suggestions?.[category])}</strong></div>)}</div>
+        <p className="mt-1 text-[10px] text-amber-100">{number(report.suggestions.PENDING)} unclear · Suggestions only, not confirmed new patients.</p>
+      </div>}
       <Link href={reviewLink('PENDING','history')} className="flex items-center justify-between gap-2 rounded-lg border border-amber-200/30 bg-white/10 px-2.5 py-1.5 text-[11px] text-amber-100 hover:underline" title="Older enquiry records may overlap with conversations awaiting review; do not add the two counts.">
         <span>Earlier enquiry records to review</span><strong className="shrink-0 tabular-nums">{number(e?.historicalPending)} ↗</strong>
       </Link>

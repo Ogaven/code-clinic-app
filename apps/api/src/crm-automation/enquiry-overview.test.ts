@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from 'vitest'
-const { groupBy, count } = vi.hoisted(() => ({groupBy:vi.fn(),count:vi.fn()}))
-vi.mock('../lib/prisma',()=>({ prisma:{ aiConversation:{groupBy}, lead:{count} } }))
-import { enquiryOverview, enquiryDateRange } from './enquiry-overview.service'
+const { groupBy, count, findMany } = vi.hoisted(() => ({groupBy:vi.fn(),count:vi.fn(),findMany:vi.fn()}))
+vi.mock('../lib/prisma',()=>({ prisma:{ aiConversation:{groupBy,findMany}, lead:{count} } }))
+import { enquiryOverview, enquiryDateRange, enquirySuggestions } from './enquiry-overview.service'
 describe('enquiry overview',()=>{
   it('counts distinct conversations by category and keeps earlier records separate',async()=>{
     groupBy.mockResolvedValue([
@@ -16,6 +16,14 @@ describe('enquiry overview',()=>{
     expect(await enquiryOverview(dates)).toEqual({total:18,newPatient:3,existingPatient:5,service:2,excluded:1,pending:7,historicalPending:11})
     expect(groupBy).toHaveBeenCalledWith(expect.objectContaining({where:expect.objectContaining({messages:{some:{role:'USER',createdAt:dates}}})}))
     expect(count).toHaveBeenCalledWith({where:{acquisitionCategory:'PENDING',createdAt:dates}})
+  })
+  it('counts unverified suggestions separately without creating acquisitions',async()=>{
+    findMany.mockResolvedValue([
+      {id:'a',patientId:null,messages:[{content:'Can I book a dental appointment?'}]},
+      {id:'b',patientId:'patient',messages:[{content:'Hello'}]},
+      {id:'c',patientId:null,messages:[{content:'Hello'}]},
+    ])
+    expect(await enquirySuggestions()).toEqual({NEW_PATIENT:1,EXISTING_PATIENT:1,ADMIN_ENQUIRY:0,SPAM_JOBS:0,PENDING:1})
   })
   it('rejects invalid or reversed range',()=>{
     expect(()=>enquiryDateRange('invalid',undefined)).toThrow()
