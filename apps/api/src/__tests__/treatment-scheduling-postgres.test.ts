@@ -42,6 +42,7 @@ import { prisma } from '../lib/prisma'
 import { reconcileSchedulingTask, schedulingTaskId } from '../services/treatment-scheduling-task.service'
 import pipeline from '../routes/pipeline'
 import scheduling from '../routes/scheduling'
+import reports from '../routes/reports'
 
 const cuid = () => 'c' + randomUUID().replace(/-/g, '').slice(0, 24)
 const DAY = 86_400_000
@@ -91,6 +92,7 @@ describe.skipIf(!isolatedUrl)('treatment scheduling with signed staff tokens and
     app.use(express.json())
     app.use('/pipeline', pipeline)
     app.use('/scheduling', scheduling)
+    app.use('/reports', reports)
     await new Promise<void>(done => { server = app.listen(0, '127.0.0.1', done) })
     base_ = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
   })
@@ -343,6 +345,29 @@ describe.skipIf(!isolatedUrl)('treatment scheduling with signed staff tokens and
     expect(appointment.treatmentPlanId).toBeNull()
     const events = await prisma.treatmentFollowUpEvent.count({ where: { newValues: { path: ['appointmentId'], equals: appointment.id } } })
     expect(events).toBe(0)
+  })
+
+  it('keeps the conversion report and pipeline on the same evidence, with admin-only report detail', async () => {
+    // Explicitly record presentation on one eligible synthetic plan, twice.
+    const path = `/pipeline/treatment/${plans.sequence}/presentation`
+    expect((await request('otherDentist', path, 'POST', {})).status).toBe(404)
+    expect((await request('blockedReceptionist', path, 'POST', {})).status).toBe(403)
+    expect((await request('dentist', path, 'POST', {})).status).toBe(200)
+    expect((await request('dentist', path, 'POST', {})).status).toBe(200)
+    expect(await prisma.treatmentFollowUpEvent.count({where:{treatmentPlanId:plans.sequence,eventType:'TREATMENT_PRESENTED'}})).toBe(1)
+    const reportPath=`/reports/treatment-conversion?period=all&doctorId=${doctorId}`
+    expect((await request('receptionist',reportPath)).status).toBe(403)
+    expect((await request('dentist',reportPath)).status).toBe(403)
+    const response=await request('admin',reportPath)
+    expect(response.status).toBe(200)
+    const report=await response.json() as {summary:Record<string,unknown>;rows:{id:string;decision:string|null;presentationSource:string}[]}
+    expect(report.rows.find(r=>r.id===plans.sequence)).toMatchObject({decision:null,presentationSource:'explicit'})
+    expect(report.rows.find(r=>r.id===plans.partial)).toMatchObject({decision:'Accepted'})
+    expect(report.rows.some(r=>r.id===plans.otherDentist)).toBe(false)
+    const pipelineResponse=await request('dentist','/pipeline/treatment?period=all')
+    expect(pipelineResponse.status).toBe(200)
+    const board=await pipelineResponse.json() as {metrics:Record<string,unknown>}
+    for(const key of ['presentedCount','acceptedCount','acceptedValue','caseAcceptanceRate','moneyAtRisk','avgDaysToSchedule'])expect(board.metrics[key]).toEqual(report.summary[key])
   })
 
   it('reports booking metrics from recorded events only', async () => {

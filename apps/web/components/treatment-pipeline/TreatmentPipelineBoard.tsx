@@ -38,6 +38,8 @@ interface Plan {
   createdAt:     string
   updatedAt:     string
   daysSince:     number
+  presentationEvidenceAt?: string | null
+  presentationSource?: 'explicit' | 'decision-evidence' | null
   // Internal treatment follow-up / hold scheduling (not shown to patient).
   followUpAt:     string | null
   followUpReason: string | null
@@ -47,9 +49,18 @@ interface Plan {
 interface Metrics {
   presentedValue:    number
   acceptedValue:     number
-  conversionRate:    number
+  conversionRate:    number | null
+  caseAcceptanceRate: number | null
+  presentedCount: number
+  acceptedCount: number
+  presentedMissingValue: number
+  acceptedMissingValue: number
+  partialCount: number
+  acceptedUnbookedCount: number
+  moneyAtRiskMissingValue: number
+  undocumentedPresentations: number
   moneyAtRisk:       number
-  avgDaysToSchedule: number
+  avgDaysToSchedule: number | null
 }
 
 interface PeriodInfo {
@@ -566,8 +577,8 @@ export default function TreatmentPipelineBoard({
         <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
           <MetricCard
             label={`Presented ${periodSuffix}`}
-            value={metrics ? fmtUGX(metrics.presentedValue) : '—'}
-            sub="treatment value presented"
+            value={metrics && metrics.presentedMissingValue < metrics.presentedCount ? fmtUGX(metrics.presentedValue) : '—'}
+            sub={metrics ? `${metrics.presentedCount} documented · ${metrics.presentedMissingValue} quote(s) missing` : 'Documented presentations'}
             icon={<TrendingUp size={14} />}
             color="#1A237E"
             loading={loading}
@@ -575,17 +586,17 @@ export default function TreatmentPipelineBoard({
           />
           <MetricCard
             label={`Accepted ${periodSuffix}`}
-            value={metrics ? fmtUGX(metrics.acceptedValue) : '—'}
-            sub={metrics ? `${metrics.conversionRate}% conversion` : '—'}
+            value={metrics && metrics.acceptedMissingValue < metrics.acceptedCount ? fmtUGX(metrics.acceptedValue) : '—'}
+            sub={metrics ? `${metrics.caseAcceptanceRate ?? '—'}${metrics.caseAcceptanceRate === null ? '' : '%'} case acceptance · ${metrics.partialCount} partial` : '—'}
             icon={<CheckCircle2 size={14} />}
             color="#065F46"
             loading={loading}
             dark={dark}
           />
           <MetricCard
-            label="Money at Risk"
-            value={metrics ? fmtUGX(metrics.moneyAtRisk) : '—'}
-            sub="All time · unscheduled"
+            label="Accepted but unbooked"
+            value={metrics && (metrics.acceptedUnbookedCount===0 || metrics.moneyAtRiskMissingValue < metrics.acceptedUnbookedCount) ? fmtUGX(metrics.moneyAtRisk) : '—'}
+            sub={metrics ? `${metrics.acceptedUnbookedCount} first visits · ${metrics.moneyAtRiskMissingValue} quote(s) missing · all time` : 'All time · first visits'}
             icon={<AlertTriangle size={14} />}
             color="#92400E"
             loading={loading}
@@ -594,14 +605,26 @@ export default function TreatmentPipelineBoard({
           />
           <MetricCard
             label="Avg Days to Schedule"
-            value={metrics ? `${metrics.avgDaysToSchedule}d` : '—'}
-            sub="All time"
+            value={metrics?.avgDaysToSchedule == null ? '—' : `${metrics.avgDaysToSchedule}d`}
+            sub="Recorded acceptance to booking · selected cohort"
             icon={<Clock size={14} />}
             color="#5B21B6"
             loading={loading}
             dark={dark}
           />
         </div>
+        {metrics && <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-gray-500 dark:text-gray-400">
+          <span>KPIs use documented presentation evidence and current quotes, not clinical completion or collected revenue. {metrics.undocumentedPresentations} new records lack presentation evidence.</span>
+          {userRole === 'ADMIN' && <button onClick={() => {
+            const q = new URLSearchParams()
+            if (periodKey === 'all') q.set('period','all')
+            else if (period?.start && period?.end) {
+              q.set('from',new Date(new Date(period.start).getTime()+10_800_000).toISOString().slice(0,10))
+              q.set('to',new Date(new Date(period.end).getTime()+10_800_000-1).toISOString().slice(0,10))
+            }
+            router.push('/reports/treatment-conversion?'+q.toString())
+          }} className="font-semibold text-blue-600 hover:underline">Open conversion report</button>}
+        </div>}
       </div>
 
       {/* ── Filters ────────────────────────────────────────────────────── */}
@@ -918,6 +941,11 @@ export default function TreatmentPipelineBoard({
             try {
               await fetch(`${API}/pipeline/treatment/${detailPlan.id}/follow-up`, { method: 'PATCH', headers: authH as any, body: JSON.stringify({ doctorId: doctorId || null }) })
             } finally { load() }
+          }}
+          onRecordPresentation={async () => {
+            const response=await fetch(`${API}/pipeline/treatment/${detailPlan.id}/presentation`,{method:'POST',headers:authH as any})
+            if(!response.ok){const data=await response.json().catch(()=>({}));throw new Error(data.error||'Unable to record presentation')}
+            await load()
           }}
           onSaveFollowUp={(fields) => submitFollowUp(detailPlan.id, null, fields)}
           onResolve={(resolution) => { resolveFollowUp(detailPlan.id, resolution); setDetailPlan(null) }}
@@ -1475,7 +1503,7 @@ function MetricCard({
 // Receptionist); only Admin/Doctor can be given a "full edit" link since
 // clinical.ts's PUT treatment-plans route is doctorOrAdmin-only.
 function TreatmentDetailDrawer({
-  plan, doctors, userRole, onClose, onOpenPatient, onStatusChange, onDoctorChange, onSaveFollowUp, onResolve, onReschedule,
+  plan, doctors, userRole, onClose, onOpenPatient, onStatusChange, onDoctorChange, onSaveFollowUp, onResolve, onReschedule, onRecordPresentation,
 }: {
   plan: Plan
   doctors: Doctor[]
@@ -1484,6 +1512,7 @@ function TreatmentDetailDrawer({
   onOpenPatient: () => void
   onStatusChange: (status: string) => void
   onDoctorChange: (doctorId: string) => void
+  onRecordPresentation: () => Promise<void>
   onSaveFollowUp: (fields: { followUpAt: string | null; followUpReason: string | null; followUpNote: string | null }) => void
   onResolve: (resolution: 'COMPLETED' | 'DISMISSED') => void
   onReschedule: () => void
@@ -1493,6 +1522,8 @@ function TreatmentDetailDrawer({
   const [followUpAt, setFollowUpAt] = useState(plan.followUpAt ? plan.followUpAt.slice(0, 10) : '')
   const [followUpReason, setFollowUpReason] = useState(plan.followUpReason || '')
   const [savingFollowUp, setSavingFollowUp] = useState(false)
+  const [recordingPresentation,setRecordingPresentation]=useState(false)
+  const [presentationError,setPresentationError]=useState('')
   const canEditFullDetails = userRole === 'ADMIN' || userRole === 'DOCTOR'
   const fmt = (d: string) => new Date(d).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: '2-digit' })
 
@@ -1517,6 +1548,14 @@ function TreatmentDetailDrawer({
             <p className="text-[11px] text-gray-400 dark:text-white/40 mt-0.5">Entered pipeline {fmt(plan.createdAt)} · last updated {fmt(plan.updatedAt)}</p>
           </div>
 
+          <div className="rounded-lg border border-gray-200 dark:border-white/10 px-3 py-2 text-xs">
+            <p className="font-semibold text-gray-700 dark:text-white">Presentation evidence</p>
+            {plan.presentationEvidenceAt ? <p className="mt-1 text-gray-500">{plan.presentationSource === 'explicit' ? 'Presentation recorded' : 'Patient decision documented'} · {fmt(plan.presentationEvidenceAt)}</p> : <>
+              <p className="mt-1 text-gray-500">No documented presentation yet.</p>
+              {['Planned','In Progress'].includes(plan.status) && <button disabled={recordingPresentation} onClick={async()=>{setRecordingPresentation(true);setPresentationError('');try{await onRecordPresentation()}catch(e){setPresentationError(e instanceof Error?e.message:'Unable to record presentation')}finally{setRecordingPresentation(false)}}} className="mt-2 rounded-md bg-blue-50 px-3 py-1.5 font-semibold text-blue-700 disabled:opacity-50">{recordingPresentation?'Recording…':'Confirm presented to patient'}</button>}
+              {presentationError && <p role="alert" className="mt-1 text-red-600">{presentationError}</p>}
+            </>}
+          </div>
           {/* Status */}
           <div>
             <label className="text-xs font-semibold text-gray-600 dark:text-white/60 uppercase tracking-wide">Status</label>

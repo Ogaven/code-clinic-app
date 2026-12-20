@@ -269,9 +269,29 @@ await as('admin', '/crm/treatment-scheduling', 'Treatment scheduling — adminis
   await snap('scheduling-admin-metrics')
 })
 
+// Stage 3: manager can navigate the shared reporting figures to underlying procedures.
+await as('admin','/reports/treatment-conversion?period=all','Treatment conversion — administrator',async(page,snap)=>{
+  await page.getByRole('heading',{name:'Treatment Conversion'}).waitFor({timeout:15000})
+  await page.getByRole('button',{name:/Fully accepted/}).waitFor({timeout:15000})
+  const parity=await page.evaluate(async()=>{
+    const headers={Authorization:'Bearer '+localStorage.getItem('cc_token')}
+    const [a,b]=await Promise.all([fetch('/api-proxy/reports/treatment-conversion?period=all',{headers}),fetch('/api-proxy/pipeline/treatment?period=all',{headers})])
+    const report=await a.json(), board=await b.json()
+    return a.ok&&b.ok&&['presentedCount','acceptedCount','acceptedValue','caseAcceptanceRate','moneyAtRisk','avgDaysToSchedule'].every(k=>report.summary[k]===board.metrics[k])
+  })
+  check('Treatment report and pipeline share identical evidence metrics',parity)
+  await page.getByRole('button',{name:/Fully accepted/}).click()
+  await page.getByRole('link',{name:/Atim/}).first().waitFor({timeout:15000})
+  check('Accepted detail links to underlying patient profile',!!await page.getByRole('link',{name:/Atim/}).first().getAttribute('href'))
+  await snap('treatment-conversion-report')
+  await page.getByRole('button',{name:/Accepted, first visit needed/}).click()
+  await page.getByRole('link',{name:/Okello/}).first().waitFor({timeout:15000})
+  check('Unbooked report includes cancelled eligible first visit',await page.getByRole('link',{name:/Okello/}).count()>0)
+  await snap('treatment-conversion-unbooked')
+})
 await browser.close()
 const failed = results.filter(r => !r.ok)
-const summary = ['# Treatment walkthrough: Priority 1 follow-up and Priority 2 scheduling (synthetic data)', '', `${results.length - failed.length}/${results.length} checks passed`, '',
+const summary = ['# Treatment walkthrough: Priorities 1–3: follow-up, scheduling and conversion (synthetic data)', '', `${results.length - failed.length}/${results.length} checks passed`, '',
   ...results.map(r => `- ${r.ok ? '✅' : '❌'} ${r.name}`), '', 'Screenshots are numbered in walkthrough order; videos are per role.'].join('\n')
 fs.writeFileSync(path.join(out, 'SUMMARY.md'), summary + '\n')
 console.log(`\nWALKTHROUGH ${failed.length ? 'FAIL' : 'PASS'} ${results.length - failed.length}/${results.length}`)

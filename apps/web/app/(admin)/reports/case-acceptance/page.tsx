@@ -10,7 +10,7 @@ import { cn } from '@/lib/utils'
 
 // ── Types ───────────────────────────────────────────────────────────────────────
 interface PatientEntry { name: string; service: string; date: string; value: number }
-interface CASummary    { presented: number; accepted: number; followUp: number; declined: number; onHold: number; acceptanceRate: number; rawAcceptanceRate?: number; target: number; patientVolumeBenchmark?: number }
+interface CASummary    { presented: number; accepted: number; followUp: number; declined: number; onHold: number; acceptanceRate: number; rawAcceptanceRate?: number | null; target: number; patientVolumeBenchmark?: number }
 interface CADoctor     {
   id: string; name: string
   presented: number; accepted: number; followUp: number; declined: number; onHold: number; acceptanceRate: number
@@ -133,7 +133,7 @@ function printDoctorReport(doc: CADoctor, monthLabel: string) {
     <div class="stat"><div class="n" style="color:#d97706">${doc.followUp}</div><div class="l">Pending</div></div>
     <div class="stat"><div class="rate">${doc.acceptanceRate}%</div><div class="l">Adjusted Score</div></div>
   </div>
-  <p>Raw procedure acceptance: ${doc.rawAcceptanceRate}% | High-value accepted: ${doc.highValueAccepted} | Patient-volume benchmark: ${doc.patientVolumeBenchmark}</p>
+  <p>Documented procedure acceptance: ${doc.rawAcceptanceRate}% | High-value accepted: ${doc.highValueAccepted} | Patient-volume benchmark: ${doc.patientVolumeBenchmark}</p>
   ${totalValue > 0 ? `<p style="margin-bottom:20px;font-weight:600;color:#16a34a">Total accepted value: ${fmtUGX(totalValue)}</p>` : ''}
   <h2>✅ Accepted (${doc.patients.accepted.length})</h2>
   <table><thead><tr><th>Patient</th><th>Service</th><th>Date</th><th style="text-align:right">Value</th></tr></thead>
@@ -195,7 +195,7 @@ async function downloadDoctorWordDoc(doc: CADoctor, monthLabel: string) {
     }),
   ]
   children.push(new Table({ rows: statsRows, width: { size: 100, type: WidthType.PERCENTAGE } }))
-  children.push(new Paragraph({ text: `Raw procedure acceptance: ${doc.rawAcceptanceRate}% | Patient-volume benchmark: ${doc.patientVolumeBenchmark} | High-value accepted: ${doc.highValueAccepted}. Adjusted score considers procedure acceptance, distinct patients seen and accepted crowns/aligners/braces.`, spacing: { after: 320 } }))
+  children.push(new Paragraph({ text: `Documented procedure acceptance: ${doc.rawAcceptanceRate}% | Patient-volume benchmark: ${doc.patientVolumeBenchmark} | High-value accepted: ${doc.highValueAccepted}. Adjusted score considers procedure acceptance, distinct patients seen and accepted crowns/aligners/braces.`, spacing: { after: 320 } }))
 
   const totalValue = doc.patients.accepted.reduce((s, p) => s + p.value, 0)
   if (totalValue > 0) {
@@ -252,7 +252,7 @@ function DrilldownModal({ doc, monthLabel, onClose }: { doc: CADoctor; monthLabe
   const totalValue = doc.patients.accepted.reduce((s, p) => s + p.value, 0)
 
   async function handleShare() {
-    const text = `${doc.name} Case Acceptance — ${monthLabel}\nAdjusted performance score: ${doc.acceptanceRate}%\nRaw procedure acceptance: ${doc.rawAcceptanceRate}%\nPatients seen: ${doc.patientsSeen} | Presented: ${doc.presented} | Accepted: ${doc.accepted} | High-value accepted: ${doc.highValueAccepted}\nCode Clinic`
+    const text = `${doc.name} Case Acceptance — ${monthLabel}\nAdjusted performance score: ${doc.acceptanceRate}%\nDocumented procedure acceptance: ${doc.rawAcceptanceRate}%\nPatients seen: ${doc.patientsSeen} | Presented: ${doc.presented} | Accepted: ${doc.accepted} | High-value accepted: ${doc.highValueAccepted}\nCode Clinic`
     if (navigator.share) {
       try { await navigator.share({ title: `${doc.name} — Case Acceptance`, text }) } catch {}
     } else {
@@ -314,7 +314,7 @@ function DrilldownModal({ doc, monthLabel, onClose }: { doc: CADoctor; monthLabe
           </div>
           <RateBar rate={doc.acceptanceRate} />
           <p className="text-xs text-gray-500 dark:text-white/50 mt-2">
-            Raw procedure acceptance: <strong>{doc.rawAcceptanceRate}%</strong> · High-value accepted: <strong>{doc.highValueAccepted}</strong> · Patient-volume benchmark: <strong>{doc.patientVolumeBenchmark}</strong>
+            Documented procedure acceptance: <strong>{doc.rawAcceptanceRate}%</strong> · High-value accepted: <strong>{doc.highValueAccepted}</strong> · Patient-volume benchmark: <strong>{doc.patientVolumeBenchmark}</strong>
           </p>
           {totalValue > 0 && (
             <p className="text-xs text-emerald-600 dark:text-emerald-400 font-semibold mt-2">
@@ -397,12 +397,13 @@ export default function CaseAcceptancePage() {
               </div>
               <div>
                 <h1 className="text-lg font-black text-gray-800 dark:text-white leading-none">Case Acceptance Performance</h1>
-                <p className="text-xs text-gray-400 mt-0.5">Adjusted performance by doctor, combining accepted treatment plans, distinct patients seen and high-value procedures.</p>
+                <p className="text-xs text-gray-400 mt-0.5">Adjusted performance by doctor, combining documented acceptance, distinct patients seen and high-value procedures.</p>
               </div>
             </div>
           </div>
 
           <div className="flex items-center gap-2 flex-wrap">
+            <Link href="/reports/treatment-conversion" className="px-3 py-1.5 rounded-lg text-xs font-semibold text-blue-700 border border-blue-200">Conversion report</Link>
             {(['this', 'last'] as const).map(p => (
               <button key={p} onClick={() => applyPreset(p)}
                 className={cn('px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors',
@@ -443,7 +444,7 @@ export default function CaseAcceptancePage() {
                 </p>
                 <div className="pb-3">
                   <p className="text-white font-semibold text-sm">Clinic-wide Adjusted Case Acceptance</p>
-                  <p className="text-sm text-blue-100">Target: {target}% · Raw procedure acceptance: {s?.rawAcceptanceRate ?? 0}%</p>
+                  <p className="text-sm text-blue-100">Target: {target}% · Documented procedure acceptance: {s?.rawAcceptanceRate == null ? 'Not measured' : s.rawAcceptanceRate+'%'}</p>
                 </div>
               </div>
 

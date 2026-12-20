@@ -173,9 +173,9 @@ export default function ExecutiveReportPage() {
     <div className="flex flex-wrap items-start justify-between gap-3"><div><h2 className="text-lg font-black text-clinic-navy dark:text-white">Executive decision summary</h2><p className="mt-1 text-xs text-gray-500">Recorded outcomes for this reporting period — no demo financial figures or estimated savings</p></div><span className="rounded-full bg-sky-50 dark:bg-sky-900/20 px-3 py-1 text-xs font-semibold text-sky-700 dark:text-sky-200">Live clinic records</span></div>
     <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
      <Card label="Appointment show-up" value={c.appointments.showRate+'%'} sub={fmt(c.appointments.attended)+' attended / '+fmt(c.appointments.scheduled)+' scheduled'}/>
-     <Card label="Treatment acceptance" value={c.treatment.acceptanceRate+'%'} sub={fmt(c.treatment.accepted)+' accepted treatment plans'}/>
+     <Card label="Treatment acceptance" value={c.treatment.acceptanceRate==null?'—':c.treatment.acceptanceRate+'%'} sub={fmt(c.treatment.accepted)+' accepted treatment plans'}/>
      <Card label="Payments received" value={money(c.finance.collectedUGX)} sub="Clinic payment records only; QuickBooks not reconciled"/>
-     <Card label="Unresolved treatment opportunity" value={money(c.treatment.moneyAtRiskUGX)} sub="Period-cohort money at risk; not guaranteed revenue"/>
+     <Card label="Unresolved treatment opportunity" value={money(c.treatment.moneyAtRiskUGX)} sub="Current eligible first visits · known quotes only"/>
     </div>
     <div className="mt-4 grid gap-3 lg:grid-cols-3">
      <div className="rounded-xl bg-emerald-50 dark:bg-emerald-900/10 p-4"><h3 className="text-sm font-bold text-emerald-800 dark:text-emerald-300">What is working</h3><p className="mt-2 text-sm text-gray-700 dark:text-gray-200">{data.wins?.[0] || 'No verified business win identified for this period.'}</p></div>
@@ -192,7 +192,7 @@ export default function ExecutiveReportPage() {
     <Card label="Patients seen" value={c.patients.patientsSeen} sub={trend(cmp.patientsSeenPct)}/>
     <Card label="Digital conversations" value={c.communications.conversations} sub={trend(cmp.conversationsPct)}/>
     <Card label="Treatment presented" value={money(c.treatment.presentedValueUGX)} sub={`${c.treatment.plansPresented} plans`}/>
-    <Card label="Treatment accepted" value={money(c.treatment.acceptedValueUGX)} sub={`${c.treatment.acceptanceRate}% case acceptance`}/>
+    <Card label="Treatment accepted" value={money(c.treatment.acceptedValueUGX)} sub={`${c.treatment.acceptanceRate==null?'Not measured':c.treatment.acceptanceRate+'%'} case acceptance`}/>
    </div></div>
 
    <Section title="Acquisition → Paying Client Funnel" icon={Target}>
@@ -221,7 +221,7 @@ export default function ExecutiveReportPage() {
      <Rows rows={[['Leads captured this period',c.crm.newLeads],['Avg. first human lead reply',c.crm.avgFirstHumanReplyMinutes==null?'No measured data':c.crm.avgFirstHumanReplyMinutes+' min'],...Object.entries(c.crm.bySource).map(([k,v])=>[`Lead source · ${k}`,v] as [string,any]),['Structured referrals added',c.crmOperations.referralsAdded],['Referral patients accepting treatment',c.crmOperations.referralsAcceptedTreatment],['Active waitlist',c.crmOperations.waitlistActive],['Added to waitlist this period',c.crmOperations.waitlistAdded],['Waitlist fulfilled this period',c.crmOperations.waitlistFulfilled]]}/>
      <p className="mt-3 text-xs text-gray-400">Lead sources come from CRM lead records for the selected period. Referral and waitlist figures come from their recorded CRM operations; they are not inferred from appointment or conversation counts.</p>
     </Section>
-    <Section title="Treatment Pipeline & Opportunity" icon={TrendingUp}><Rows rows={[['Plans presented',c.treatment.plansPresented],['Presented value',money(c.treatment.presentedValueUGX)],['Planned',c.treatment.planned],['In progress',c.treatment.inProgress],['Completed',c.treatment.completed],['On hold',c.treatment.onHold],['Follow-up requested',c.treatment.followUpRequested],['Accepted',c.treatment.accepted],['Accepted value',money(c.treatment.acceptedValueUGX)],['Declined',c.treatment.declined],['Acceptance rate',c.treatment.acceptanceRate+'%'],['Period-cohort money at risk',money(c.treatment.moneyAtRiskUGX)]]}/></Section>
+    <Section title="Treatment Pipeline & Opportunity" icon={TrendingUp}><Rows rows={[['Plans presented',c.treatment.plansPresented],['Known presented quote value',money(c.treatment.presentedValueUGX)],['Missing cohort quotes',c.treatment.missingQuoteCount],['Missing unbooked quotes',c.treatment.moneyAtRiskMissingQuoteCount],['Planned',c.treatment.planned],['In progress',c.treatment.inProgress],['Completed',c.treatment.completed],['On hold',c.treatment.onHold],['Follow-up requested',c.treatment.followUpRequested],['Accepted',c.treatment.accepted],['Accepted value',money(c.treatment.acceptedValueUGX)],['Declined',c.treatment.declined],['Acceptance rate',c.treatment.acceptanceRate==null?'—':c.treatment.acceptanceRate+'%'],['Current first-visit unbooked value',money(c.treatment.moneyAtRiskUGX)]]}/></Section>
     <Section title="Automation & System Contribution" icon={Zap}>
      <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-3 mb-4">
       <Card label="Events processed" value={c.automation.eventsProcessed} sub={`${c.automation.eventsCreated} automation event(s) recorded`}/>

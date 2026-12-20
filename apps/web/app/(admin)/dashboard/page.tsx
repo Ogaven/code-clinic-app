@@ -35,7 +35,7 @@ interface DashTrend {
 }
 interface PipelineEntry { count: number; totalUGX: number }
 interface DentalData { pipeline: Record<string, PipelineEntry> }
-interface TreatmentQueueSummary { followUps: Array<{ id: string }> }
+interface TreatmentQueueSummary { caseAcceptanceRate: number | null; acceptedValue: number; acceptedCount: number; acceptedMissingValue: number; acceptedUnbookedCount: number; overdueFollowUps: number }
 interface Appt {
   id: string; startAt: string; endAt?: string; status: string
   patient: { firstName: string; lastName: string }
@@ -260,9 +260,9 @@ export default function DashboardPage() {
 
     // Same all-period follow-up queue used by the Treatment Pipeline board.
     // Follow-ups overlap treatment statuses, so they are NOT added to the unique treatment total.
-    fetch('/api-proxy/pipeline/treatment?period=all', { headers: auth })
+    fetch('/api-proxy/pipeline/treatment?period=month', { headers: auth })
       .then(r => r.ok ? r.json() : null)
-      .then(d => { if (Array.isArray(d?.followUps)) setTreatmentQueue({ followUps: d.followUps }) })
+      .then(d => { if (d?.metrics && typeof d.metrics.acceptedUnbookedCount === 'number') setTreatmentQueue(d.metrics) })
       .catch(() => {})
 
     // This week's date range (Mon–Sun), real appointments, reused endpoint —
@@ -339,8 +339,8 @@ export default function DashboardPage() {
   // Reference appointment volume only; not a productivity score or actual staffed capacity.
   const referenceGoal = 276
   const bookedPct = Math.round((weekBooked / referenceGoal) * 100)
-  const pipelineCounts = PIPELINE_STATUSES.map(s => ({ ...s, count: dentalData ? (dentalData.pipeline[s.key]?.count ?? 0) : 0 }))
-  const pipelineTotal = dentalData ? Object.values(dentalData.pipeline).reduce((s, p) => s + p.count, 0) : 0
+
+
   const flowCounts = FLOW_STAGES.map(s => ({ ...s, count: (todayAppts ?? []).filter(a => s.statuses.includes(a.status)).length }))
   const flowTotal = flowCounts.reduce((s, f) => s + f.count, 0)
   const futureAppts = (upcoming ?? [])
@@ -405,26 +405,21 @@ export default function DashboardPage() {
           <p className="mt-1.5 text-[10px] leading-snug text-gray-400 dark:text-slate-400">Volume reference only · 48 per weekday / 36 Saturday. Not a production or staffing-adjusted goal. Imported records are excluded until classified.</p>
         </div>
 
-        {/* Card 2 — Treatment Pipeline: same number+bar language, chip legend
-            below. /clinical/analytics/dental-dashboard sums EVERY treatment
-            plan ever created (no date filter — see clinical.ts's own comment
-            "All treatment plans for pipeline"), so this is genuinely an
-            all-time snapshot of the current pipeline, not a "today" figure. */}
         <div className="min-w-0 rounded-2xl border border-gray-100 bg-white p-3.5 shadow-sm dark:border-white/10 dark:bg-white/5">
           <div className="flex items-center justify-between">
-            <p className="text-[11px] font-bold uppercase tracking-wide text-gray-700 dark:text-slate-200">Treatment Coordination <span className="font-normal normal-case text-gray-400 dark:text-white/30">· All time</span></p>
-            <Link href="/treatment-pipeline" className="grid h-7 w-7 flex-shrink-0 place-items-center rounded-lg bg-blue-50 text-blue-600 dark:bg-blue-400/10 dark:text-blue-300"><ArrowUpRight size={13} /></Link>
+            <p className="text-[11px] font-bold uppercase tracking-wide text-gray-700 dark:text-slate-200">Treatment Conversion <span className="font-normal normal-case text-gray-400">· This month</span></p>
+            <Link href="/reports/treatment-conversion" aria-label="Open treatment conversion report" className="grid h-7 w-7 place-items-center rounded-lg bg-blue-50 text-blue-600 dark:bg-blue-400/10 dark:text-blue-300"><ArrowUpRight size={13} /></Link>
           </div>
-          <div className="mt-2 flex items-center gap-3">
-            <p className="text-3xl font-extrabold leading-none text-clinic-navy dark:text-white">{dentalData ? pipelineTotal : '—'}</p>
-            <div className="h-8 w-px flex-shrink-0 bg-gray-100 dark:bg-white/10" />
-            <DistributionBar segments={pipelineCounts} total={pipelineTotal} />
-          </div>
-          <ChipLegend items={pipelineCounts} loading={!dentalData} />
-          <Link href="/treatment-pipeline" className="mt-2 flex items-center justify-between rounded-lg bg-violet-50 px-2 py-1.5 text-[11px] font-semibold text-violet-800 hover:bg-violet-100 dark:bg-violet-400/10 dark:text-violet-200">
-            <span>Follow Up · outstanding queue</span>
-            <span>{treatmentQueue ? treatmentQueue.followUps.length : '—'} <ArrowUpRight size={11} className="inline" /></span>
+          <Link href="/reports/treatment-conversion?view=accepted" className="mt-2 block rounded-lg hover:bg-gray-50 dark:hover:bg-white/5">
+            <p className="text-2xl font-extrabold leading-none text-clinic-navy dark:text-white">{treatmentQueue?.caseAcceptanceRate == null ? '—' : treatmentQueue.caseAcceptanceRate+'%'}</p>
+            <p className="mt-1 text-[10px] text-gray-500">Documented case acceptance · {treatmentQueue ? 'UGX '+treatmentQueue.acceptedValue.toLocaleString('en-UG')+' known accepted quotes' : '—'}</p>
+            {treatmentQueue?.acceptedMissingValue ? <p className="text-[10px] text-amber-700">{treatmentQueue.acceptedMissingValue} missing quote(s)</p> : null}
           </Link>
+          <div className="mt-2 grid grid-cols-2 gap-2">
+            <Link href="/reports/treatment-conversion?view=unbooked" className="rounded-lg bg-blue-50 p-2 text-blue-800 dark:bg-blue-400/10 dark:text-blue-200"><p className="text-lg font-bold">{treatmentQueue?.acceptedUnbookedCount ?? '—'}</p><p className="text-[10px]">Accepted, unbooked</p></Link>
+            <Link href="/reports/treatment-conversion?view=overdue" className="rounded-lg bg-amber-50 p-2 text-amber-800 dark:bg-amber-400/10 dark:text-amber-200"><p className="text-lg font-bold">{treatmentQueue?.overdueFollowUps ?? '—'}</p><p className="text-[10px]">Overdue follow-ups</p></Link>
+          </div>
+          <Link href="/treatment-pipeline" className="mt-2 block text-[10px] font-semibold text-blue-600">View full pipeline <ArrowUpRight size={10} className="inline"/></Link>
         </div>
 
         {/* Card 3 — Patient Live Flow: same header language, real patient journey

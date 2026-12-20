@@ -12,7 +12,7 @@ import { checkTreatmentFollowUpTransition } from '../crm-automation/treatment-fo
 import { logAudit } from '../services/audit.service'
 import { notifyUsers } from '../services/notification.service'
 import { parseFollowUpFields, NON_ACTIONABLE_STATUSES, requiresHistoricalTreatmentReview, treatmentCurrentCaseStart, TREATMENT_REVIEW_ACTIVATION_EVENTS } from '../utils/treatment-followup'
-import { isAccepted, isDeclined, computeMoneyAtRisk, computeAvgDaysToSchedule } from '../services/treatment-classification.service'
+import { buildTreatmentConversion } from '../services/treatment-conversion.service'
 
 // ── Staff operational notifications (event hooks around the existing,
 // already-verified stage/status transitions — never a new status/stage) ────
@@ -306,9 +306,9 @@ router.get('/treatment', requireAuth, async (req, res) => {
     const plans = await prisma.treatmentPlan.findMany({
       where: doctorId ? { doctorId } : {},
       include: {
-        patient: { select: { id: true, firstName: true, lastName: true, patientNumber: true, phone: true } },
+        patient: { select: { id: true, firstName: true, lastName: true, patientNumber: true, phone: true, isActive: true } },
         doctor: { include: { user: { select: { firstName: true, lastName: true } } } },
-        appointments: { select: { status: true, createdAt: true } },
+        appointments: { select: { id: true, patientId: true, status: true, createdAt: true, createdById: true, startAt: true, endAt: true } },
       },
       orderBy: { createdAt: 'desc' },
     })
@@ -358,6 +358,7 @@ router.get('/treatment', requireAuth, async (req, res) => {
         : (p.notes?.split('\n')[0]?.slice(0, 60) || 'General')
       return {
         ...p,
+        appointments: p.appointments.filter(a => a.patientId === p.patientId),
         costPerUnit:   Number(p.costPerUnit),
         discount:      Number(p.discount),
         treatmentName,
@@ -378,53 +379,9 @@ router.get('/treatment', requireAuth, async (req, res) => {
         })
       : enriched
 
-    const presentedValue = inPeriod.reduce((s, p) => s + p.value, 0)
-
-    // "Accepted Value" for the period = of the plans PRESENTED in this window,
-    // how much value (by current status) has been accepted — the same
-    // cohort-by-presentation-date methodology Case Acceptance's report uses,
-    // since TreatmentPlan has no separate "accepted at" timestamp to filter by.
-    // Reads TreatmentPlan.status via the shared treatment-classification
-    // service — the SAME field and SAME function Case Acceptance's report
-    // (reports.ts) uses, so the two can never silently disagree on what
-    // "accepted" means. Previously read `stage` here instead, a field
-    // that's barely ever written by any current staff-facing action (see
-    // treatment-classification.service.ts's header comment) — a plan could
-    // be `status: 'In Progress'` (genuinely underway) yet still read
-    // `stage: 'Consulted'` (its untouched default), so this board's own
-    // "Accepted" KPI could silently diverge from Case Acceptance's.
-    const acceptedValue = inPeriod
-      .filter(p => isAccepted(p))
-      .reduce((s, p) => s + p.value, 0)
-
-    const presentedForRate = inPeriod
-      .filter(p => !isDeclined(p))
-      .reduce((s, p) => s + p.value, 0)
-    const conversionRate = presentedForRate > 0
-      ? Math.round((acceptedValue / presentedForRate) * 100)
-      : 0
-
-    // Money at Risk and Avg Days to Schedule are deliberately NOT period-scoped.
-    // Both describe CURRENT operational state — an unscheduled-but-accepted plan
-    // presented three months ago is still real money at risk today, and hiding
-    // it just because it wasn't presented "this week" would be actively
-    // misleading, not just imprecise. Always computed from the full, unfiltered
-    // pipeline regardless of the selected period — labelled "All time" in the UI.
-    //
-    // KNOWN GAP (not changed by this pass — see treatment-classification.
-    // service.ts's header comment): this specifically needs the "accepted
-    // but not yet booked" vs "accepted and scheduled" distinction, which
-    // only `stage` encodes — `status` has no equivalent intermediate state.
-    // Since `stage` is rarely written by any current staff-facing action,
-    // this metric likely under-reports in production today. Fixing that
-    // would mean deciding how/whether staff should start setting stage
-    // explicitly (a workflow change), not a read-time reinterpretation —
-    // intentionally left alone here. Computed via the shared
-    // computeMoneyAtRisk so Case Acceptance's report can show the exact
-    // same figure instead of a second, possibly-drifting definition.
-    const moneyAtRisk = computeMoneyAtRisk(enriched)
-    const avgDaysToSchedule = computeAvgDaysToSchedule(enriched)
-
+    // The board's creation-date filter still controls its status columns.
+    // KPIs instead use documented presentation/decision evidence and shared
+    // scheduling eligibility. These are explicitly different concepts.
     // ── Follow Up queue ─────────────────────────────────────────────────────
     // A separate, cross-cutting view of plans the patient asked to be
     // followed up on (followUpAt set) — orthogonal to the status columns
@@ -437,7 +394,7 @@ router.get('/treatment', requireAuth, async (req, res) => {
     // Cancelled/Declined) so a resolved or declined plan can't sit in both the
     // "Declined" column and this queue at once.
     const followUps = enriched
-      .filter(p => p.followUpAt && !NON_ACTIONABLE_STATUSES.includes(p.status) && p.patientDecision !== 'Declined' && p.patientDecision !== 'Deferred' && !p.clinicalReviewRequired)
+      .filter(p => p.patient.isActive !== false && p.followUpAt && !NON_ACTIONABLE_STATUSES.includes(p.status) && p.patientDecision !== 'Declined' && p.patientDecision !== 'Deferred' && !p.clinicalReviewRequired)
       .sort((a, b) => new Date(a.followUpAt!).getTime() - new Date(b.followUpAt!).getTime())
 
     const today = kampalaYMD(now)
@@ -451,10 +408,16 @@ router.get('/treatment', requireAuth, async (req, res) => {
         select: { treatmentPlanId: true, eventType: true, createdAt: true, previousValues: true, newValues: true },
       }),
     ])
+    const reporting = buildTreatmentConversion(enriched, coordinationEvents, { start: periodStart, end: periodEnd, mode: 'presentation', now })
+    const reportingRows = new Map(reporting.rows.map(row=>[row.id,row]))
+    const withPresentation = <T extends {id:string}>(items:T[]) => items.map(plan=>({...plan,
+      presentationEvidenceAt: reportingRows.get(plan.id)?.presentationEvidenceAt ?? null,
+      presentationSource: reportingRows.get(plan.id)?.presentationSource ?? null,
+    }))
     const followedUpIds = new Set(coordinationEvents.filter(event => TREATMENT_REVIEW_ACTIVATION_EVENTS.includes(event.eventType)).map(event => event.treatmentPlanId))
     const isUnresolved = (p: typeof enriched[number]) => !NON_ACTIONABLE_STATUSES.includes(p.status)
     const isRoutine = (p: typeof enriched[number]) =>
-      isUnresolved(p) && !p.clinicalReviewRequired && p.patientDecision !== 'Declined' && p.patientDecision !== 'Deferred'
+      p.patient.isActive !== false && isUnresolved(p) && !p.clinicalReviewRequired && p.patientDecision !== 'Declined' && p.patientDecision !== 'Deferred'
     const currentCases = enriched.filter(p => isRoutine(p) &&
       (p.followUpAt || p.createdAt >= assessmentStart || followedUpIds.has(p.id)))
     const hasOwner = (p: typeof enriched[number]) => !!p.coordinatorId && ownerIds.has(p.coordinatorId)
@@ -498,17 +461,41 @@ router.get('/treatment', requireAuth, async (req, res) => {
     }))
 
     res.json({
-      plans:   inPeriod,
-      followUps,
+      plans: withPresentation(inPeriod),
+      followUps: withPresentation(followUps),
       coordinationNeedsAttention,
       coordinationMetrics,
-      metrics: { presentedValue, acceptedValue, conversionRate, moneyAtRisk, avgDaysToSchedule },
+      metrics: { ...reporting.summary, conversionRate: reporting.summary.valueAcceptanceRate },
       period:  { key: periodKey, start: periodStart?.toISOString() ?? null, end: periodEnd?.toISOString() ?? null, label: periodLabel },
     })
   } catch (e) {
     console.error('[Pipeline] fetch error:', e)
     res.status(500).json({ error: 'Failed to fetch treatment pipeline' })
   }
+})
+
+// Explicit presentation evidence; independent of clinical status/stage. A
+// decision may already prove presentation happened, but never supplies an
+// invented historical presentation date. This action records today's evidence.
+router.post('/treatment/:id/presentation', requireAuth, async (req,res)=>{
+  try {
+    if(!canAccessTreatmentCoordination(req.user!)){res.status(403).json({error:'Access denied'});return}
+    const doctorId=req.user!.role==='DOCTOR'?await authenticatedDoctorId(prisma,req.user!):null
+    if(req.user!.role==='DOCTOR'&&!doctorId){res.status(404).json({error:'Doctor record not found'});return}
+    const result=await prisma.$transaction(async tx=>{
+      await tx.$queryRaw`SELECT id FROM treatment_plans WHERE id = ${req.params.id} FOR UPDATE`
+      const plan=await tx.treatmentPlan.findFirst({where:{id:req.params.id,...(doctorId?{doctorId}:{})},
+        select:{id:true,createdAt:true,followUpAt:true,status:true,clinicalReviewRequired:true,patient:{select:{isActive:true}}}})
+      if(!plan)return {status:404,error:'Treatment procedure not found'}
+      const existing=await tx.treatmentFollowUpEvent.findFirst({where:{treatmentPlanId:plan.id,eventType:'TREATMENT_PRESENTED'},orderBy:{createdAt:'asc'}})
+      if(existing)return {status:200,presentedAt:existing.createdAt}
+      if(!plan.patient.isActive||!['Planned','In Progress'].includes(plan.status)||plan.clinicalReviewRequired||
+        await requiresHistoricalTreatmentReview(tx,plan))return {status:409,error:'Only a current clinically cleared treatment can record a new presentation'}
+      const event=await tx.treatmentFollowUpEvent.create({data:{treatmentPlanId:plan.id,eventType:'TREATMENT_PRESENTED',actorId:req.user!.id,newValues:{confirmedByStaff:true}}})
+      return {status:200,presentedAt:event.createdAt}
+    })
+    res.status(result.status).json(result)
+  }catch(e){console.error('[Pipeline] presentation evidence failed',e);res.status(500).json({error:'Unable to record treatment presentation'})}
 })
 
 // PATCH /pipeline/treatment/:id/stage
