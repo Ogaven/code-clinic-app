@@ -497,21 +497,17 @@ export default function ReceptionistDashboard() {
         </div>
       </div>
 
-      {/* ═══ ROW 2 — Patient Satisfaction | Detailed Live Flow (draggable) | Growth & CRM ═══ */}
-      <div className="grid grid-cols-1 items-start gap-4 xl:grid-cols-[0.8fr_1.25fr_1.15fr]">
-        <PatientSatisfactionCard />
-        {/* Detailed, operational Live Flow board — the real Receptionist
-            board (same data/statuses/transitions as /receptionist/flow),
-            embedded compact with drag-and-drop to the next stage. This is
-            intentionally distinct from the Row 1 summary above it. */}
-        <ReceptionistLiveFlow compact refreshInterval={20000} />
-        <GrowthCrmCard />
-      </div>
-
-      {/* ═══ ROW 3 — Patients Overview | Upcoming Appointments | Today's AI Activity ═══ */}
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-[1.05fr_1.3fr_0.85fr]">
-        <PatientsOverviewCard />
-
+      <div className="grid grid-cols-1 items-start gap-4 xl:grid-cols-[0.9fr_1.1fr_1.15fr]">
+        <div className="flex min-w-0 flex-col gap-4">
+          <PatientSatisfactionCard />
+          <PatientsOverviewCard />
+        </div>
+        <div className="flex min-w-0 flex-col gap-4">
+          <ReceptionistLiveFlow compact refreshInterval={20000} />
+          <GrowthCrmCard />
+        </div>
+        <div className="flex min-w-0 flex-col gap-4">
+          <AiSuiteSnapshotCard />
         {/* Upcoming Appointments — copied verbatim from the Admin dashboard's
             equivalent card (same pixel-hour timeline, same time labels, same
             appointment pill blocks, same "now" marker, same horizontal
@@ -577,7 +573,7 @@ export default function ReceptionistDashboard() {
           )}
         </CompactCard>
 
-        <AiSuiteSnapshotCard />
+        </div>
       </div>
 
       {/* ── Book Appointment Drawer ──────────────────────────── */}
