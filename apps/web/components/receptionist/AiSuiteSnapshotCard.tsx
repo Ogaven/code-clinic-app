@@ -60,7 +60,7 @@ export default function AiSuiteSnapshotCard({ inboxHref = '/receptionist/ai-suit
           {tile('May need a reply',data.mayNeedReply,'Excludes simple acknowledgements')}
         </div>
         <div className="mt-3 rounded-xl border border-gray-100 p-2.5 dark:border-white/10">
-          <div className="flex items-center justify-between gap-2"><p className="flex items-center gap-1 text-xs font-semibold text-gray-700 dark:text-white"><Bot size={14}/> Currently assigned</p><span className="text-[10px] text-gray-500">Incoming conversations</span></div>
+          <div className="flex items-center justify-between gap-2"><p className="flex items-center gap-1 text-xs font-semibold text-gray-700 dark:text-white"><Bot size={14}/> Currently assigned</p><span className="text-[10px] text-gray-500">Of incoming chats</span></div>
           <div className="mt-2 flex h-2 overflow-hidden rounded-full bg-gray-100 dark:bg-white/10">{data.incomingConversations>0&&<><span className="bg-blue-600" style={{width:100*data.aiAssigned/data.incomingConversations+'%'}}/><span className="bg-amber-400" style={{width:100*data.staffAssigned/data.incomingConversations+'%'}}/></>}</div>
           <div className="mt-1.5 flex justify-between text-[11px] font-semibold text-gray-700 dark:text-slate-200"><span>Sarah · {fmt(data.aiAssigned)}</span><span>Staff · {fmt(data.staffAssigned)}</span></div>
         </div>
