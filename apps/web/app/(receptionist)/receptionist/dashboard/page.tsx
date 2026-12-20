@@ -497,17 +497,10 @@ export default function ReceptionistDashboard() {
         </div>
       </div>
 
-      <div className="grid grid-cols-1 items-start gap-4 xl:grid-cols-[0.9fr_1.1fr_1.15fr]">
-        <div className="flex min-w-0 flex-col gap-4">
+      <div className="grid grid-cols-1 items-start gap-4 xl:grid-cols-[minmax(0,1fr)_minmax(0,1.1fr)_minmax(0,1.15fr)]">
+        <div className="flex min-w-0 flex-col items-stretch gap-4">
           <PatientSatisfactionCard />
           <PatientsOverviewCard />
-        </div>
-        <div className="flex min-w-0 flex-col gap-4">
-          <ReceptionistLiveFlow compact refreshInterval={20000} />
-          <GrowthCrmCard />
-        </div>
-        <div className="flex min-w-0 flex-col gap-4">
-          <AiSuiteSnapshotCard />
         {/* Upcoming Appointments — copied verbatim from the Admin dashboard's
             equivalent card (same pixel-hour timeline, same time labels, same
             appointment pill blocks, same "now" marker, same horizontal
@@ -522,7 +515,7 @@ export default function ReceptionistDashboard() {
             // Truthful tail state: today's timeline is genuinely empty, but the
             // real endpoint data does contain a later appointment — say so
             // instead of implying there's nothing upcoming at all.
-            <div className="flex h-36 flex-col items-center justify-center gap-1.5 text-center">
+            <div className="flex min-h-[64px] flex-col items-center justify-center gap-1.5 py-3 text-center">
               <Calendar size={20} className="text-gray-200 dark:text-white/15" />
               <p className="text-xs font-medium text-gray-400 dark:text-slate-500">No more appointments today</p>
               <p className="text-[11px] font-semibold text-clinic-blue dark:text-cyan-400">
@@ -530,7 +523,7 @@ export default function ReceptionistDashboard() {
               </p>
             </div>
           ) : futureAppts.length === 0 ? (
-            <div className="flex h-36 flex-col items-center justify-center gap-1 text-center">
+            <div className="flex min-h-[64px] flex-col items-center justify-center gap-1 py-3 text-center">
               <Calendar size={20} className="text-gray-200 dark:text-white/15" />
               <p className="text-xs font-medium text-gray-400 dark:text-slate-500">No more appointments today</p>
             </div>
@@ -573,6 +566,13 @@ export default function ReceptionistDashboard() {
           )}
         </CompactCard>
 
+        </div>
+        <div className="flex min-w-0 flex-col items-stretch gap-4">
+          <ReceptionistLiveFlow compact refreshInterval={20000} />
+          <GrowthCrmCard />
+        </div>
+        <div className="flex min-w-0 flex-col items-stretch gap-4">
+          <AiSuiteSnapshotCard />
         </div>
       </div>
 
