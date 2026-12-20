@@ -54,6 +54,7 @@ function formatKampalaDateTime(value: string): string {
 
 const HISTORY_EVENT_LABELS: Record<string, string> = {
   COORDINATION_UPDATED: 'Coordination updated',
+  TREATMENT_PRIORITY_REVIEW: 'Priority recommendation reviewed',
   CLINICAL_REVIEW_CLEARED: 'Clinical review cleared by dentist',
   FOLLOW_UP_UPDATED: 'Follow-up details updated',
   FOLLOW_UP_COMPLETED: 'Follow-up completed',

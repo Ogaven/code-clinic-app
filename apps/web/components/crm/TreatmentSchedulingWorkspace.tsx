@@ -319,13 +319,14 @@ export default function TreatmentSchedulingWorkspace({ patientHref, calendarHref
 
       <div className="flex flex-wrap gap-2" role="tablist" data-sarah="treatment-scheduling-tabs">
         {VIEWS.map(v => (
-          <button key={v.key} role="tab" aria-selected={view === v.key} onClick={() => setView(v.key)}
+          <button key={v.key} role="tab" aria-selected={view === v.key} onClick={() => {setView(v.key);setFocusedPlan('')}}
             className={`rounded-full px-3 py-1.5 text-sm font-semibold transition-colors ${view === v.key ? 'bg-clinic-navy text-white dark:bg-blue-600' : 'bg-gray-100 text-gray-700 hover:bg-gray-200 dark:bg-white/10 dark:text-gray-200'}`}>
             {v.label} <span className="ml-1 opacity-70">{countFor(v.states)}</span>
           </button>
         ))}
       </div>
 
+      {focusedPlan&&<div className="rounded-lg border p-2 text-sm">Showing selected procedure. <button className="text-blue-600 underline" onClick={()=>setFocusedPlan('')}>Show all cases</button></div>}
       {error && <div className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">{error}</div>}
 
       {task && (
