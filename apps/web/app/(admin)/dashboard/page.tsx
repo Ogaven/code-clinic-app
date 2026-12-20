@@ -636,6 +636,10 @@ export default function DashboardPage() {
           </p>}
         </div>
 
+          <GrowthCrmCard basePath="/leads" />
+        </div>
+        <div className="flex min-w-0 flex-col gap-3">
+          <AiSuiteSnapshotCard inboxHref="/ai-suite/inbox" />
         {/* Upcoming Appointments — real scheduling data, horizontally-scrollable timeline */}
         <CompactCard title="Upcoming Appointments" action={<Link href="/scheduling" className="text-[11px] font-bold text-clinic-blue hover:underline dark:text-cyan-400">View all</Link>}>
           {upcoming === null ? (
@@ -684,10 +688,6 @@ export default function DashboardPage() {
           )}
         </CompactCard>
 
-        </div>
-        <div className="flex min-w-0 flex-col gap-3">
-          <GrowthCrmCard basePath="/leads" />
-          <AiSuiteSnapshotCard inboxHref="/ai-suite/inbox" />
         </div>
       </div>
     </div>

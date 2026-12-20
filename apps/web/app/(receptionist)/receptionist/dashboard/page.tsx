@@ -504,6 +504,10 @@ export default function ReceptionistDashboard() {
         </div>
         <div className="flex min-w-0 flex-col gap-4">
           <ReceptionistLiveFlow compact refreshInterval={20000} />
+          <GrowthCrmCard />
+        </div>
+        <div className="flex min-w-0 flex-col gap-4">
+          <AiSuiteSnapshotCard />
         {/* Upcoming Appointments — copied verbatim from the Admin dashboard's
             equivalent card (same pixel-hour timeline, same time labels, same
             appointment pill blocks, same "now" marker, same horizontal
@@ -569,10 +573,6 @@ export default function ReceptionistDashboard() {
           )}
         </CompactCard>
 
-        </div>
-        <div className="flex min-w-0 flex-col gap-4">
-          <GrowthCrmCard />
-          <AiSuiteSnapshotCard />
         </div>
       </div>
 
