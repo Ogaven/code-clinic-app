@@ -39,6 +39,8 @@ interface WorklistItem {
   followUpAt: string | null
   nextAction: string | null
   taskAssigned: boolean
+  taskVersion: string | null
+  taskPending: boolean
   firstBookingValueUGX: number | null
 }
 
@@ -200,10 +202,10 @@ export default function TreatmentSchedulingWorkspace({ patientHref, calendarHref
     try {
       const deadline = new Date(taskDue + ':00+03:00')
       if (!Number.isFinite(deadline.getTime())) throw new Error('Enter a valid Kampala deadline')
-      const response = await fetch(`/api-proxy/pipeline/treatment/${task.id}/coordination`, {
+      const response = await fetch(`/api-proxy/pipeline/treatment/${task.id}/scheduling-task`, {
         method: 'PATCH',
         headers: { Authorization: `Bearer ${localStorage.getItem('cc_token')}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ coordinatorId: taskOwner, followUpAt: deadline.toISOString(), nextAction: taskAction.trim(), expectedUpdatedAt: task.updatedAt }),
+        body: JSON.stringify({ ownerId: taskOwner, dueAt: deadline.toISOString(), action: taskAction.trim(), expectedTaskVersion: task.taskVersion, expectedUpdatedAt: task.updatedAt }),
       })
       const data = await response.json().catch(() => ({}))
       if (!response.ok) throw new Error(data.error || 'Unable to save scheduling task')
@@ -306,7 +308,7 @@ export default function TreatmentSchedulingWorkspace({ patientHref, calendarHref
             <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">Attended a visit; procedure is still open</p>
           </div>
           <div className="rounded-xl border border-gray-200 bg-white p-4 dark:border-white/10 dark:bg-gray-900">
-            <p className="text-xs font-semibold text-gray-500 dark:text-gray-400">Scheduling task missing</p>
+            <p className="text-xs font-semibold text-gray-500 dark:text-gray-400">Needs scheduling owner</p>
             <p className="mt-1 text-2xl font-bold text-clinic-navy dark:text-white">{queue.missingTaskCount}</p>
             <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">Needs an authorised owner, deadline or next action</p>
           </div>
@@ -327,7 +329,7 @@ export default function TreatmentSchedulingWorkspace({ patientHref, calendarHref
       {task && (
         <div className="rounded-xl border border-gray-200 bg-white p-4 dark:border-white/10 dark:bg-gray-900" aria-label="Scheduling task editor">
           <p className="text-sm font-semibold text-gray-800 dark:text-gray-100">Scheduling task · {task.patient.firstName} {task.patient.lastName}</p>
-          <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">Updates the existing audited coordination task; does not send a message or book a visit.</p>
+          <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">Updates the scheduling task only. Clinical follow-up stays unchanged.</p>
           <div className="mt-3 grid gap-3 sm:grid-cols-2">
             <label className="text-xs font-semibold text-gray-700 dark:text-gray-200">Responsible coordinator
               <select value={taskOwner} onChange={e => setTaskOwner(e.target.value)} className="mt-1 block w-full rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm dark:border-white/10 dark:bg-gray-800 dark:text-gray-100" required>
@@ -420,7 +422,10 @@ export default function TreatmentSchedulingWorkspace({ patientHref, calendarHref
                           {item.followUpAt && <p className={new Date(item.followUpAt).getTime() < Date.now() ? 'text-amber-700 dark:text-amber-300' : ''}>Due: {formatKampala(item.followUpAt)}</p>}
                           <p className="max-w-48 break-words">{item.nextAction}</p>
                         </>
-                      ) : <p className="font-semibold text-amber-700 dark:text-amber-300">Assignment needed</p>}
+                      ) : <>
+                          <p className="font-semibold text-amber-700 dark:text-amber-300">Assignment needed</p>
+                          {item.taskPending && item.followUpAt && <p>Due: {formatKampala(item.followUpAt)}</p>}
+                        </>}
                       <button onClick={() => openSchedulingTask(item)} className="font-semibold text-blue-600 hover:underline dark:text-blue-300">{item.taskAssigned ? 'Edit scheduling task' : 'Assign scheduling task'}</button>
                     </div>
                   ) : <span className="text-gray-400">—</span>}

@@ -39,6 +39,7 @@ vi.mock('../crm-automation/lead-patient-link.service', () => ({
 vi.mock('../crm-automation/automation-events.service', () => ({ exitActiveEnrollments: vi.fn(async () => {}) }))
 
 import { prisma } from '../lib/prisma'
+import { reconcileSchedulingTask, schedulingTaskId } from '../services/treatment-scheduling-task.service'
 import pipeline from '../routes/pipeline'
 import scheduling from '../routes/scheduling'
 
@@ -98,6 +99,7 @@ describe.skipIf(!isolatedUrl)('treatment scheduling with signed staff tokens and
   afterAll(async () => {
     if (server) await new Promise<void>((done, reject) => server.close(error => error ? reject(error) : done()))
     const planIds = Object.values(plans)
+    await prisma.task.deleteMany({ where: { id: { in: planIds.map(schedulingTaskId) } } })
     await prisma.treatmentFollowUpEvent.deleteMany({ where: { treatmentPlanId: { in: planIds } } })
     await prisma.appointment.deleteMany({ where: { patientId } })
     await prisma.patientActivity.deleteMany({ where: { patientId } })
@@ -124,7 +126,7 @@ describe.skipIf(!isolatedUrl)('treatment scheduling with signed staff tokens and
     request(staff, '/scheduling/appointments', 'POST', {
       patientId, doctorId, serviceId, treatmentPlanId, treatmentCoordination: true, notify: false, ...nextSlot(), ...extra,
     })
-  type Row = { id: string; state: string; nextVisit: { id: string; startAt: string } | null; attendedVisits: number; patient: { firstName: string }; taskAssigned: boolean; coordinatorName: string | null; firstBookingValueUGX: number | null }
+  type Row = { id: string; state: string; nextVisit: { id: string; startAt: string } | null; attendedVisits: number; patient: { firstName: string }; taskAssigned: boolean; coordinatorName: string | null; taskVersion: string | null; firstBookingValueUGX: number | null }
   type Worklist = { plans: Row[]; counts: Record<string, number>; metrics: Record<string, number | null>; queue: { firstBookingCount: number; nextVisitCount: number; missingTaskCount: number; firstBookingKnownValueUGX: number | null; firstBookingMissingValueCount: number | null } }
   const worklist = async (staff: Staff = 'admin') => {
     const response = await request(staff, '/pipeline/treatment/scheduling?days=all')
@@ -179,12 +181,19 @@ describe.skipIf(!isolatedUrl)('treatment scheduling with signed staff tokens and
     expect(reception.queue.firstBookingKnownValueUGX).toBeNull()
     expect(reception.queue.firstBookingMissingValueCount).toBeNull()
     const due = new Date(Date.now() + DAY)
-    const response = await request('receptionist', `/pipeline/treatment/${plan.id}/coordination`, 'PATCH', {
-      coordinatorId: users.get('receptionist'), nextAction: 'Arrange the first visit', followUpAt: due.toISOString(), expectedUpdatedAt: plan.updatedAt.toISOString(),
+    const response = await request('receptionist', `/pipeline/treatment/${plan.id}/scheduling-task`, 'PATCH', {
+      ownerId: users.get('receptionist'), action: 'Arrange the first visit', dueAt: due.toISOString(), expectedTaskVersion: before.plans.find(p => p.id === plan.id)!.taskVersion, expectedUpdatedAt: plan.updatedAt.toISOString(),
     })
     expect(response.status).toBe(200)
     expect((await worklist()).plans.find(p => p.id === plan.id)).toMatchObject({ taskAssigned: true, coordinatorName: 'Synthetic receptionist' })
-    expect(await prisma.treatmentFollowUpEvent.count({ where: { treatmentPlanId: plan.id, eventType: 'COORDINATION_UPDATED' } })).toBe(1)
+    expect(await prisma.treatmentFollowUpEvent.count({ where: { treatmentPlanId: plan.id, eventType: 'SCHEDULING_TASK_CREATED' } })).toBe(1)
+    expect(await prisma.treatmentPlan.findUniqueOrThrow({ where: { id: plan.id } })).toMatchObject({ coordinatorId: plan.coordinatorId, nextAction: plan.nextAction, followUpAt: plan.followUpAt })
+    expect((await request('receptionist', `/pipeline/treatment/${plan.id}/scheduling-task`, 'PATCH', {
+      ownerId: users.get('receptionist'), action: 'Stale edit', dueAt: due.toISOString(), expectedTaskVersion: null, expectedUpdatedAt: plan.updatedAt.toISOString(),
+    })).status).toBe(409)
+    expect((await request('dentist', `/pipeline/treatment/${plan.id}/scheduling-task`, 'PATCH', {
+      ownerId: users.get('receptionist'), action: 'Wrong dentist', dueAt: due.toISOString(), expectedTaskVersion: null, expectedUpdatedAt: plan.updatedAt.toISOString(),
+    })).status).toBe(404)
     expect(await prisma.appointment.count({ where: { treatmentPlanId: plan.id } })).toBe(0)
   })
 
@@ -264,11 +273,17 @@ describe.skipIf(!isolatedUrl)('treatment scheduling with signed staff tokens and
     expect((await request('admin', `/pipeline/treatment/${plans.accepted}/coordination`, 'PATCH', {
       patientDecision: 'Accepted', expectedUpdatedAt: plan.updatedAt.toISOString(),
     })).status).toBe(200)
+    const taskId = schedulingTaskId(plans.accepted)
+    expect(await prisma.task.findUniqueOrThrow({ where: { id: taskId } })).toMatchObject({ status: 'OPEN', assignedToId: users.get('admin') })
+    await prisma.$transaction(tx => reconcileSchedulingTask(tx, plans.accepted))
+    expect(await prisma.task.count({ where: { id: taskId } })).toBe(1)
+    expect(await prisma.treatmentFollowUpEvent.count({ where: { treatmentPlanId: plans.accepted, eventType: 'SCHEDULING_TASK_CREATED' } })).toBe(1)
     const first = await book('admin', plans.accepted)
     expect(first.status).toBe(201)
     const appointment = await first.json() as { id: string }
     expect(await stateOf(plans.accepted)).toBe('scheduled')
 
+    expect(await prisma.task.findUniqueOrThrow({ where: { id: taskId } })).toMatchObject({ status: 'DONE' })
     const moved = nextSlot()
     expect((await request('receptionist', `/scheduling/appointments/${appointment.id}`, 'PATCH', { ...moved, notify: false })).status).toBe(200)
     const afterReschedule = (await worklist()).plans.find(p => p.id === plans.accepted)!
@@ -277,6 +292,8 @@ describe.skipIf(!isolatedUrl)('treatment scheduling with signed staff tokens and
 
     expect((await request('receptionist', `/scheduling/appointments/${appointment.id}/status`, 'PATCH', { status: 'CANCELLED', notify: false })).status).toBe(200)
     expect(await stateOf(plans.accepted)).toBe('ready-to-book')
+    expect(await prisma.task.findUniqueOrThrow({ where: { id: taskId } })).toMatchObject({ status: 'OPEN', completedAt: null })
+    expect(await prisma.treatmentFollowUpEvent.count({ where: { treatmentPlanId: plans.accepted, eventType: 'SCHEDULING_TASK_REOPENED' } })).toBe(1)
     expect((await book('admin', plans.accepted)).status).toBe(201)
     expect(await stateOf(plans.accepted)).toBe('scheduled')
   })
@@ -290,6 +307,8 @@ describe.skipIf(!isolatedUrl)('treatment scheduling with signed staff tokens and
     } })
     const before = (await worklist()).plans.find(p => p.id === plans.sequence)!
     expect(before).toMatchObject({ state: 'next-visit', attendedVisits: 1 })
+    await prisma.$transaction(tx => reconcileSchedulingTask(tx, plans.sequence))
+    expect(await prisma.task.findUniqueOrThrow({ where: { id: schedulingTaskId(plans.sequence) } })).toMatchObject({ status: 'OPEN', description: 'Arrange the next linked treatment visit' })
     const second = await book('dentist', plans.sequence)
     expect(second.status).toBe(201)
     expect(await stateOf(plans.sequence)).toBe('scheduled')
@@ -301,6 +320,20 @@ describe.skipIf(!isolatedUrl)('treatment scheduling with signed staff tokens and
     expect((await unconfirmed.json() as { code: string }).code).toBe('TREATMENT_ALREADY_SCHEDULED')
     expect((await book('dentist', plans.sequence, { additionalVisit: true })).status).toBe(201)
     expect(await prisma.appointment.count({ where: { treatmentPlanId: plans.sequence, status: { not: 'CANCELLED' } } })).toBe(3)
+  })
+
+  it('closes scheduling tasks after clinical completion or patient deactivation', async () => {
+    const id = schedulingTaskId(plans.otherDentist)
+    await prisma.patient.update({ where: { id: patientId }, data: { isActive: false } })
+    try {
+      await prisma.$transaction(tx => reconcileSchedulingTask(tx, plans.otherDentist))
+      expect(await prisma.task.findUniqueOrThrow({ where: { id } })).toMatchObject({ status: 'DISMISSED' })
+    } finally { await prisma.patient.update({ where: { id: patientId }, data: { isActive: true } }) }
+    await prisma.$transaction(tx => reconcileSchedulingTask(tx, plans.otherDentist))
+    expect(await prisma.task.findUniqueOrThrow({ where: { id } })).toMatchObject({ status: 'OPEN' })
+    await prisma.treatmentPlan.update({ where: { id: plans.otherDentist }, data: { status: 'Completed' } })
+    await prisma.$transaction(tx => reconcileSchedulingTask(tx, plans.otherDentist))
+    expect(await prisma.task.findUniqueOrThrow({ where: { id } })).toMatchObject({ status: 'DONE' })
   })
 
   it('leaves ordinary appointment booking unchanged', async () => {

@@ -366,12 +366,11 @@ export default function DashboardPage() {
       {/* ═══ AI PRACTICE INTELLIGENCE — executive briefing (administrators; deterministic figures) ═══ */}
       {user?.role === 'ADMIN' && <ExecutiveBriefing firstName={name} />}
 
-      {/* ═══ ROW 1 — Welcome + actions | KPI | KPI | KPI ═══ */}
-      <div className="grid grid-cols-1 gap-3 xl:grid-cols-[1.1fr_1fr_1fr_1fr]">
-        <div className="flex flex-col justify-center">
+      {/* Quick actions use a compact toolbar rather than an empty grid column. */}
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
           {user?.role !== 'ADMIN' && <h2 className="text-2xl font-bold leading-tight text-clinic-navy dark:text-white">{greeting}, {displayName}! 👋</h2>}
           {user?.role === 'ADMIN' && <p className="text-[11px] font-bold uppercase tracking-wide text-gray-500 dark:text-slate-400">Quick actions</p>}
-          <div className="mt-2.5 flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <Link href="/patients" className="flex items-center gap-1.5 rounded-full px-3 py-1.5 text-[11px] font-semibold text-white shadow-sm transition hover:-translate-y-0.5" style={{ background: 'linear-gradient(135deg,#1A237E,#29ABE2)' }}>
               <Plus size={12} /> New Patient
             </Link>
@@ -384,6 +383,7 @@ export default function DashboardPage() {
           </div>
         </div>
 
+      <div data-testid="dashboard-kpi-grid" className="grid grid-cols-1 gap-3 md:grid-cols-3 xl:grid-cols-[minmax(0,1fr)_minmax(0,1.1fr)_minmax(0,1.15fr)]">
         {/* Clinic-wide appointment volume reference, not clinical production. */}
         <div className="min-w-0 rounded-2xl border border-gray-100 bg-white p-3.5 shadow-sm dark:border-white/10 dark:bg-white/5">
           <div className="flex items-center justify-between">
@@ -459,10 +459,10 @@ export default function DashboardPage() {
       </div>
 
       {/* Independent columns avoid stretching cards or reserving blank grid rows. */}
-      <div className="grid grid-cols-1 items-start gap-3 xl:grid-cols-[0.9fr_1.1fr_1.15fr]">
-        <div className="flex min-w-0 flex-col gap-3">
+      <div data-testid="dashboard-card-grid" className="grid w-full grid-cols-1 items-start gap-3 xl:grid-cols-[minmax(0,1fr)_minmax(0,1.1fr)_minmax(0,1.15fr)]">
+        <div className="flex min-w-0 flex-col items-stretch gap-3">
         {/* Google rating is fetched from the authorized Business Profile; internal feedback stays separate. */}
-        <Link href="/crm/reviews" data-testid="dashboard-satisfaction" className="block min-w-0 self-start rounded-2xl border border-gray-100 bg-white p-4 shadow-sm transition hover:border-blue-200 hover:shadow-md dark:border-white/10 dark:bg-white/5" aria-label="Open Google patient reviews">
+        <Link href="/crm/reviews" data-testid="dashboard-satisfaction" className="block w-full min-w-0 rounded-2xl border border-gray-100 bg-white p-4 shadow-sm transition hover:border-blue-200 hover:shadow-md dark:border-white/10 dark:bg-white/5" aria-label="Open Google patient reviews">
           <div className="flex items-center justify-between gap-3">
             <p className="text-[11px] font-bold uppercase tracking-wide text-gray-700 dark:text-white">Patient Satisfaction</p>
             <span className="text-[10px] font-semibold text-blue-700 dark:text-blue-300">View reviews ↗</span>
@@ -597,55 +597,12 @@ export default function DashboardPage() {
           })()}
         </CompactCard>
 
-        </div>
-        <div className="flex min-w-0 flex-col gap-3">
-        {/* Live, recorded activity only. Expenses and net income require a
-            separately verified ledger source; never infer them from invoices. */}
-        <div data-testid="dashboard-financial" className="min-w-0 self-start rounded-2xl border border-gray-100 bg-white p-4 shadow-sm dark:border-white/10 dark:bg-white/5">
-          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-            <p className="text-[11px] font-bold uppercase tracking-wide text-gray-700 dark:text-slate-200">Financial snapshot</p>
-            <span className="text-[10px] text-gray-500">Kampala month to date</span>
-          </div>
-          {user?.role !== 'ADMIN' ? (
-            <p className="text-sm text-gray-500">Financial activity is available to clinic administrators.</p>
-          ) : practiceFinancial ? (
-            <div className="grid grid-cols-2 gap-2">
-              <div className="rounded-xl border border-gray-100 bg-slate-50 p-3 dark:border-white/10 dark:bg-white/5">
-                <p className="text-base font-extrabold break-words text-clinic-navy dark:text-white">{formatUGX(practiceFinancial.invoicedUGX)}</p>
-                <p className="text-xs text-gray-500">Invoiced · {practiceFinancial.invoicesCount.toLocaleString()} invoices</p>
-              </div>
-              <div className="rounded-xl border border-gray-100 bg-slate-50 p-3 dark:border-white/10 dark:bg-white/5">
-                <p className="text-base font-extrabold break-words text-clinic-navy dark:text-white">{practiceFinancial.paymentsCount > 0 ? formatUGX(practiceFinancial.collectedUGX) : "—"}</p>
-                <p className="text-xs text-gray-500">Recorded payments</p>
-                <p className="mt-0.5 text-[10px] text-gray-500 dark:text-slate-300">{practiceFinancial.paymentsCount > 0 ? `${practiceFinancial.paymentsCount.toLocaleString()} payment records` : "No payment records this month"}</p>
-              </div>
-              <div className="rounded-xl border border-gray-100 bg-slate-50 p-3 dark:border-white/10 dark:bg-white/5">
-                <p className="text-base font-bold break-words text-clinic-navy dark:text-white">
-                  {clinicalProduction ? formatUGX(clinicalProduction.netClinicalProductionUGX) : 'Unavailable'}
-                </p>
-                <p className="text-xs text-gray-500">Completed treatment value</p>
-                {clinicalProduction && <p className="mt-0.5 text-[10px] text-gray-500 dark:text-slate-300">{clinicalProduction.deliveryCount.toLocaleString()} recorded deliveries</p>}
-              </div>
-              <div className="rounded-xl border border-gray-100 bg-slate-50 p-3 dark:border-white/10 dark:bg-white/5">
-                <p className="text-base font-bold break-words text-gray-500">Not verified</p>
-                <p className="text-xs text-gray-500">Expenses and net income</p>
-              </div>
-            </div>
-          ) : <p className="text-sm text-gray-500">
-            {practiceFinancialError ? 'Financial activity unavailable; no values are estimated.' : 'Loading recorded financial activity…'}
-          </p>}
-        </div>
-
-          <GrowthCrmCard basePath="/leads" />
-        </div>
-        <div className="flex min-w-0 flex-col gap-3">
-          <AiSuiteSnapshotCard inboxHref="/ai-suite/inbox" />
         {/* Upcoming Appointments — real scheduling data, horizontally-scrollable timeline */}
         <CompactCard title="Upcoming Appointments" action={<Link href="/scheduling" className="text-[11px] font-bold text-clinic-blue hover:underline dark:text-cyan-400">View all</Link>}>
           {upcoming === null ? (
             <div className="h-36 animate-pulse rounded-xl bg-gray-50 dark:bg-white/5" />
           ) : futureAppts.length === 0 ? (
-            <div className="flex h-36 flex-col items-center justify-center gap-1 text-center">
+            <div className="flex min-h-[64px] flex-col items-center justify-center gap-1 py-3 text-center">
               <Calendar size={20} className="text-gray-200 dark:text-white/15" />
               <p className="text-xs font-medium text-gray-400 dark:text-slate-500">No more appointments today</p>
             </div>
@@ -688,6 +645,49 @@ export default function DashboardPage() {
           )}
         </CompactCard>
 
+        </div>
+        <div className="flex min-w-0 flex-col items-stretch gap-3">
+        {/* Live, recorded activity only. Expenses and net income require a
+            separately verified ledger source; never infer them from invoices. */}
+        <div data-testid="dashboard-financial" className="w-full min-w-0 rounded-2xl border border-gray-100 bg-white p-4 shadow-sm dark:border-white/10 dark:bg-white/5">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <p className="text-[11px] font-bold uppercase tracking-wide text-gray-700 dark:text-slate-200">Financial snapshot</p>
+            <span className="text-[10px] text-gray-500">Kampala month to date</span>
+          </div>
+          {user?.role !== 'ADMIN' ? (
+            <p className="text-sm text-gray-500">Financial activity is available to clinic administrators.</p>
+          ) : practiceFinancial ? (
+            <div className="grid grid-cols-2 gap-2">
+              <div className="rounded-xl border border-gray-100 bg-slate-50 p-3 dark:border-white/10 dark:bg-white/5">
+                <p className="text-base font-extrabold break-words text-clinic-navy dark:text-white">{formatUGX(practiceFinancial.invoicedUGX)}</p>
+                <p className="text-xs text-gray-500">Invoiced · {practiceFinancial.invoicesCount.toLocaleString()} invoices</p>
+              </div>
+              <div className="rounded-xl border border-gray-100 bg-slate-50 p-3 dark:border-white/10 dark:bg-white/5">
+                <p className="text-base font-extrabold break-words text-clinic-navy dark:text-white">{practiceFinancial.paymentsCount > 0 ? formatUGX(practiceFinancial.collectedUGX) : "—"}</p>
+                <p className="text-xs text-gray-500">Recorded payments</p>
+                <p className="mt-0.5 text-[10px] text-gray-500 dark:text-slate-300">{practiceFinancial.paymentsCount > 0 ? `${practiceFinancial.paymentsCount.toLocaleString()} payment records` : "No payment records this month"}</p>
+              </div>
+              <div className="rounded-xl border border-gray-100 bg-slate-50 p-3 dark:border-white/10 dark:bg-white/5">
+                <p className="text-base font-bold break-words text-clinic-navy dark:text-white">
+                  {clinicalProduction ? formatUGX(clinicalProduction.netClinicalProductionUGX) : 'Unavailable'}
+                </p>
+                <p className="text-xs text-gray-500">Completed treatment value</p>
+                {clinicalProduction && <p className="mt-0.5 text-[10px] text-gray-500 dark:text-slate-300">{clinicalProduction.deliveryCount.toLocaleString()} recorded deliveries</p>}
+              </div>
+              <div className="rounded-xl border border-gray-100 bg-slate-50 p-3 dark:border-white/10 dark:bg-white/5">
+                <p className="text-base font-bold break-words text-gray-500">Not verified</p>
+                <p className="text-xs text-gray-500">Expenses and net income</p>
+              </div>
+            </div>
+          ) : <p className="text-sm text-gray-500">
+            {practiceFinancialError ? 'Financial activity unavailable; no values are estimated.' : 'Loading recorded financial activity…'}
+          </p>}
+        </div>
+
+          <GrowthCrmCard basePath="/leads" />
+        </div>
+        <div className="flex min-w-0 flex-col items-stretch gap-3">
+          <AiSuiteSnapshotCard inboxHref="/ai-suite/inbox" />
         </div>
       </div>
     </div>

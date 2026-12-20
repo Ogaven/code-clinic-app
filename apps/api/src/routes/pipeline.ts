@@ -1,3 +1,4 @@
+import { reconcileSchedulingTask, schedulingTaskId, schedulingTaskVersion, SCHEDULING_TASK_TYPE } from '../services/treatment-scheduling-task.service'
 import { recordCompletedTreatment } from '../services/record-completed-treatment'
 import { recordedAcceptances, treatmentBookingEligibility, treatmentBookingMetrics, treatmentSchedulingState, treatmentVisitSummary, needsTreatmentScheduling, hasAccountableSchedulingTask, recordedProcedureValue, summarizeTreatmentSchedulingQueue } from '../utils/treatment-booking'
 import { isPatientDecision } from '../utils/treatment-decision'
@@ -206,12 +207,21 @@ router.get('/treatment/scheduling', requireAuth, async (req, res) => {
     const coordinators = staff.filter(canAccessTreatmentCoordination).map(({ id, firstName, lastName }) => ({ id, name: `${firstName} ${lastName}` }))
     const ownerNames = new Map(coordinators.map(owner => [owner.id, owner.name]))
     const eligibleOwners = new Set(ownerNames.keys())
+    const schedulingTasks = plans.length ? await prisma.task.findMany({
+      where: { entityType: SCHEDULING_TASK_TYPE, id: { in: plans.map(p => schedulingTaskId(p.id)) } },
+    }) : []
+    const tasksByPlan = new Map(schedulingTasks.map(t => [t.entityId, t]))
     const cutoff = treatmentCurrentCaseStart(now)
     const worklist = plans.map(({ coordinationEvents, appointments, doctor, quantity, costPerUnit, discount, ...plan }) => {
       const historical = !plan.followUpAt && plan.createdAt < cutoff && coordinationEvents.length === 0
       const state = treatmentSchedulingState(plan, historical, appointments, now)
       const visits = treatmentVisitSummary(appointments, now)
       const service = plan.serviceId ? serviceMap.get(plan.serviceId) : undefined
+      const savedTask = tasksByPlan.get(plan.id) ?? null
+      const openTask = savedTask?.status === 'OPEN' && needsTreatmentScheduling(state) ? savedTask : null
+      const taskFields = { coordinatorId: openTask?.assignedToId ?? null, nextAction: openTask?.description ?? null, followUpAt: openTask?.dueAt ?? null }
+      // Plan coordination fields are suggestions only, not a completed task assignment.
+      const suggestedOwner = openTask ? openTask.assignedToId : plan.coordinatorId
       return {
         ...plan,
         treatmentName: service?.name ?? 'Treatment',
@@ -219,8 +229,13 @@ router.get('/treatment/scheduling', requireAuth, async (req, res) => {
         doctorName: doctor ? `Dr. ${doctor.user.firstName} ${doctor.user.lastName}` : null,
         eligibility: treatmentBookingEligibility(plan, historical),
         state,
-        taskAssigned: needsTreatmentScheduling(state) && hasAccountableSchedulingTask(plan, eligibleOwners),
-        coordinatorName: plan.coordinatorId ? ownerNames.get(plan.coordinatorId) ?? null : null,
+        taskAssigned: !!openTask && hasAccountableSchedulingTask(taskFields, eligibleOwners),
+        taskVersion: schedulingTaskVersion(savedTask),
+        taskPending: !!openTask,
+        coordinatorId: suggestedOwner,
+        coordinatorName: suggestedOwner ? ownerNames.get(suggestedOwner) ?? null : null,
+        followUpAt: openTask?.dueAt ?? plan.followUpAt,
+        nextAction: openTask?.description ?? null,
         firstBookingValueUGX: req.user!.role === 'ADMIN' && state === 'ready-to-book'
           ? recordedProcedureValue({ quantity: Number(quantity), costPerUnit: Number(costPerUnit), discount: Number(discount) }) : null,
         attendedVisits: visits.attendedCount,
@@ -681,10 +696,43 @@ router.get('/treatment/:id/coordination-history', requireAuth, async (req, res) 
       select: { id: true, firstName: true, lastName: true },
     })
     const actorNames = new Map(actors.map(actor => [actor.id, [actor.firstName, actor.lastName].filter(Boolean).join(' ')]))
-    res.json({ events: events.map(event => ({ ...event, actorName: actorNames.get(event.actorId) || null })) })
+    res.json({ events: events.map(event => ({ ...event, actorName: event.actorId === 'SYSTEM:treatment-scheduling' ? 'Scheduling automation' : actorNames.get(event.actorId) || null })) })
   } catch (error) {
     console.error('[Pipeline] coordination history failed:', error)
     res.status(500).json({ error: 'Failed to load coordination history' })
+  }
+})
+
+// PATCH /pipeline/treatment/:id/scheduling-task — staff-only task metadata.
+// The plan's clinical status, decision and follow-up fields are never changed.
+router.patch('/treatment/:id/scheduling-task', requireAuth, async (req, res) => {
+  try {
+    if (!canAccessTreatmentCoordination(req.user!)) { res.status(403).json({ error: 'Access denied' }); return }
+    const doctorId = req.user!.role === 'DOCTOR' ? await authenticatedDoctorId(prisma, req.user!) : null
+    if (req.user!.role === 'DOCTOR' && !doctorId) { res.status(404).json({ error: 'Doctor record not found' }); return }
+    const { ownerId, dueAt, action, expectedTaskVersion, expectedUpdatedAt } = req.body ?? {}
+    if (typeof ownerId !== 'string' || !ownerId.trim() || ownerId.length > 200 ||
+      typeof action !== 'string' || !action.trim() || action.length > 2000 ||
+      typeof dueAt !== 'string' || typeof expectedUpdatedAt !== 'string' ||
+      (expectedTaskVersion !== null && (typeof expectedTaskVersion !== 'string' || expectedTaskVersion.length > 15000))) {
+      res.status(400).json({ error: 'Owner, deadline, next action and current task version are required' }); return
+    }
+    const parsedDue = new Date(dueAt)
+    const parsedUpdatedAt = new Date(expectedUpdatedAt)
+    if (!Number.isFinite(parsedDue.getTime()) || !Number.isFinite(parsedUpdatedAt.getTime()) ||
+        parsedDue.toISOString() !== dueAt || parsedUpdatedAt.toISOString() !== expectedUpdatedAt) {
+      res.status(400).json({ error: 'Invalid deadline or plan version' }); return
+    }
+    const result = await prisma.$transaction(tx => reconcileSchedulingTask(tx, req.params.id, req.user!.id, {
+      ownerId, dueAt: parsedDue, action: action.trim(), expectedVersion: expectedTaskVersion, expectedUpdatedAt: parsedUpdatedAt, doctorId: doctorId ?? undefined,
+    }))
+    if (result.error === 'NOT_FOUND') { res.status(404).json({ error: 'Treatment procedure not found' }); return }
+    if (result.error === 'STALE') { res.status(409).json({ error: 'Scheduling state or task changed. Refresh and try again.' }); return }
+    if (result.error === 'INVALID_OWNER') { res.status(400).json({ error: 'Choose an active coordinator with treatment pipeline access' }); return }
+    res.json({ task: result.task })
+  } catch (error) {
+    console.error('[Pipeline] scheduling task update failed:', error)
+    res.status(500).json({ error: 'Failed to update scheduling task' })
   }
 })
 
@@ -797,6 +845,9 @@ router.patch('/treatment/:id/coordination', requireAuth, async (req, res) => {
       })
       if (count.count !== 1) throw new Error('COORDINATION_CHANGED')
       await tx.treatmentFollowUpEvent.create({ data: { treatmentPlanId: before.id, actorId: req.user!.id, eventType: changes.clinicalReviewRequired === false ? 'CLINICAL_REVIEW_CLEARED' : 'COORDINATION_UPDATED', previousValues: { ...before, createdAt: before.createdAt?.toISOString() ?? null, deferredContactAt: before.deferredContactAt?.toISOString() ?? null, updatedAt: before.updatedAt?.toISOString() ?? null, followUpAt: before.followUpAt?.toISOString() ?? null }, newValues: { ...changes, ...(changes.followUpAt instanceof Date ? { followUpAt: changes.followUpAt.toISOString() } : {}), ...(changes.deferredContactAt instanceof Date ? { deferredContactAt: changes.deferredContactAt.toISOString(), patientAgreedDeferredContact: true } : {}) } } })
+      if ('patientDecision' in changes || 'clinicalReviewRequired' in changes || 'coordinatorId' in changes) {
+        await reconcileSchedulingTask(tx, before.id, req.user!.id)
+      }
       return tx.treatmentPlan.findUniqueOrThrow({ where: { id: before.id } })
     })
     // A recorded decision or clinical hold changes automated-outreach

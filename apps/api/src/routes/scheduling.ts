@@ -1,3 +1,4 @@
+import { reconcileSchedulingTask } from '../services/treatment-scheduling-task.service'
 import { patientPhoneCandidates, samePatientName } from '../utils/patient-integrity'
 import { treatmentBookingEligibility, treatmentVisitSummary } from '../utils/treatment-booking'
 import { requiresHistoricalTreatmentReview } from '../utils/treatment-followup'
@@ -415,6 +416,7 @@ router.post('/appointments', requireAuth, clinicalStaff, validate(createApptSche
           additionalVisit: req.body.additionalVisit === true,
         },
       } })
+      await reconcileSchedulingTask(tx, plan.id, req.user!.id)
       return { booked }
     })
     if (!result.booked) {
@@ -443,7 +445,9 @@ router.post('/appointments', requireAuth, clinicalStaff, validate(createApptSche
         select: { id: true },
       })
       if (conflict) return { error: 'TREATMENT_DUPLICATE_SLOT' as const }
-      return { booked: await tx.appointment.create(createArgs) }
+      const booked = await tx.appointment.create(createArgs)
+      await reconcileSchedulingTask(tx, currentPlan.id, req.user!.id)
+      return { booked }
     })
     if (!result.booked) {
       res.status(409).json({
@@ -625,6 +629,11 @@ router.patch('/appointments/:id', requireAuth, clinicalStaff, validate(reschedul
     updated = await prisma.appointment.update(updateArgs)
   }
 
+  if (linkedPlanId) {
+    try { await prisma.$transaction(tx => reconcileSchedulingTask(tx, linkedPlanId, req.user!.id)) }
+    catch (error) { console.error('[TreatmentScheduling] Reschedule reconciliation failed:', error) }
+  }
+
   // Auto-sync to Google Calendar (fire-and-forget)
   syncAppointmentToGCal(updated).catch(() => {})
 
@@ -749,6 +758,13 @@ router.patch('/appointments/:id/status', requireAuth, auditLog('appointments'), 
     console.error('[CHECKIN ERROR]', JSON.stringify({ message: e?.message, code: e?.code, meta: e?.meta, stack: e?.stack?.split('\n').slice(0, 5) }))
     if (e?.code === 'P2025') { res.status(404).json({ error: 'Appointment not found' }); return }
     res.status(500).json({ error: 'Failed to update appointment status' }); return
+  }
+
+  if (appointment.treatmentPlanId) {
+    // Recheck committed state; the periodic sweep retries if this best-effort
+    // reconciliation fails, without blocking essential clinical status changes.
+    try { await prisma.$transaction(tx => reconcileSchedulingTask(tx, appointment.treatmentPlanId, req.user!.id)) }
+    catch (error) { console.error('[TreatmentScheduling] Status reconciliation failed:', error) }
   }
 
   await recordStatusEvent({

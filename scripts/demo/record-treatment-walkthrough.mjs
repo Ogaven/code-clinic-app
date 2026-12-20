@@ -186,8 +186,8 @@ await as('coordinator', '/receptionist/crm/treatment-scheduling', 'Treatment sch
   check('Only recorded decisions count; no estimated metrics', await page.getByText('Based only on recorded decisions').isVisible())
   await snap('scheduling-worklist')
 
-  // Scheduling task uses the existing owner, next action and Kampala deadline.
-  await row(page, 'Okello').getByRole('button', { name: 'Edit scheduling task' }).click()
+  // Scheduling task is separate from the clinical follow-up fields.
+  await row(page, 'Okello').getByRole('button', { name: /Edit scheduling task|Assign scheduling task/ }).click()
   const taskEditor = page.locator('[aria-label="Scheduling task editor"]')
   await taskEditor.getByLabel('Deadline (Kampala time)').fill(`${kampalaDate(2)}T10:30`)
   await taskEditor.getByLabel('Next action').fill('Confirm the preferred time for this procedure')

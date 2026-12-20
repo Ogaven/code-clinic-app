@@ -97,6 +97,7 @@ import { checkAndSendLeadNurtureMessages } from './ai-suite/scheduler/lead-nurtu
 import { updatePatientStatuses }           from './ai-suite/scheduler/patient-status.service'
 import { checkAndSendBirthdayAlerts }     from './ai-suite/scheduler/birthday.service'
 import { initializeSIP }                   from './ai-suite/voice/sip.service'
+import { reconcileTreatmentSchedulingBatch } from './services/treatment-scheduling-task.service'
 import { checkAndSendTreatmentFollowUpAlerts } from './services/treatment-followup-alerts.service'
 
 // CRM Automation (feature/crm-tag-automation) — sequence-touch dispatch, Lead
@@ -484,6 +485,10 @@ runStartup().then(() => {
   setInterval(() => {
     checkAndSendTreatmentFollowUpAlerts().catch(err => console.error('[TreatmentFollowUpAlert] Scheduler error:', err))
   }, ONE_HOUR)
+  // Internal task reconciliation only: bounded, non-overlapping and no messages.
+  setInterval(() => {
+    reconcileTreatmentSchedulingBatch().catch(err => console.error('[TreatmentScheduling] Scheduler error:', err))
+  }, 5 * 60 * 1000)
   // 24-hour follow-up for cancelled / no-show patients who haven't rebooked
   // DISABLED by Vine 2026-07-11 — sent unwanted messages; do not re-enable without explicit approval
   // setInterval(() => {
