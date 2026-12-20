@@ -1,3 +1,4 @@
+import { getTreatmentPriority, reviewTreatmentPriority, PriorityError } from '../services/treatment-priority.service'
 import { getTreatmentDraft, getTreatmentDraftMetrics, createTreatmentDraft, reviewTreatmentDraft, sendTreatmentDraft, validateDraftOutcome, DraftError, draftFields } from '../services/treatment-draft.service'
 import { draftResponseOptions } from '../utils/treatment-draft-policy'
 import { reconcileSchedulingTask, schedulingTaskId, schedulingTaskVersion, SCHEDULING_TASK_TYPE } from '../services/treatment-scheduling-task.service'
@@ -678,6 +679,22 @@ async function currentDraftStaff(user:AuthUser) {
   const current=await prisma.user.findUnique({where:{id:user.id},select:{role:true,isActive:true,permissions:true}})
   return !!current?.isActive&&current.role===user.role&&canAccessTreatmentCoordination(current)
 }
+router.get('/treatment/priority', requireAuth, async(req,res)=>{
+  try {
+    if(!await currentDraftStaff(req.user!)){res.status(403).json({error:'Coordinator access required'});return}
+    const view=String(req.query.view??'current')
+    const page=Number(req.query.page??1)
+    if(!['current','historical','dismissed'].includes(view)||!Number.isSafeInteger(page)||page<1){res.status(400).json({error:'Invalid worklist view or page'});return}
+    res.setHeader('Cache-Control','no-store')
+    res.json(await getTreatmentPriority({view,page,owner:String(req.query.owner??'').slice(0,100),doctor:String(req.query.doctor??'').slice(0,100),search:String(req.query.search??'').slice(0,100)}))
+  }catch{res.status(500).json({error:'Unable to load treatment priorities'})}
+})
+router.post('/treatment/:id/priority/review', requireAuth, async(req,res)=>{
+  try {
+    if(!await currentDraftStaff(req.user!)){res.status(403).json({error:'Coordinator access required'});return}
+    res.json(await reviewTreatmentPriority(req.params.id,req.user!.id,req.body))
+  }catch(e){if(e instanceof PriorityError){res.status(e.status).json({error:e.message});return}if((e as {code?:string})?.code==='P2034'){res.status(409).json({error:'The case changed concurrently. Refresh and try again.'});return}res.status(500).json({error:'Unable to record priority review'})}
+})
 router.get('/treatment/follow-up/draft-metrics', requireAuth, async(req,res)=>{
   try {
     if(!await currentDraftStaff(req.user!)){res.status(403).json({error:'Coordinator access required'});return}

@@ -14,6 +14,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { RefreshCw, TrendingUp, AlertTriangle, Clock, CheckCircle2, Kanban, X, ArrowLeftRight, ChevronDown, ChevronUp, Trash2, History, CalendarPlus, Search, CalendarClock } from 'lucide-react'
 import { useRouter } from 'next/navigation'
+import Link from 'next/link'
 import { cn } from '@/lib/utils'
 import { doctorLabel, findDoctorIdByLabel, type DoctorLite } from '@/lib/doctorLabel'
 import { STATUSES, PRIMARY_COLUMNS } from '@/lib/pipelineColumns'
@@ -563,7 +564,7 @@ export default function TreatmentPipelineBoard({
           <h1 className="text-sm font-bold text-gray-500 dark:text-white/50">
             Treatment Pipeline <span className="font-normal text-gray-400 dark:text-white/30">· {periodSuffix}</span>
           </h1>
-          <div className="flex items-center gap-1 rounded-xl border border-gray-200 dark:border-white/10 bg-white dark:bg-white/5 p-1">
+          <div className="flex flex-wrap items-center gap-2">{!patientBasePath.startsWith('/doctor') && <Link href={(patientBasePath.startsWith('/receptionist')?'/receptionist':'')+'/crm/treatment-priority'} className="rounded-lg border px-3 py-2 text-xs font-semibold text-blue-700 dark:text-blue-300">Treatment priorities</Link>}<div className="flex items-center gap-1 rounded-xl border border-gray-200 dark:border-white/10 bg-white dark:bg-white/5 p-1">
             {(['today', 'week', 'month', 'all'] as PeriodKey[]).map(p => (
               <button key={p} onClick={() => setPeriodKey(p)}
                 className={cn('px-2.5 py-1 rounded-lg text-[11px] font-bold transition-colors',
@@ -571,7 +572,7 @@ export default function TreatmentPipelineBoard({
                 {p === 'today' ? 'Today' : p === 'week' ? 'Week' : p === 'month' ? 'Month' : 'All time'}
               </button>
             ))}
-          </div>
+          </div></div>
         </div>
 
         <div className="grid grid-cols-2 md:grid-cols-4 gap-3">

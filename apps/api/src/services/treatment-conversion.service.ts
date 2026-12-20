@@ -28,7 +28,7 @@ function inWindow(at: Date | null, start: Date | null, end: Date | null, now: Da
 function rate(numerator: number, denominator: number): number | null {
   return denominator > 0 ? Math.round(numerator / denominator * 1000) / 10 : null
 }
-function decisions(events: ReportEvent[]): DecisionEvidence[] {
+export function recordedTreatmentDecisions(events: ReportEvent[]): DecisionEvidence[] {
   const out: DecisionEvidence[] = []
   for (const e of events) {
     if (!DECISION_EVENTS.has(e.eventType)) continue
@@ -61,7 +61,7 @@ export function buildTreatmentConversion(plans: ReportPlan[], events: ReportEven
   const acceptanceDates = new Map<string, Date>()
   const rows = plans.map(plan => {
     const history = byPlan.get(plan.id) ?? []
-    const decisionHistory = decisions(history)
+    const decisionHistory = recordedTreatmentDecisions(history)
     const explicitPresentation = history.find(e => e.eventType === 'TREATMENT_PRESENTED')
     const firstDecision = decisionHistory.find(d => d.decision !== null)
     const evidenceAt = explicitPresentation && (!firstDecision || explicitPresentation.createdAt < firstDecision.at) ? explicitPresentation.createdAt : firstDecision?.at ?? explicitPresentation?.createdAt ?? null

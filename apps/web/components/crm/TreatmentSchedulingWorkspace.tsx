@@ -110,6 +110,8 @@ export default function TreatmentSchedulingWorkspace({ patientHref, calendarHref
   calendarHref: string
   followUpHref: string
 }) {
+  const [focusedPlan,setFocusedPlan]=useState('')
+  useEffect(()=>{const plan=new URLSearchParams(window.location.search).get('plan');if(plan){setFocusedPlan(plan);setView('all')}},[])
   const [items, setItems] = useState<WorklistItem[]>([])
   const [counts, setCounts] = useState<Record<string, number>>({})
   const [metrics, setMetrics] = useState<Metrics | null>(null)
@@ -159,7 +161,7 @@ export default function TreatmentSchedulingWorkspace({ patientHref, calendarHref
   }, [load])
 
   const activeView = VIEWS.find(v => v.key === view) ?? VIEWS[0]
-  const visible = items.filter(item => !activeView.states.length || (activeView.states as readonly string[]).includes(item.state))
+  const visible = items.filter(item => focusedPlan ? item.id===focusedPlan : !activeView.states.length || (activeView.states as readonly string[]).includes(item.state))
   const countFor = (states: readonly string[]) => states.length ? states.reduce((sum, s) => sum + (counts[s] ?? 0), 0) : items.length
 
   const saveScope = async () => {

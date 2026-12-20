@@ -469,4 +469,43 @@ describe.skipIf(!isolatedUrl)('treatment scheduling with signed staff tokens and
     }
   })
 
+  it('reviews recommendations with current role, exact evidence, and no treatment or appointment mutation',async()=>{
+    const planId=cuid()
+    try{
+      await prisma.treatmentPlan.create({data:{id:planId,patientId,doctorId,serviceId,status:'Planned',patientDecision:'Accepted',followUpAt:new Date(Date.now()-DAY)}})
+      await prisma.treatmentFollowUpEvent.create({data:{treatmentPlanId:planId,actorId:users.get('receptionist')!,eventType:'COORDINATION_UPDATED',previousValues:{patientDecision:null},newValues:{patientDecision:'Accepted'}}})
+      const path='/pipeline/treatment/priority'
+      for(const staff of [null,'accounts','dentist','blockedReceptionist'] as const) expect((await request(staff,path)).status).toBe(staff===null?401:403)
+      const get=async(view='current')=>{
+        const response=await request('receptionist',path+'?view='+view+'&search=Scheduling%20fixture')
+        expect(response.status).toBe(200)
+        return await response.json() as {rows:{id:string;rules:{code:string;fingerprint:string;dismissed:boolean}[]}[]}
+      }
+      const before=await prisma.treatmentPlan.findUniqueOrThrow({where:{id:planId}})
+      const data=await get()
+      const rule=data.rows.find(r=>r.id===planId)!.rules.find(r=>r.code==='ACCEPTED_UNBOOKED')!
+      expect(rule).toBeTruthy()
+      expect(JSON.stringify(data)).not.toContain('0000000000')
+      const reviewPath='/pipeline/treatment/'+planId+'/priority/review'
+      const body={ruleCode:rule.code,fingerprint:rule.fingerprint,action:'DISMISS',reason:'Review with owner'}
+      expect((await request('accounts',reviewPath,'POST',body)).status).toBe(403)
+      expect((await request('admin',reviewPath,'POST',{...body,reason:''})).status).toBe(400)
+      expect((await request('admin',reviewPath,'POST',body)).status).toBe(200)
+      expect((await get('dismissed')).rows.find(r=>r.id===planId)?.rules[0].dismissed).toBe(true)
+      expect((await request('admin',reviewPath,'POST',{...body,action:'RESTORE'})).status).toBe(200)
+      expect((await get()).rows.find(r=>r.id===planId)?.rules.some(r=>r.code===rule.code)).toBe(true)
+      expect(await prisma.treatmentPlan.findUniqueOrThrow({where:{id:planId}})).toEqual(before)
+      expect(await prisma.appointment.count({where:{treatmentPlanId:planId}})).toBe(0)
+      expect((await request('admin',reviewPath,'POST',{...body,action:'USEFUL'})).status).toBe(200)
+      await prisma.treatmentPlan.update({where:{id:planId},data:{clinicalReviewRequired:true}})
+      expect((await request('admin',reviewPath,'POST',body)).status).toBe(409)
+      const held=(await get()).rows.find(r=>r.id===planId)!.rules[0]
+      expect(held.code).toBe('CLINICAL_REVIEW')
+      expect((await request('admin',reviewPath,'POST',{...body,ruleCode:held.code,fingerprint:held.fingerprint})).status).toBe(409)
+      expect(await prisma.treatmentFollowUpEvent.count({where:{treatmentPlanId:planId,eventType:'TREATMENT_PRIORITY_REVIEW'}})).toBe(3)
+    }finally{
+      await prisma.treatmentFollowUpEvent.deleteMany({where:{treatmentPlanId:planId}})
+      await prisma.treatmentPlan.deleteMany({where:{id:planId}})
+    }
+  })
 })

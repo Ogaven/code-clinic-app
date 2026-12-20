@@ -91,6 +91,8 @@ function historyChanges(values: unknown, previous: unknown, staff: { id: string;
 }
 
 export default function TreatmentFollowUpWorkspace({ patientHref, dentistReview = false }: { patientHref: (id: string) => string; dentistReview?: boolean }) {
+  const [focusedPlan,setFocusedPlan]=useState('')
+  useEffect(()=>{const params=new URLSearchParams(window.location.search);const plan=params.get('plan');if(plan){setFocusedPlan(plan);setView(params.get('historical')==='1'?'historical':'all')}},[])
   const [items, setItems] = useState<FollowUpPlan[]>([])
   const [triageItems, setTriageItems] = useState<FollowUpPlan[]>([])
   const [metrics, setMetrics] = useState<{ active: number; assignedWithNextAction: number; assignmentCoveragePct: number | null; overdue: number; unassigned: number; clinicalReviewHeld: number; onTimeCompletionPct: number | null; assessedFollowUps: number; completedOnTime: number } | null>(null)
@@ -184,6 +186,7 @@ export default function TreatmentFollowUpWorkspace({ patientHref, dentistReview 
   const today = kampalaDateKey(new Date())
   const cases = [...items, ...triageItems]
   const filtered = (view === 'triage' || view === 'historical' || view === 'all' ? cases : items).filter(item => {
+    if (focusedPlan) return item.id===focusedPlan
     if ((view === 'historical') !== !!item.historicalReviewRequired) return false
     const hasOwner = coordinators.some(user => user.id === item.coordinatorId)
     if (ownerFilter !== 'all' && (hasOwner ? item.coordinatorId : 'unassigned') !== ownerFilter) return false
@@ -290,6 +293,7 @@ export default function TreatmentFollowUpWorkspace({ patientHref, dentistReview 
             className="flex items-center gap-1 rounded-lg border px-3 py-2 disabled:opacity-50">
             <RefreshCw size={14} /> Refresh
           </button>
+          {!dentistReview&&<Link href={(pipelineHref.startsWith('/receptionist')?'/receptionist':'')+'/crm/treatment-priority'} className="font-semibold text-blue-600 hover:underline">Treatment priorities</Link>}
           <Link href={pipelineHref} className="font-semibold text-blue-600 hover:underline">Open Treatment Pipeline</Link>
         </div>
       </div>
@@ -383,6 +387,7 @@ export default function TreatmentFollowUpWorkspace({ patientHref, dentistReview 
       {error && <div role="alert" className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700">
         {error} <button type="button" onClick={() => void load()} className="ml-2 underline">Retry</button>
       </div>}
+      {focusedPlan&&<div className="rounded-lg border p-2 text-sm">Showing selected procedure. <button className="text-blue-600 underline" onClick={()=>setFocusedPlan('')}>Show all cases</button></div>}
       {loading ? <p className="text-sm text-gray-500">Loading live follow-ups…</p> : !error && filtered.length === 0
         ? <p className="rounded-xl border bg-white p-8 text-sm text-gray-500 dark:bg-white/5">{view === 'triage' ? 'No cases need review for these filters.' : 'No cases match these filters.'}</p>
         : !error && <div className="overflow-x-auto rounded-2xl border border-gray-100 bg-white dark:border-white/10 dark:bg-white/5">
