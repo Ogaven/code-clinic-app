@@ -1,3 +1,5 @@
+import { getTreatmentDraft, getTreatmentDraftMetrics, createTreatmentDraft, reviewTreatmentDraft, sendTreatmentDraft, validateDraftOutcome, DraftError, draftFields } from '../services/treatment-draft.service'
+import { draftResponseOptions } from '../utils/treatment-draft-policy'
 import { reconcileSchedulingTask, schedulingTaskId, schedulingTaskVersion, SCHEDULING_TASK_TYPE } from '../services/treatment-scheduling-task.service'
 import { recordCompletedTreatment } from '../services/record-completed-treatment'
 import { recordedAcceptances, treatmentBookingEligibility, treatmentBookingMetrics, treatmentSchedulingState, treatmentVisitSummary, needsTreatmentScheduling, hasAccountableSchedulingTask, recordedProcedureValue, summarizeTreatmentSchedulingQueue } from '../utils/treatment-booking'
@@ -669,14 +671,52 @@ router.get('/treatment/coordinators', requireAuth, async (req, res) => {
 })
 
 // GET /pipeline/treatment/:id/coordination-history — immutable Stage 1 event log.
+// Stage 4: coordinator-only administrative assistant. Current database role,
+// active state, and permission are checked in addition to the signed token.
+async function currentDraftStaff(user:AuthUser) {
+  if(!['ADMIN','RECEPTIONIST'].includes(user.role)||!canAccessTreatmentCoordination(user))return false
+  const current=await prisma.user.findUnique({where:{id:user.id},select:{role:true,isActive:true,permissions:true}})
+  return !!current?.isActive&&current.role===user.role&&canAccessTreatmentCoordination(current)
+}
+router.get('/treatment/follow-up/draft-metrics', requireAuth, async(req,res)=>{
+  try {
+    if(!await currentDraftStaff(req.user!)){res.status(403).json({error:'Coordinator access required'});return}
+    res.json(await getTreatmentDraftMetrics())
+  }catch{res.status(500).json({error:'Unable to load assistant metrics'})}
+})
+router.get('/treatment/:id/follow-up/draft', requireAuth, async(req,res)=>{
+  try {
+    if(!await currentDraftStaff(req.user!)){res.status(403).json({error:'Coordinator access required'});return}
+    res.json(await getTreatmentDraft(req.params.id))
+  }catch(e){if(e instanceof DraftError){res.status(e.status).json({error:e.message});return}res.status(500).json({error:'Unable to load follow-up draft'})}
+})
+router.post('/treatment/:id/follow-up/draft', requireAuth, async(req,res)=>{
+  try {
+    if(!await currentDraftStaff(req.user!)){res.status(403).json({error:'Coordinator access required'});return}
+    res.status(201).json(await createTreatmentDraft(req.params.id,req.user!.id,req.body??{}))
+  }catch(e){if(e instanceof DraftError){res.status(e.status).json({error:e.message});return}res.status(500).json({error:'Unable to prepare follow-up draft'})}
+})
+router.post('/treatment/:id/follow-up/draft/review', requireAuth, async(req,res)=>{
+  try {
+    if(!await currentDraftStaff(req.user!)){res.status(403).json({error:'Coordinator access required'});return}
+    res.json(await reviewTreatmentDraft(req.params.id,req.user!.id,req.body??{}))
+  }catch(e){if(e instanceof DraftError){res.status(e.status).json({error:e.message});return}res.status(500).json({error:'Unable to review follow-up draft'})}
+})
+router.post('/treatment/:id/follow-up/draft/send', requireAuth, async(req,res)=>{
+  try {
+    if(!await currentDraftStaff(req.user!)){res.status(403).json({error:'Coordinator access required'});return}
+    res.json(await sendTreatmentDraft(req.params.id,req.user!.id,req.body??{}))
+  }catch(e){if(e instanceof DraftError){res.status(e.status).json({error:e.message});return}res.status(500).json({error:'Unable to confirm send; check inbox before retrying'})}
+})
+
 router.get('/treatment/:id/coordination-history', requireAuth, async (req, res) => {
   try {
     if (!canAccessTreatmentCoordination(req.user!)) { res.status(403).json({ error: 'Access denied' }); return }
     const doctorId = await authenticatedDoctorId(prisma, req.user!)
     if (req.user!.role === 'DOCTOR' && !doctorId) { res.status(404).json({ error: 'Doctor record not found' }); return }
-    const plan = await prisma.treatmentPlan.findFirst({ where: { id: req.params.id, ...(doctorId ? { doctorId } : {}) }, select: { id: true } })
+    const plan = await prisma.treatmentPlan.findFirst({ where: { id: req.params.id, ...(doctorId ? { doctorId } : {}) }, select: { id: true, patientId:true } })
     if (!plan) { res.status(404).json({ error: 'Treatment plan not found' }); return }
-    const events = await prisma.treatmentFollowUpEvent.findMany({ where: { treatmentPlanId: plan.id }, orderBy: { createdAt: 'desc' }, take: 100 })
+    const events = (await prisma.treatmentFollowUpEvent.findMany({ where: { treatmentPlanId: plan.id }, orderBy: { createdAt: 'desc' }, take: 100 })).filter(event=>!event.eventType.startsWith('FOLLOW_UP_DRAFT_')||draftFields(event.newValues).patientId===plan.patientId)
     // Staff names for accountability; the event keeps the immutable actor ID.
     const actors = await prisma.user.findMany({
       where: { id: { in: [...new Set(events.map(event => event.actorId))] } },
@@ -955,6 +995,14 @@ router.post('/treatment/:id/follow-up/resolve', requireAuth, async (req, res) =>
       res.status(400).json({ error: 'resolution must be COMPLETED, DISMISSED, or RESCHEDULED' }); return
     }
     if (typeof note !== 'string' || !note.trim() || note.length > 2000) { res.status(400).json({ error: 'An outcome note is required (maximum 2000 characters)' }); return }
+    const draftId=req.body.draftId
+    const draftResponse=req.body.draftResponse
+    if(draftId!==undefined && (typeof draftId!=='string'||!draftResponseOptions.some(v=>v===draftResponse)||!await currentDraftStaff(req.user!))){
+      res.status(400).json({error:'A reviewed draft and a valid staff-recorded contact outcome are required'});return
+    }
+    if(draftId===undefined && draftResponse!==undefined){res.status(400).json({error:'Select a reviewed draft'});return}
+    const clinicalQuestion=draftId!==undefined&&draftResponse==='CLINICAL_QUESTION'
+    if(clinicalQuestion&&resolution==='RESCHEDULED'){res.status(409).json({error:'Refer clinical questions to the dentist before routine follow-up'});return}
     const nextAction = req.body.nextAction
     if (nextAction !== undefined && (typeof nextAction !== 'string' || nextAction.length > 2000)) {
       res.status(400).json({ error: 'Invalid next action (maximum 2000 characters)' }); return
@@ -971,7 +1019,7 @@ router.post('/treatment/:id/follow-up/resolve', requireAuth, async (req, res) =>
     if ('expectedUpdatedAt' in req.body && req.body.expectedUpdatedAt !== plan.updatedAt.toISOString()) {
       res.status(409).json({ error: 'This follow-up changed since you opened the case. Reload and try again.' }); return
     }
-    const updatedNextAction = nextAction === undefined ? plan.nextAction : nextAction.trim() || null
+    const updatedNextAction = clinicalQuestion ? 'Dentist review required: '+(typeof nextAction==='string'?nextAction.trim().slice(0,1900):'Review patient question') : nextAction === undefined ? plan.nextAction : nextAction.trim() || null
     // An undecided patient must leave every follow-up outcome with either a
     // documented next action or a documented dentist clinical hold.
     if (plan.patientDecision === 'Undecided' && !updatedNextAction && !plan.clinicalReviewRequired) {
@@ -1014,6 +1062,10 @@ router.post('/treatment/:id/follow-up/resolve', requireAuth, async (req, res) =>
     const updatedNote = stamp
 
     await prisma.$transaction(async tx => {
+      if(draftId!==undefined){
+        await tx.$queryRaw`SELECT id FROM treatment_plans WHERE id = ${plan.id} FOR UPDATE`
+        await validateDraftOutcome(tx,plan.id,draftId)
+      }
       // Optimistic concurrency: a follow-up must not be resolved twice against
       // the same scheduled date. The event is committed only with the update.
       const changed = await tx.treatmentPlan.updateMany({
@@ -1023,7 +1075,7 @@ router.post('/treatment/:id/follow-up/resolve', requireAuth, async (req, res) =>
           status: plan.status, patientDecision: plan.patientDecision,
           clinicalReviewRequired: plan.clinicalReviewRequired,
         },
-        data: { followUpAt: newFollowUpAt, followUpNote: updatedNote, ...(nextAction !== undefined ? { nextAction: updatedNextAction } : {}) },
+        data: { followUpAt: newFollowUpAt, followUpNote: updatedNote, ...(nextAction !== undefined || clinicalQuestion ? { nextAction: updatedNextAction } : {}), ...(clinicalQuestion?{clinicalReviewRequired:true}:{}) },
       })
       if (changed.count !== 1) throw new Error('FOLLOW_UP_CHANGED')
       await tx.treatmentFollowUpEvent.create({ data: {
@@ -1036,7 +1088,7 @@ router.post('/treatment/:id/follow-up/resolve', requireAuth, async (req, res) =>
           nextAction: plan.nextAction,
           updatedAt: plan.updatedAt?.toISOString() ?? null,
         },
-        newValues: { followUpAt: newFollowUpAt?.toISOString() ?? null, followUpNote: updatedNote, nextAction: updatedNextAction }, outcome: note.trim(),
+        newValues: { followUpAt: newFollowUpAt?.toISOString() ?? null, followUpNote: updatedNote, nextAction: updatedNextAction, ...(draftId!==undefined?{draftId,draftResponse,patientId:plan.patientId}:{}), ...(clinicalQuestion?{clinicalReviewRequired:true}:{}) }, outcome: note.trim(),
       } })
     })
 
@@ -1055,8 +1107,15 @@ router.post('/treatment/:id/follow-up/resolve', requireAuth, async (req, res) =>
       console.error('[Pipeline] follow-up committed but patient activity timeline failed:', activityError)
     }
 
+    if(clinicalQuestion&&plan.doctorId){
+      try {
+        const doctor=await prisma.doctor.findUnique({where:{id:plan.doctorId},select:{userId:true,isActive:true}})
+        if(doctor?.isActive)await notifyUsers({userIds:[doctor.userId],type:'SYSTEM',title:'Clinical review requested',body:'A treatment follow-up requires your clinical review.',href:'/doctor/patients/'+plan.patientId,category:'treatment.clinical_review'})
+      }catch{/* The durable clinical hold and follow-up event are already committed. */}
+    }
     res.json({ id: plan.id, resolution, followUpAt: newFollowUpAt })
   } catch (e) {
+    if(e instanceof DraftError){res.status(e.status).json({error:e.message});return}
     if (e instanceof Error && e.message === 'FOLLOW_UP_CHANGED') { res.status(409).json({ error: 'Follow-up was changed by another staff member; reload and try again' }); return }
     console.error('[Pipeline] follow-up resolve error:', e)
     res.status(500).json({ error: 'Failed to resolve follow-up' })

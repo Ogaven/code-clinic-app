@@ -80,7 +80,7 @@ async function main() {
   let n = 0
   for (const [key, firstName, lastName, category, doctor, plan] of cases) {
     const id = demoUuid('patient-' + key)
-    await prisma.patient.upsert({ where: { id }, update: {}, create: { id, firstName, lastName: lastName + ' (Demo)', phone: '+25670099' + String(++n).padStart(4, '0') } })
+    await prisma.patient.upsert({ where: { id }, update: {}, create: { id, firstName, lastName: lastName + ' (Demo)', dob:new Date('1985-01-01'), phone: '+25670099' + String(++n).padStart(4, '0') } })
     // cuid-shaped like real plan ids (the booking API validates treatmentPlanId as a cuid).
     const planId = 'cdemoplan' + key.replace(/-/g, '_')
     if (await prisma.treatmentPlan.findUnique({ where: { id: planId } })) continue

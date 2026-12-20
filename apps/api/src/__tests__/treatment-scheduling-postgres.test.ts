@@ -395,4 +395,78 @@ describe.skipIf(!isolatedUrl)('treatment scheduling with signed staff tokens and
     // Patient details stay in the response body for staff, not in logs.
     expect(own.plans.every(p => typeof p.patient.firstName === 'string')).toBe(true)
   })
+  it('prepares, edits, approves, sends only on explicit staff action, and records a linked draft outcome with current consent and identity', async () => {
+    const pid=randomUUID(), planId=cuid()
+    const phone='+2567'+Array.from(randomUUID().replace(/-/g,'').slice(0,8)).map(c=>parseInt(c,16)%10).join('')
+    const consent=(status:string)=>prisma.consentLog.create({data:{patientId:pid,channel:'WHATSAPP',status,source:'PATIENT_REQUEST'}})
+    let conversationId:string|null=null
+    let sharedId:string|null=null
+    try {
+      await prisma.patient.create({data:{id:pid,firstName:'Draft',lastName:'Synthetic',phone,dob:new Date('1985-01-01')}})
+      await prisma.treatmentPlan.create({data:{id:planId,patientId:pid,doctorId,serviceId,status:'Planned',patientDecision:'Undecided',followUpAt:new Date(Date.now()-3600000),coordinatorId:users.get('receptionist')!,nextAction:'Discuss next step'}})
+      const path='/pipeline/treatment/'+planId+'/follow-up/draft'
+      const version=()=>prisma.treatmentPlan.findUniqueOrThrow({where:{id:planId},select:{updatedAt:true}}).then(p=>p.updatedAt.toISOString())
+      const body=async()=>({channel:'WHATSAPP',expectedUpdatedAt:await version(),useAi:false})
+      expect((await request('accounts',path)).status).toBe(403)
+      expect((await request('blockedReceptionist',path)).status).toBe(403)
+      expect((await request('dentist',path)).status).toBe(403)
+      expect((await request('receptionist',path,'POST',await body())).status).toBe(409)
+      await consent('OPT_IN')
+      sharedId=randomUUID()
+      await prisma.patient.create({data:{id:sharedId,firstName:'Shared',lastName:'Synthetic',phone,dob:new Date('1980-01-01')}})
+      expect((await request('receptionist',path,'POST',await body())).status).toBe(409)
+      await prisma.patient.delete({where:{id:sharedId}});sharedId=null
+      const conv=await prisma.aiConversation.create({data:{patientId:pid,channel:'WHATSAPP',phoneNumber:phone,agentEnabled:false,status:'HUMAN_TAKEOVER'}})
+      conversationId=conv.id
+      await prisma.aiMessage.create({data:{conversationId:conv.id,role:'USER',content:'Please contact me',wamid:'wamid.synthetic.'+randomUUID()}})
+      const created=await request('receptionist',path,'POST',await body())
+      expect(created.status).toBe(201)
+      const draft=await created.json() as {id:string}
+      const view=await (await request('receptionist',path)).json() as {draft:{text:string;state:string};sendBlock:string|null}
+      expect(view.draft.text).toContain('Hello Draft')
+      expect(view.draft.state).toBe('DRAFT')
+      expect(view.sendBlock).toBeNull()
+      expect((await request('receptionist',path+'/send','POST',{draftId:draft.id,expectedUpdatedAt:await version(),confirmed:true})).status).toBe(409)
+      const approve=async()=>request('receptionist',path+'/review','POST',{draftId:draft.id,expectedUpdatedAt:await version(),decision:'APPROVE',text:'Hello Draft, this is the clinic team. May we discuss your next steps?',confirmed:true})
+      await consent('OPT_OUT')
+      expect((await approve()).status).toBe(409)
+      await consent('OPT_IN')
+      expect((await approve()).status).toBe(200)
+      const send=async()=>request('receptionist',path+'/send','POST',{draftId:draft.id,expectedUpdatedAt:await version(),confirmed:true})
+      await consent('OPT_OUT')
+      expect((await send()).status).toBe(409)
+      await consent('OPT_IN')
+      const {sendWhatsAppMessage}=await import('../ai-suite/whatsapp/whatsapp.service')
+      const mocked=vi.mocked(sendWhatsAppMessage)
+      mocked.mockClear()
+      mocked.mockResolvedValueOnce('wamid.synthetic.accepted')
+      expect((await send()).status).toBe(200)
+      expect((await send()).status).toBe(409)
+      expect(mocked).toHaveBeenCalledTimes(1)
+      const sent=await (await request('receptionist',path)).json() as {draft:{state:string}}
+      expect(sent.draft.state).toBe('ACCEPTED_BY_PROVIDER')
+      const outcome=await request('receptionist','/pipeline/treatment/'+planId+'/follow-up/resolve','POST',{draftId:draft.id,draftResponse:'CLINICAL_QUESTION',resolution:'COMPLETED',note:'Patient asked for dentist review',nextAction:'Dentist to review question',expectedUpdatedAt:await version()})
+      expect(outcome.status).toBe(200)
+      expect(await prisma.treatmentPlan.findUnique({where:{id:planId},select:{clinicalReviewRequired:true,patientDecision:true,status:true}})).toMatchObject({clinicalReviewRequired:true,patientDecision:'Undecided',status:'Planned'})
+      const ev=await prisma.treatmentFollowUpEvent.findMany({where:{treatmentPlanId:planId},orderBy:{createdAt:'asc'}})
+      expect(ev.map(e=>e.eventType)).toEqual(expect.arrayContaining(['FOLLOW_UP_DRAFT_CREATED','FOLLOW_UP_DRAFT_APPROVED','FOLLOW_UP_DRAFT_SEND_STARTED','FOLLOW_UP_DRAFT_SEND_ACCEPTED','FOLLOW_UP_COMPLETED']))
+      expect(ev.find(e=>e.eventType==='FOLLOW_UP_COMPLETED')?.newValues).toMatchObject({draftId:draft.id,draftResponse:'CLINICAL_QUESTION'})
+      expect((await request('receptionist',path,'POST',await body())).status).toBe(409)
+      const measured=await request('receptionist','/pipeline/treatment/follow-up/draft-metrics')
+      expect(measured.status).toBe(200)
+      const metrics=await measured.json() as {approved:number;providerAccepted:number;outcomes:number;responses:number}
+      expect(metrics.approved).toBeGreaterThanOrEqual(1)
+      expect(metrics.providerAccepted).toBeGreaterThanOrEqual(1)
+      expect(metrics.outcomes).toBeGreaterThanOrEqual(1)
+      expect(metrics.responses).toBeGreaterThanOrEqual(1)
+    } finally {
+      await prisma.treatmentFollowUpEvent.deleteMany({where:{treatmentPlanId:planId}})
+      await prisma.treatmentPlan.deleteMany({where:{id:planId}})
+      if(conversationId){await prisma.aiMessage.deleteMany({where:{conversationId}});await prisma.aiConversation.deleteMany({where:{id:conversationId}})}
+      await prisma.consentLog.deleteMany({where:{patientId:pid}})
+      await prisma.patientActivity.deleteMany({where:{patientId:pid}})
+      await prisma.patient.deleteMany({where:{id:{in:[pid,...(sharedId?[sharedId]:[])]}}})
+    }
+  })
+
 })
