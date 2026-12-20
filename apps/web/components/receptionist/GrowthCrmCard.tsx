@@ -63,7 +63,7 @@ export default function GrowthCrmCard({ basePath = '/receptionist/leads' }: { ba
     ['Jobs / spam', e?.excluded, 'SPAM_JOBS', '#fda4af'],
   ] as const
   return (
-    <section aria-label="Patient enquiries and growth" className="min-w-0 self-start rounded-2xl p-3.5 text-white shadow-sm space-y-2.5" style={{ background: 'linear-gradient(135deg,#0c1e50,#1A237E 52%,#145e8d)' }}>
+    <section aria-label="Patient enquiries and growth" className="w-full min-w-0 rounded-2xl p-3.5 text-white shadow-sm space-y-2.5" style={{ background: 'linear-gradient(135deg,#0c1e50,#1A237E 52%,#145e8d)' }}>
       <div className="flex items-center justify-between gap-2">
         <h2 style={{ color: '#fff' }} className="min-w-0 text-sm font-bold leading-tight">Patient enquiries &amp; growth</h2>
         <Link href={basePath} className="flex items-center gap-1 text-[11px] text-white font-semibold shrink-0 hover:underline">Pipeline <ArrowUpRight size={12}/></Link>
