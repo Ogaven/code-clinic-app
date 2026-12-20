@@ -166,22 +166,7 @@ router.get('/conversations', adminAndReceptionist, async (req, res) => {
           // shown to the customer and are not a reply from anyone, so they
           // must never surface as lastMessage / drive "who replied last"
           // classification on the frontend — same rule already applied in
-          // Read-only communication performance, scoped to the authenticated clinic/doctor.
-router.get('/reception-performance', requireAuth, async (req, res) => {
-  if (!['ADMIN', 'RECEPTIONIST', 'DOCTOR'].includes(req.user!.role)) return res.status(403).json({ error: 'Access denied' })
-  let dates
-  try { dates = enquiryDateRange(req.query.dateFrom, req.query.dateTo) }
-  catch { return res.status(400).json({ error: 'Invalid date range' }) }
-  try {
-    const doctorId = await authenticatedDoctorId(prisma, req.user!)
-    if (req.user!.role === 'DOCTOR' && !doctorId) return res.status(404).json({ error: 'Doctor record not found' })
-    res.json(await receptionPerformance(dates, doctorId || undefined))
-  } catch {
-    res.status(500).json({ error: 'Could not load reception performance' })
-  }
-})
-
-// GET /ai-suite/snapshot below.
+          // GET /ai-suite/snapshot below.
           where: { role: { in: ['USER', 'AGENT'] } },
           orderBy: { createdAt: 'desc' },
           take: 2,
@@ -828,6 +813,21 @@ router.post('/conversations/:conversationId/send', adminAndReceptionist, async (
   } catch (err: any) {
     console.error('[Takeover] send error:', err.message)
     res.status(500).json({ error: 'Failed to send message' })
+  }
+})
+
+// Read-only communication performance, scoped to the authenticated clinic/doctor.
+router.get('/reception-performance', requireAuth, async (req, res) => {
+  if (!['ADMIN', 'RECEPTIONIST', 'DOCTOR'].includes(req.user!.role)) return res.status(403).json({ error: 'Access denied' })
+  let dates
+  try { dates = enquiryDateRange(req.query.dateFrom, req.query.dateTo) }
+  catch { return res.status(400).json({ error: 'Invalid date range' }) }
+  try {
+    const doctorId = await authenticatedDoctorId(prisma, req.user!)
+    if (req.user!.role === 'DOCTOR' && !doctorId) return res.status(404).json({ error: 'Doctor record not found' })
+    res.json(await receptionPerformance(dates, doctorId || undefined))
+  } catch {
+    res.status(500).json({ error: 'Could not load reception performance' })
   }
 })
 
