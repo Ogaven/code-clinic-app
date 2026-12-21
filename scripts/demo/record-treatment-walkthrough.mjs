@@ -20,18 +20,38 @@ const kampalaDate = days => new Date(Date.now() + 3 * 3600e3 + days * 864e5).toI
 
 const browser = await chromium.launch()
 const savedSessions=new Map()
+// The application enforces 10 logins / 15 minutes and 200 requests / minute.
+// Reuse each authenticated role's isolated browser state instead of logging in
+// repeatedly and pace synthetic role switches within the real server limit.
+const apiRequests=[]
+const watchRequests=ctx=>ctx.on('request',r=>{if(new URL(r.url()).pathname.startsWith('/api-proxy/'))apiRequests.push(Date.now())})
+async function pace(){
+ const now=Date.now()
+ while(apiRequests.length&&apiRequests[0]<now-60000)apiRequests.shift()
+ if(apiRequests.length>=120){
+  const delay=Math.max(1000,61000-(now-apiRequests[0]))
+  console.log('Pacing synthetic role transition to respect the server request limit')
+  await new Promise(resolve=>setTimeout(resolve,delay))
+ }
+}
 async function as(role, landing, title, fn) {
+  await pace()
+  const session=savedSessions.get(role)
   const ctx = await browser.newContext({
+    ...(session?{storageState:session}:{}),
     viewport: { width: 1440, height: 900 }, timezoneId: 'Africa/Kampala', acceptDownloads: true,
     recordVideo: { dir: path.join(out, 'videos', role), size: { width: 1440, height: 900 } },
   })
   // Third-party hosts (fonts, push SDK) are not needed and are blocked.
   await ctx.route(u => !['localhost', '127.0.0.1'].includes(new URL(u).hostname), r => r.abort())
+  watchRequests(ctx)
   const page = await ctx.newPage()
-  await page.goto(WEB + '/login')
-  await page.fill('input[type=email]', `demo.${role}@codeclinic-demo.invalid`)
-  await page.fill('input[placeholder="••••••••"]', PASSWORD)
-  await Promise.all([page.waitForURL(u => !u.pathname.startsWith('/login'), { timeout: 30000 }), page.click('button[type=submit]')])
+  if(!session){
+    await page.goto(WEB + '/login',{waitUntil:'domcontentloaded'})
+    await page.fill('input[type=email]', `demo.${role}@codeclinic-demo.invalid`)
+    await page.fill('input[placeholder="••••••••"]', PASSWORD)
+    await Promise.all([page.waitForURL(u => !u.pathname.startsWith('/login'), { timeout: 30000,waitUntil:'domcontentloaded' }), page.click('button[type=submit]')])
+  }
   // The app polls notifications in the background: wait for the document,
   // then let each role's specific locators verify readiness.
   await page.goto(WEB + landing, { waitUntil: 'domcontentloaded' })
@@ -405,8 +425,10 @@ await as('admin','/reports/treatment-conversion?period=all','Treatment conversio
 
 })
 async function reuse(role,landing,fn){
+ await pace()
  const ctx=await browser.newContext({viewport:{width:1440,height:900},timezoneId:'Africa/Kampala',storageState:savedSessions.get(role),recordVideo:{dir:path.join(out,'videos',role),size:{width:1440,height:900}}})
  await ctx.route(u=>!['localhost','127.0.0.1'].includes(new URL(u).hostname),r=>r.abort())
+ watchRequests(ctx)
  const page=await ctx.newPage()
  try{await page.goto(WEB+landing,{waitUntil:'domcontentloaded'});await fn(page,async label=>page.screenshot({path:path.join(out, String(++shot).padStart(2,'0')+'-'+role+'-'+label+'.png')}))}finally{await ctx.close()}
 }
