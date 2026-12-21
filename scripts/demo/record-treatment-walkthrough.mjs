@@ -367,7 +367,7 @@ await as('admin','/reports/treatment-conversion?period=all','Treatment conversio
     const h={Authorization:'Bearer '+localStorage.getItem('cc_token'),'Content-Type':'application/json'}
     const call=async(url,method='GET',body)=>{const r=await fetch('/api-proxy'+url,{method,headers:h,...(body?{body:JSON.stringify(body)}:{})});const d=await r.json();if(!r.ok)throw Error(JSON.stringify(d));return d}
     const list=await call('/pipeline/treatment/scheduling?days=all')
-    const item=list.plans.find(p=>p.patient.lastName==='Atim')
+    const item=list.plans.find(p=>p.patient.lastName==='Atim (Demo)')
     if(!item?.nextVisit)throw Error('Synthetic case missing')
     await call('/scheduling/appointments/'+item.nextVisit.id,'PATCH',{status:'CANCELLED',notify:false})
     const day=new Date(Date.now()+65*86400000+3*3600000).toISOString().slice(0,10)
