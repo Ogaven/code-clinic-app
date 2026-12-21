@@ -508,4 +508,57 @@ describe.skipIf(!isolatedUrl)('treatment scheduling with signed staff tokens and
       await prisma.treatmentPlan.deleteMany({where:{id:planId}})
     }
   })
+  it('validates clinician readiness, exact resources and full duration, preserves reservations across concurrent and legacy bookings',async()=>{
+    const planId=cuid(),day=new Date(Date.now()+80*DAY).toISOString().slice(0,10),dow=new Date(day).getUTCDay()
+    const path='/scheduling/intelligent',readiness=path+'/'+planId+'/readiness',recommendations=path+'/'+planId+'/recommendations?'+new URLSearchParams({startDate:day,endDate:day,earliestTime:'09:00',latestTime:'12:00'})
+    const pref={startDate:day,endDate:day,earliestTime:'09:00',latestTime:'12:00'},startAt=new Date(day+'T08:00:00+03:00').toISOString(),endAt=new Date(day+'T17:00:00+03:00').toISOString()
+    const prior=await prisma.workingHours.findUnique({where:{dayOfWeek:dow}})
+    try {
+      await prisma.workingHours.upsert({where:{dayOfWeek:dow},create:{dayOfWeek:dow,isOpen:true,openTime:'08:00',closeTime:'17:00',breaks:[]},update:{isOpen:true,openTime:'08:00',closeTime:'17:00',breaks:[]}})
+      await prisma.doctorSchedule.create({data:{doctorId,dayOfWeek:dow,isOpen:true,openTime:'08:00',closeTime:'17:00',breaks:[],slots:[]}})
+      await prisma.treatmentPlan.create({data:{id:planId,patientId,doctorId,serviceId,status:'Planned',patientDecision:'Accepted',followUpAt:new Date(Date.now()+DAY)}})
+      await prisma.treatmentFollowUpEvent.create({data:{treatmentPlanId:planId,actorId:users.get('receptionist')!,eventType:'COORDINATION_UPDATED',previousValues:{patientDecision:null},newValues:{patientDecision:'Accepted'}}})
+      const config={resources:['CHAIR','EQUIPMENT','ASSISTANT'].map((kind,i)=>({id:'pilot-'+i,name:'Synthetic '+kind,kind,windows:[{startAt,endAt}]})),profiles:[{serviceId,qualifiedDoctorIds:[doctorId],chairIds:['pilot-0'],equipmentIds:['pilot-1'],assistantIds:['pilot-2'],minimumDurationMins:90}]}
+      expect((await request('receptionist',path+'/config','PUT',{expectedVersion:null,config})).status).toBe(403)
+      expect((await request('admin',path+'/config','PUT',{expectedVersion:null,config})).status).toBe(200)
+      expect((await request('blockedReceptionist',readiness)).status).toBe(403)
+      expect((await request('otherDentist',readiness)).status).toBe(404)
+      expect((await request('receptionist',recommendations)).status).toBe(409)
+      const check=await (await request('dentist',readiness)).json() as {planVersion:string;visitEvidence:string}
+      const clinical={expectedPlanVersion:check.planVersion,visitEvidence:check.visitEvidence,durationMins:90,labStatus:'PENDING',sequenceStatus:'CLEARED',earliestDate:day,reason:'Synthetic clinical review'}
+      expect((await request('receptionist',readiness,'POST',clinical)).status).toBe(403)
+      expect((await request('dentist',readiness,'POST',{...clinical,durationMins:60})).status).toBe(400)
+      expect((await request('dentist',readiness,'POST',clinical)).status).toBe(200)
+      expect((await request('receptionist',recommendations)).status).toBe(409)
+      expect((await request('dentist',readiness,'POST',{...clinical,labStatus:'READY'})).status).toBe(200)
+      const suggested=await request('receptionist',recommendations)
+      expect(suggested.status).toBe(200)
+      const data=await suggested.json() as {slots:{startAt:string;endAt:string;resourceIds:string[]}[];planVersion:string;configVersion:string;readinessId:string}
+      const slot=data.slots[0]
+      expect(slot.resourceIds).toEqual(['pilot-0','pilot-1','pilot-2'])
+      const payload={patientId,doctorId,serviceId,treatmentPlanId:planId,treatmentCoordination:true,notify:false,startAt:slot.startAt,endAt:slot.endAt}
+      expect((await request('receptionist','/scheduling/appointments','POST',payload)).status).toBe(409)
+      const intelligent={resourceIds:slot.resourceIds,planVersion:data.planVersion,configVersion:data.configVersion,readinessId:data.readinessId,preference:pref,confirmed:true}
+      expect((await request('receptionist','/scheduling/appointments','POST',{...payload,endAt:new Date(Date.parse(slot.startAt)+60*60000).toISOString(),intelligent})).status).toBe(409)
+      const responses=await Promise.all([request('receptionist','/scheduling/appointments','POST',{...payload,intelligent}),request('admin','/scheduling/appointments','POST',{...payload,intelligent})])
+      expect(responses.map(r=>r.status).sort()).toEqual([201,409])
+      const booked=await prisma.appointment.findFirstOrThrow({where:{treatmentPlanId:planId}})
+      expect(booked.schedulingResourceIds).toEqual(slot.resourceIds)
+      await expect(prisma.appointment.create({data:{patientId,doctorId:otherDoctorId,serviceId,startAt:booked.startAt,endAt:booked.endAt}})).rejects.toThrow(/STAGE6_RESOURCE_CONFLICT/)
+      expect((await request('admin','/scheduling/appointments/'+booked.id,'PATCH',{startAt:new Date(+booked.startAt+15*60000).toISOString(),endAt:new Date(+booked.endAt+15*60000).toISOString(),notify:false})).status).toBe(409)
+      const metrics=await (await request('admin',path+'/capacity?'+new URLSearchParams(pref))).json() as {bookedChairMinutes:number;actualProductiveMinutes:number|null}
+      expect(metrics.bookedChairMinutes).toBe(90)
+      expect(metrics.actualProductiveMinutes).toBeNull()
+      expect(await prisma.treatmentPlan.findUnique({where:{id:planId},select:{status:true,patientDecision:true}})).toMatchObject({status:'Planned',patientDecision:'Accepted'})
+    }finally{
+      await prisma.task.deleteMany({where:{id:schedulingTaskId(planId)}})
+      await prisma.appointment.deleteMany({where:{treatmentPlanId:planId}})
+      await prisma.treatmentFollowUpEvent.deleteMany({where:{treatmentPlanId:planId}})
+      await prisma.treatmentPlan.deleteMany({where:{id:planId}})
+      await prisma.appSetting.deleteMany({where:{key:'treatment_intelligent_scheduling_v1'}})
+      await prisma.doctorSchedule.deleteMany({where:{doctorId,dayOfWeek:dow}})
+      if(prior)await prisma.workingHours.update({where:{dayOfWeek:dow},data:{isOpen:prior.isOpen,openTime:prior.openTime,closeTime:prior.closeTime,breaks:prior.breaks as import('@prisma/client').Prisma.InputJsonValue}})
+      else await prisma.workingHours.deleteMany({where:{dayOfWeek:dow}})
+    }
+  })
 })

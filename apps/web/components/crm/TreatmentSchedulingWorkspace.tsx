@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import Link from 'next/link'
 import { CalendarCheck, CalendarPlus, RefreshCw } from 'lucide-react'
+import { IntelligentTreatmentPanel, IntelligentSchedulingSettings } from './IntelligentTreatmentScheduling'
 import BookingDrawer, { type TreatmentBookingContext } from '@/components/scheduling/BookingDrawer'
 
 // Priority 2 — Acceptance to Booking. Accepted procedures that still need a
@@ -125,6 +126,8 @@ export default function TreatmentSchedulingWorkspace({ patientHref, calendarHref
   const [view, setView] = useState<ViewKey>('to-book')
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
+  const [smart,setSmart]=useState<WorklistItem|null>(null)
+  const [pilotSettings,setPilotSettings]=useState(false)
   const [booking, setBooking] = useState<WorklistItem | null>(null)
   const [clarifying, setClarifying] = useState<WorklistItem | null>(null)
   const [scopeDecision, setScopeDecision] = useState<'Accepted' | 'Declined'>('Accepted')
@@ -255,6 +258,7 @@ export default function TreatmentSchedulingWorkspace({ patientHref, calendarHref
           </p>
         </div>
         <div className="flex items-center gap-2">
+          {calendarHref==='/scheduling'&&<button className="rounded-lg border px-3 py-2 text-sm font-semibold" onClick={()=>setPilotSettings(true)}>Pilot settings</button>}
           <Link href={calendarHref} className="rounded-lg border border-gray-200 px-3 py-2 text-sm font-semibold text-gray-700 hover:bg-gray-50 dark:border-white/10 dark:text-gray-200 dark:hover:bg-white/5">Open calendar</Link>
           <button onClick={load} className="flex items-center gap-1.5 rounded-lg border border-gray-200 px-3 py-2 text-sm font-semibold text-gray-700 hover:bg-gray-50 dark:border-white/10 dark:text-gray-200 dark:hover:bg-white/5">
             <RefreshCw size={14} className={loading ? 'animate-spin' : ''} /> Refresh
@@ -435,9 +439,9 @@ export default function TreatmentSchedulingWorkspace({ patientHref, calendarHref
                 </td>
                 <td className="px-4 py-3 text-right">
                   {(item.state === 'ready-to-book' || item.state === 'next-visit') && (
-                    <button onClick={() => setBooking(item)} className="inline-flex items-center gap-1.5 rounded-lg bg-clinic-navy px-3 py-1.5 text-xs font-semibold text-white hover:opacity-90 dark:bg-blue-600">
+                    <div className="flex flex-col items-end gap-1"><button onClick={()=>setSmart(item)} className="rounded-lg border border-blue-300 px-3 py-1.5 text-xs font-semibold text-blue-700 dark:text-blue-300">Intelligent scheduling</button><button onClick={() => setBooking(item)} className="inline-flex items-center gap-1.5 rounded-lg bg-clinic-navy px-3 py-1.5 text-xs font-semibold text-white hover:opacity-90 dark:bg-blue-600">
                       <CalendarPlus size={13} /> {item.state === 'next-visit' ? 'Book next visit' : 'Book visit'}
-                    </button>
+                    </button></div>
                   )}
                   {(item.state === 'scheduled' || item.state === 'outcome-pending') && (
                     <div className="flex flex-col items-end gap-1">
@@ -459,6 +463,8 @@ export default function TreatmentSchedulingWorkspace({ patientHref, calendarHref
         </table>
       </div>
 
+      {smart&&<IntelligentTreatmentPanel item={smart} onClose={()=>setSmart(null)} onBooked={()=>{setSmart(null);load()}}/>}
+      {pilotSettings&&<IntelligentSchedulingSettings onClose={()=>setPilotSettings(false)}/>}
       <BookingDrawer
         open={!!booking}
         onClose={() => setBooking(null)}

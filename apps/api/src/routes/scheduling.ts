@@ -1,3 +1,5 @@
+import { confirmationSchema } from '../utils/intelligent-treatment-scheduling'
+import { getPilotSettings,savePilotSettings,getIntelligentReadiness,recordIntelligentReadiness,recommendIntelligentSlots,validateIntelligentBooking,lockIntelligentSchedule,readPilotConfig,pilotCapacity,IntelligentSchedulingError,isStage6GuardError } from '../services/intelligent-treatment-scheduling.service'
 import { reconcileSchedulingTask } from '../services/treatment-scheduling-task.service'
 import { patientPhoneCandidates, samePatientName } from '../utils/patient-integrity'
 import { treatmentBookingEligibility, treatmentVisitSummary } from '../utils/treatment-booking'
@@ -312,9 +314,36 @@ const createApptSchema = z.object({
   additionalVisit: z.boolean().optional(),       // treatment mode only: staff confirm another visit in the sequence
   notify:    z.boolean().optional(),             // staff toggle — defaults to true (send) when omitted
   allowOverlap: z.boolean().optional(),          // explicit staff override, e.g. an emergency walk-in
+  intelligent: confirmationSchema.optional(),
+})
+
+function intelligentFailure(res:import('express').Response,error:unknown):boolean{
+  if(error instanceof IntelligentSchedulingError){res.status(error.status).json({code:'INTELLIGENT_SCHEDULING',error:error.message});return true}
+  if(isStage6GuardError(error)){res.status(409).json({code:'STAGE6_RESOURCE_CONFLICT',error:'This appointment conflicts with a verified resource reservation, or is already allocated. Cancel and rebook a verified slot if needed.'});return true}
+  return false
+}
+router.get('/intelligent/config',requireAuth,async(req,res)=>{
+ try{res.setHeader('Cache-Control','no-store');res.json(await getPilotSettings(req.user!))}catch(e){if(!intelligentFailure(res,e))res.status(500).json({error:'Unable to load pilot configuration'})}
+})
+router.put('/intelligent/config',requireAuth,async(req,res)=>{
+ try{const saved=await savePilotSettings(req.user!,req.body);await logAudit({userId:req.user!.id,actionType:'UPDATE',entityType:'SCHEDULING_CONFIG',entityId:'treatment_intelligent_scheduling_v1',entityName:'Intelligent scheduling configuration',req});res.json(saved)}catch(e){if(!intelligentFailure(res,e))res.status(500).json({error:'Unable to save pilot configuration'})}
+})
+router.get('/intelligent/capacity',requireAuth,async(req,res)=>{
+ try{res.setHeader('Cache-Control','no-store');res.json(await pilotCapacity(req.user!,req.query))}catch(e){if(!intelligentFailure(res,e))res.status(500).json({error:'Unable to load configured chair capacity'})}
+})
+router.get('/intelligent/:planId/readiness',requireAuth,async(req,res)=>{
+ try{res.setHeader('Cache-Control','no-store');res.json(await getIntelligentReadiness(req.user!,req.params.planId))}catch(e){if(!intelligentFailure(res,e))res.status(500).json({error:'Unable to load clinical readiness'})}
+})
+router.post('/intelligent/:planId/readiness',requireAuth,async(req,res)=>{
+ try{res.json(await recordIntelligentReadiness(req.user!,req.params.planId,req.body))}catch(e){if(!intelligentFailure(res,e))res.status(500).json({error:'Unable to record clinical readiness'})}
+})
+router.get('/intelligent/:planId/recommendations',requireAuth,async(req,res)=>{
+ try{res.setHeader('Cache-Control','no-store');res.json(await recommendIntelligentSlots(req.user!,req.params.planId,req.query))}catch(e){if(!intelligentFailure(res,e))res.status(500).json({error:'Unable to recommend available slots'})}
 })
 
 router.post('/appointments', requireAuth, clinicalStaff, validate(createApptSchema), auditLog('appointments'), async (req, res) => {
+  try {
+  if(req.body.intelligent && req.body.treatmentCoordination !== true){res.status(400).json({error:'Verified slots require treatment coordination'});return}
   const { patientId, serviceId, startAt, endAt: endAtStr, notes, notify, treatmentPlanId } = req.body
   let { doctorId } = req.body
   if (req.user!.role === 'DOCTOR') {
@@ -407,13 +436,16 @@ router.post('/appointments', requireAuth, clinicalStaff, validate(createApptSche
       if ((visits.upcoming.length || visits.unrecordedCount) && req.body.additionalVisit !== true) {
         return { error: 'TREATMENT_ALREADY_SCHEDULED' as const, upcoming: visits.upcoming.length, unrecorded: visits.unrecordedCount }
       }
-      const booked = await tx.appointment.create(createArgs)
+      await lockIntelligentSchedule(tx)
+      const allocation=await validateIntelligentBooking(tx,req.user!,{planId:plan.id,patientId,doctorId,serviceId,start,end,confirmation:req.body.intelligent,allowOverlap:req.body.allowOverlap,additionalVisit:req.body.additionalVisit})
+      const booked = await tx.appointment.create({...createArgs,data:{...createArgs.data,...(allocation??{})}})
       await tx.treatmentFollowUpEvent.create({ data: {
         treatmentPlanId: plan.id, actorId: req.user!.id, eventType: 'TREATMENT_APPOINTMENT_BOOKED',
         newValues: {
           appointmentId: booked.id, startAt: start.toISOString(), endAt: end.toISOString(), doctorId, serviceId,
           visitNumber: visits.attendedCount + visits.upcoming.length + visits.unrecordedCount + 1,
           additionalVisit: req.body.additionalVisit === true,
+          ...(allocation ? {intelligentAllocation: allocation.schedulingResourceIds, ...allocation.schedulingEvidence} : {}),
         },
       } })
       await reconcileSchedulingTask(tx, plan.id, req.user!.id)
@@ -445,6 +477,9 @@ router.post('/appointments', requireAuth, clinicalStaff, validate(createApptSche
         select: { id: true },
       })
       if (conflict) return { error: 'TREATMENT_DUPLICATE_SLOT' as const }
+      await lockIntelligentSchedule(tx)
+      const {config}=await readPilotConfig(tx)
+      if(config.profiles.some(p=>p.serviceId===serviceId)) throw new IntelligentSchedulingError(409,'Use the treatment scheduling worklist for a verified pilot booking.')
       const booked = await tx.appointment.create(createArgs)
       await reconcileSchedulingTask(tx, currentPlan.id, req.user!.id)
       return { booked }
@@ -483,6 +518,7 @@ router.post('/appointments', requireAuth, clinicalStaff, validate(createApptSche
     logAudit({ userId: req.user!.id, actionType: 'CREATE', entityType: 'APPOINTMENT', entityId: appointment.id, entityName: 'Overlapping booking approved by staff', notes: `Overlaps appointment ${overlapOverrideOf}`, severity: 'WARNING', req })
   }
   res.status(201).json({ ...appointment, service: { ...appointment.service, priceUGX: Number(appointment.service.priceUGX) } })
+  } catch(e) { if(!intelligentFailure(res,e)) { console.error('[Scheduling] appointment creation failed',(e as Error)?.message); res.status(500).json({error:'Unable to create appointment'}) } }
 })
 
 // ─── Reschedule / update appointment ─────────────────────────────────────────
@@ -506,6 +542,7 @@ const PATCH_VALID_STATUSES = [
 ]
 
 router.patch('/appointments/:id', requireAuth, clinicalStaff, validate(rescheduleSchema), auditLog('appointments'), async (req, res) => {
+  try {
   const existing = await prisma.appointment.findUnique({ where: { id: req.params.id }, include: { service: true } })
   if (!existing) { res.status(404).json({ error: 'Appointment not found' }); return }
   if (!(await appointmentVisibleToUser(prisma, req.user!, existing.id))) {
@@ -664,6 +701,7 @@ router.patch('/appointments/:id', requireAuth, clinicalStaff, validate(reschedul
   }
 
   res.json({ ...updated, service: { ...updated.service, priceUGX: Number(updated.service.priceUGX) } })
+  } catch(e) { if(!intelligentFailure(res,e)) { console.error('[Scheduling] appointment update failed',(e as Error)?.message); res.status(500).json({error:'Unable to update appointment'}) } }
 })
 
 // Structured status history for Practice Intelligence: one row per real
