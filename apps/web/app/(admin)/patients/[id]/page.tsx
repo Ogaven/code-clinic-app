@@ -657,6 +657,7 @@ function PerioChartTab({ patientId, token }: { patientId: string; token: string 
 
 function TreatmentPlanTab({ patientId, token, userRole }: { patientId: string; token: string | null; userRole?: string }) {
   const [plans, setPlans] = useState<any[]>([])
+  const [showCancelled, setShowCancelled] = useState(false)
   const [services, setServices] = useState<any[]>([])
   const [doctors, setDoctors] = useState<any[]>([])
   const [showAdd, setShowAdd] = useState(false)
@@ -704,12 +705,12 @@ function TreatmentPlanTab({ patientId, token, userRole }: { patientId: string; t
   const handleStatusChange = async (planId: string, status: string) => {
     const plan = plans.find(p => p.id === planId)
     if (!plan) return
-    if (plan.status === 'Completed' && status === 'Cancelled') { await handleDelete(planId); return }
+    if (plan.status === 'Completed' && status !== 'Completed' && !confirm('Undo this completion? Its recorded treatment value will be reversed. Invoices and payments will not change.')) return
     setTreatmentError(null)
     try {
       const res = await fetch(`/api-proxy/clinical/patients/${patientId}/treatment-plans/${planId}`, {
         method: 'PUT', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-        body: JSON.stringify({ ...plan, status, expectedUpdatedAt: plan.updatedAt }),
+        body: JSON.stringify({ status, expectedUpdatedAt: plan.updatedAt }),
       })
       const result = await res.json().catch(() => null)
       if (!res.ok) { setTreatmentError(result?.error || 'Treatment was not updated. Please try again.'); return }
@@ -734,6 +735,7 @@ function TreatmentPlanTab({ patientId, token, userRole }: { patientId: string; t
       if (!res.ok) { setTreatmentError(result?.error || 'Treatment could not be removed.'); return }
       if (result?.plan) setPlans(prev => prev.map(p => p.id === planId ? result.plan : p))
       else setPlans(prev => prev.filter(p => p.id !== planId))
+      setShowCancelled(false)
     } catch { setTreatmentError('Treatment could not be removed. Check your connection and try again.') }
   }
 
@@ -788,6 +790,8 @@ function TreatmentPlanTab({ patientId, token, userRole }: { patientId: string; t
     Completed: 'bg-green-100 text-green-800', 'On Hold': 'bg-yellow-100 text-yellow-800', Cancelled: 'bg-red-100 text-red-800',
   }
 
+  const cancelledCount = plans.filter(p => p.status === 'Cancelled').length
+  const visiblePlans = plans.filter(p => showCancelled || p.status !== 'Cancelled')
   const totalCost = plans.filter(p => ['Planned','In Progress'].includes(p.status)).reduce((s, p) => s + (p.costPerUnit * p.quantity - p.discount), 0)
 
   return (
@@ -800,6 +804,9 @@ function TreatmentPlanTab({ patientId, token, userRole }: { patientId: string; t
         </button>
       </div>
 
+      {cancelledCount > 0 && <button type="button" onClick={() => setShowCancelled(v => !v)} className="text-sm font-medium text-blue-600 hover:underline">
+        {showCancelled ? 'Hide cancelled treatments' : `Show cancelled treatments (${cancelledCount})`}
+      </button>}
       {showAdd && (
         <div className="bg-slate-50 dark:bg-white/5 border border-slate-200 dark:border-white/10 rounded-xl p-4 space-y-3">
           <div className="grid grid-cols-2 gap-3">
@@ -886,7 +893,7 @@ function TreatmentPlanTab({ patientId, token, userRole }: { patientId: string; t
               </tr>
             </thead>
             <tbody>
-              {plans.map(p => {
+              {visiblePlans.map(p => {
                 const svc = services.find(s => s.id === p.serviceId)
                 const total = p.status === 'Cancelled' ? 0 : p.costPerUnit * p.quantity - p.discount
                 const isEditing = editingId === p.id
@@ -968,9 +975,9 @@ function TreatmentPlanTab({ patientId, token, userRole }: { patientId: string; t
                     <td className="px-4 py-3 text-sm text-slate-600 dark:text-slate-300">{p.toothNumber || '—'}</td>
                     <td className="px-4 py-3 text-sm font-medium text-slate-800 dark:text-white">{svc?.name || 'Treatment'}</td>
                     <td className="px-4 py-3">
-                      <select value={p.status} disabled={p.status === 'Cancelled'} onChange={e => handleStatusChange(p.id, e.target.value)}
+                      <select value={p.status} onChange={e => handleStatusChange(p.id, e.target.value)}
                         className={cn('text-xs px-2 py-0.5 rounded-full font-semibold border-0 cursor-pointer', statusStyles[p.status] || 'bg-slate-100 text-slate-700')}>
-                        {(p.status === 'Completed' ? ['Completed','Cancelled'] : ['Planned','In Progress','Completed','On Hold','Declined','Cancelled']).map(s => <option key={s}>{s}</option>)}
+                        {['Planned','In Progress','Completed','On Hold','Declined','Cancelled'].map(s => <option key={s}>{s}</option>)}
                       </select>
                     </td>
                     <td className="px-4 py-3 text-sm text-slate-600 dark:text-slate-300 text-center">{p.quantity}</td>
@@ -1021,7 +1028,7 @@ function TreatmentPlanTab({ patientId, token, userRole }: { patientId: string; t
                     </td>
                     <td className="px-4 py-3">
                       <div className="flex gap-1">
-                        <button disabled={p.status === 'Cancelled'} title="Edit treatment" onClick={() => handleStartEdit(p)} className="p-1 text-slate-400 hover:text-slate-600"><Pencil size={14} /></button>
+                        <button title="Edit treatment" onClick={() => handleStartEdit(p)} className="p-1 text-slate-400 hover:text-slate-600"><Pencil size={14} /></button>
                         <button disabled={p.status === 'Cancelled'} title="Remove treatment" onClick={() => handleDelete(p.id)} className="p-1 text-red-400 hover:text-red-600"><Trash2 size={14} /></button>
                       </div>
                     </td>
@@ -1029,7 +1036,7 @@ function TreatmentPlanTab({ patientId, token, userRole }: { patientId: string; t
                 )
               })}
             </tbody>
-            {plans.length > 0 && (
+            {visiblePlans.length > 0 && (
               <tfoot className="bg-slate-50 dark:bg-white/5 border-t-2 border-slate-300 dark:border-white/20">
                 <tr>
                   <td colSpan={6} className="px-4 py-3 text-sm font-semibold text-slate-800 dark:text-white text-right">Outstanding Cost:</td>
@@ -1039,7 +1046,7 @@ function TreatmentPlanTab({ patientId, token, userRole }: { patientId: string; t
               </tfoot>
             )}
           </table>
-          {plans.length === 0 && <p className="text-center p-8 text-sm text-slate-400">No treatment plan items yet.</p>}
+          {visiblePlans.length === 0 && <p className="text-center p-8 text-sm text-slate-400">No treatment plan items yet.</p>}
         </div>
       </div>
     </div>

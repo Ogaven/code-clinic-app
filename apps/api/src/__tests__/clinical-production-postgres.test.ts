@@ -137,6 +137,21 @@ describe.skipIf(!isolatedUrl)('clinical production authenticated PostgreSQL inte
     expect((await prisma.treatmentPlan.findUniqueOrThrow({ where: { id: completed.id } })).status).toBe('Cancelled')
     const summary = await request('/summary?startDate=2026-10-21&endDate=2026-10-21', ids.reviewer)
     expect((await summary.json() as { netClinicalProductionUGX: number }).netClinicalProductionUGX).toBe(0)
+    const cancelled = await prisma.treatmentPlan.findUniqueOrThrow({ where: { id: completed.id } })
+    const reopened = await correctCompletedTreatment(cancelled, {
+      where: { id: cancelled.id, updatedAt: cancelled.updatedAt }, data: { status: 'Planned' },
+    }, null, ids.doctor)
+    const completeAgain = () => recordCompletedTreatment(reopened, {
+      where: { id: reopened.id, updatedAt: reopened.updatedAt }, data: { status: 'Completed' },
+    }, 130000, ids.doctor)
+    expect((await Promise.all([completeAgain(), completeAgain()])).filter(Boolean)).toHaveLength(2)
+    const entries = await prisma.clinicalProductionEntry.findMany({ where: { treatmentPlanId: completed.id } })
+    expect(entries).toHaveLength(4)
+    expect(entries.filter(e => e.approvalStatus === 'APPROVED').reduce((sum, e) => sum + e.amountUGX, 0)).toBe(130000)
+    const fresh = entries.find(e => e.kind === 'DELIVERY' && e.id !== original.id)!
+    expect(fresh.sourceKey).toMatch(/^treatment-completed:/)
+    expect(fresh.sourceKey).not.toBe(original.sourceKey)
+    expect(fresh.deliveredAt.getTime()).toBeGreaterThan(original.deliveredAt.getTime())
   })
 
   it('rejects excessive corrections and rolls back approval when audit persistence fails', async () => {

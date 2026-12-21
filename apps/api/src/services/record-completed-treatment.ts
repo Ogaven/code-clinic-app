@@ -1,5 +1,7 @@
+import { randomUUID } from 'node:crypto'
 import type { Prisma } from '@prisma/client'
 import { prisma } from '../lib/prisma'
+import { linkedTreatmentDeliveries, isAutomaticTreatmentDelivery, isWithdrawnDelivery } from './treatment-delivery-history'
 
 // One transaction and shared lock for clinical completion and manual entries.
 export async function recordCompletedTreatment(
@@ -18,16 +20,12 @@ export async function recordCompletedTreatment(
   const dayEnd = new Date(dayStart.getTime() + 86400000)
   return prisma.$transaction(async tx => {
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(726198, 42)`
-    const conflicting = await tx.clinicalProductionEntry.findFirst({
-      where: {
-        patientId: existing.patientId, kind: 'DELIVERY', approvalStatus: { in: ['APPROVED', 'PENDING'] },
-        OR: [
-          { treatmentPlanId: existing.id },
-          { appointment: { treatmentPlanId: existing.id } },
-        ],
-      },
-      select: { id: true, sourceKey: true },
-    })
+    const history = await linkedTreatmentDeliveries(tx, existing.id)
+    const current = await tx.treatmentPlan.findUnique({ where: { id: existing.id } })
+    if (current?.status === 'Completed') return current
+    if (!current || current.doctorId !== doctorId || current.patientId !== existing.patientId) return null
+    if (current.status === 'Cancelled' && history.some(entry => !isWithdrawnDelivery(entry, existing))) return null
+    const conflicting = history.find(entry => entry.approvalStatus !== 'REJECTED' && !isWithdrawnDelivery(entry, existing))
     // A linked historical record is already the financial record for this
     // procedure. Preserve its value and approval state; clinical completion
     // must still be possible.
@@ -37,10 +35,7 @@ export async function recordCompletedTreatment(
       // ledger row and plan update are written in the same transaction, so
       // return the completed plan instead of telling the dentist to record it
       // again or surfacing a misleading conflict.
-      if (conflicting.sourceKey === `treatment-completed:${existing.id}`) {
-        const current = await tx.treatmentPlan.findUnique({ where: { id: existing.id } })
-        return current?.status === 'Completed' ? current : null
-      }
+      if (isAutomaticTreatmentDelivery(conflicting.sourceKey, existing.id) || conflicting.patientId !== existing.patientId) return null
       const updated = await tx.treatmentPlan.update(update)
       await tx.auditLog.create({ data: {
         userId, action: 'UPDATE', resource: 'CLINICAL_PRODUCTION', resourceId: conflicting.id,
@@ -73,7 +68,7 @@ export async function recordCompletedTreatment(
       treatmentPlanId: updated.id,
       appointmentId: visits.length === 1 ? visits[0].id : null,
       deliveredAt, amountUGX: value, kind: 'DELIVERY',
-      sourceKey: `treatment-completed:${updated.id}`,
+      sourceKey: history.length ? `treatment-completed:${updated.id}:${randomUUID()}` : `treatment-completed:${updated.id}`,
       note: ambiguous
         ? 'Completed treatment requires reconciliation with a same-day unidentified manual record.'
         : 'Automatically recorded from completed treatment by authorized clinician or administrator.',
