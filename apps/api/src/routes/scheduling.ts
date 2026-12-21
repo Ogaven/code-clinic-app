@@ -470,7 +470,7 @@ router.post('/appointments', requireAuth, clinicalStaff, validate(createApptSche
     // a Stage 2 booking/reschedule could reserve the same procedure together.
     const result = await prisma.$transaction(async tx => {
       await tx.$queryRaw`SELECT id FROM treatment_plans WHERE id = ${treatmentPlanId} FOR UPDATE`
-      const currentPlan = await tx.treatmentPlan.findFirst({ where: { id: treatmentPlanId, patientId }, select: { id: true } })
+      const currentPlan = await tx.treatmentPlan.findFirst({ where: { id: treatmentPlanId, patientId }, select: { id: true, serviceId: true } })
       if (!currentPlan) return { error: 'TREATMENT_NOT_FOUND' as const }
       const conflict = await tx.appointment.findFirst({
         where: { treatmentPlanId, status: { notIn: [...LIVE_BOOKING_EXCLUDED_STATUSES] }, startAt: { lt: end }, endAt: { gt: start } },
@@ -479,7 +479,7 @@ router.post('/appointments', requireAuth, clinicalStaff, validate(createApptSche
       if (conflict) return { error: 'TREATMENT_DUPLICATE_SLOT' as const }
       await lockIntelligentSchedule(tx)
       const {config}=await readPilotConfig(tx)
-      if(config.profiles.some(p=>p.serviceId===serviceId)) throw new IntelligentSchedulingError(409,'Use the treatment scheduling worklist for a verified pilot booking.')
+      if(config.profiles.some(p=>p.serviceId===serviceId||p.serviceId===currentPlan.serviceId)) throw new IntelligentSchedulingError(409,'Use the treatment scheduling worklist for a verified pilot booking.')
       const booked = await tx.appointment.create(createArgs)
       await reconcileSchedulingTask(tx, currentPlan.id, req.user!.id)
       return { booked }
@@ -793,6 +793,7 @@ router.patch('/appointments/:id/status', requireAuth, auditLog('appointments'), 
       },
     })
   } catch (e: any) {
+    if (intelligentFailure(res,e)) return
     console.error('[CHECKIN ERROR]', JSON.stringify({ message: e?.message, code: e?.code, meta: e?.meta, stack: e?.stack?.split('\n').slice(0, 5) }))
     if (e?.code === 'P2025') { res.status(404).json({ error: 'Appointment not found' }); return }
     res.status(500).json({ error: 'Failed to update appointment status' }); return

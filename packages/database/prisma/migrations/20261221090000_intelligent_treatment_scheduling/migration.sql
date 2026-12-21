@@ -44,3 +44,19 @@ END $$;
 DROP TRIGGER IF EXISTS codeclinic_intelligent_booking_guard ON "appointments";
 CREATE TRIGGER codeclinic_intelligent_booking_guard BEFORE INSERT OR UPDATE OF "startAt","endAt","doctorId","patientId","serviceId","treatmentPlanId","status","schedulingResourceIds","schedulingEvidence" ON "appointments"
 FOR EACH ROW EXECUTE FUNCTION codeclinic_guard_intelligent_booking();
+
+-- Serialize availability edits with verification, before their row locks.
+-- Existing bookings remain visible and must be reviewed before changing shifts.
+CREATE OR REPLACE FUNCTION codeclinic_lock_scheduling_availability() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  PERFORM pg_advisory_xact_lock(74206121);
+  RETURN NULL;
+END $$;
+DO $$
+DECLARE t text;
+BEGIN
+  FOREACH t IN ARRAY ARRAY['working_hours','doctor_schedules','special_days','blocked_times'] LOOP
+    EXECUTE format('DROP TRIGGER IF EXISTS codeclinic_scheduling_availability_lock ON %I', t);
+    EXECUTE format('CREATE TRIGGER codeclinic_scheduling_availability_lock BEFORE INSERT OR UPDATE OR DELETE ON %I FOR EACH STATEMENT EXECUTE FUNCTION codeclinic_lock_scheduling_availability()', t);
+  END LOOP;
+END $$;
