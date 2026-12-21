@@ -154,6 +154,8 @@ describe('mark an individual treatment completed', () => {
     currentUser = { id: 'doc-user-1', role: 'DOCTOR', firstName: 'Steven', lastName: 'K' }
     authenticatedDoctorId.mockResolvedValue('doctor-self')
     prismaMock.treatmentPlan.findFirst.mockResolvedValue(existing)
+    prismaMock.treatmentPlan.findUnique.mockResolvedValue(existing)
+    prismaMock.clinicalProductionEntry.findMany.mockResolvedValue([])
     prismaMock.treatmentPlan.update.mockResolvedValue({ ...existing, status: 'Completed' })
     prismaMock.$transaction.mockImplementation(async fn => fn(prismaMock))
     prismaMock.clinicalProductionEntry.findFirst.mockResolvedValue(null)
@@ -176,13 +178,13 @@ describe('mark an individual treatment completed', () => {
     expect(prismaMock.auditLog.create).toHaveBeenCalledTimes(1)
   })
   it('completes clinical work covered by a linked manual entry without adding a second value', async () => {
-    prismaMock.clinicalProductionEntry.findFirst.mockResolvedValueOnce({ id: 'legacy-entry', sourceKey: 'manual-entry' })
+    prismaMock.clinicalProductionEntry.findMany.mockResolvedValueOnce([{ id: 'legacy-entry', sourceKey: 'manual-entry', approvalStatus: 'APPROVED', patientId: existing.patientId }])
     expect((await complete()).status).toBe(200)
     expect(prismaMock.treatmentPlan.update).toHaveBeenCalledTimes(1)
     expect(prismaMock.clinicalProductionEntry.create).not.toHaveBeenCalled()
   })
   it('records a pending candidate for same-day unidentified manual entries without blocking clinical completion', async () => {
-    prismaMock.clinicalProductionEntry.findFirst.mockResolvedValueOnce(null).mockResolvedValueOnce({ id: 'unlinked-entry' })
+    prismaMock.clinicalProductionEntry.findFirst.mockResolvedValueOnce({ id: 'unlinked-entry' })
     expect((await complete()).status).toBe(200)
     expect(prismaMock.clinicalProductionEntry.create).toHaveBeenCalledWith({ data: expect.objectContaining({
       approvalStatus: 'PENDING', approvedById: null, approvedAt: null,
@@ -241,6 +243,46 @@ describe('correct a completed treatment from the patient chart', () => {
     prismaMock.treatmentPlan.findUnique.mockResolvedValue(cancelled)
     expect((await request('DELETE')).status).toBe(200)
     expect(prismaMock.clinicalProductionEntry.create).not.toHaveBeenCalled()
+  })
+  it('reopens an ordinary cancelled plan and allows editing without a new treatment record', async () => {
+    const cancelled = { ...existing, status: 'Cancelled' }
+    prismaMock.treatmentPlan.findFirst.mockResolvedValue(cancelled)
+    prismaMock.treatmentPlan.findUnique.mockResolvedValue(cancelled)
+    prismaMock.clinicalProductionEntry.findMany.mockResolvedValue([])
+    expect((await request('PUT', { status: 'Planned', costPerUnit: 130000 })).status).toBe(200)
+    expect(prismaMock.treatmentPlan.update).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ status: 'Planned', costPerUnit: 130000 }) }))
+    expect(prismaMock.clinicalProductionEntry.create).not.toHaveBeenCalled()
+  })
+  it('undoes a mistaken completion back to Planned with a reversal', async () => {
+    expect((await request('PUT', { status: 'Planned' })).status).toBe(200)
+    expect(prismaMock.clinicalProductionEntry.create).toHaveBeenCalledWith({ data: expect.objectContaining({ kind: 'REVERSAL', amountUGX: -150000 }) })
+    expect(prismaMock.treatmentPlan.update).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ status: 'Planned' }) }))
+  })
+  it('reopens a fully reversed automatic treatment but not an unresolved one', async () => {
+    const cancelled = { ...existing, status: 'Cancelled' }
+    prismaMock.treatmentPlan.findFirst.mockResolvedValue(cancelled)
+    prismaMock.treatmentPlan.findUnique.mockResolvedValue(cancelled)
+    expect((await request('PUT', { status: 'Planned' })).status).toBe(409)
+    prismaMock.clinicalProductionEntry.findMany.mockResolvedValue([{ ...original, corrections: [{ kind: 'REVERSAL', approvalStatus: 'APPROVED', amountUGX: -150000 }] }])
+    expect((await request('PUT', { status: 'Planned' })).status).toBe(200)
+  })
+  it('records a fresh completion after reversal and ignores the withdrawn original when correcting it', async () => {
+    const reopened = { ...existing, status: 'Planned' }
+    const withdrawn = { ...original, corrections: [{ kind: 'REVERSAL', approvalStatus: 'APPROVED', amountUGX: -150000 }] }
+    prismaMock.treatmentPlan.findFirst.mockResolvedValue(reopened)
+    prismaMock.treatmentPlan.findUnique.mockResolvedValue(reopened)
+    prismaMock.clinicalProductionEntry.findMany.mockResolvedValue([withdrawn])
+    prismaMock.clinicalProductionEntry.findFirst.mockResolvedValue(null)
+    prismaMock.appointment.findMany.mockResolvedValue([])
+    expect((await request('PUT', { status: 'Completed' })).status).toBe(200)
+    expect(prismaMock.clinicalProductionEntry.create).toHaveBeenCalledWith({ data: expect.objectContaining({
+      amountUGX: 150000, approvalStatus: 'APPROVED', sourceKey: expect.stringMatching(/^treatment-completed:plan-1:/),
+    }) })
+    prismaMock.treatmentPlan.findFirst.mockResolvedValue(existing)
+    prismaMock.treatmentPlan.findUnique.mockResolvedValue(existing)
+    prismaMock.clinicalProductionEntry.findMany.mockResolvedValue([withdrawn, { ...original, id: 'second-delivery', sourceKey: 'treatment-completed:plan-1:second' }])
+    expect((await request('PUT', { costPerUnit: 130000 })).status).toBe(200)
+    expect(prismaMock.clinicalProductionEntry.create).toHaveBeenLastCalledWith({ data: expect.objectContaining({ originalEntryId: 'second-delivery', amountUGX: -20000 }) })
   })
   it('blocks unsafe ambiguous historical corrections', async () => {
     prismaMock.clinicalProductionEntry.findMany.mockResolvedValue([original, { ...original, id: 'manual', sourceKey: 'manual' }])
