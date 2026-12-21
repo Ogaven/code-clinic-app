@@ -184,7 +184,12 @@ async function bookInDrawer(page, days, time) {
   await page.getByRole('heading', { name: 'Book Treatment Visit' }).waitFor({ timeout: 15000 })
   await page.locator('input[type=date]').fill(kampalaDate(days))
   await page.locator('input[type=time]').fill(time)
-  await page.getByText('Send WhatsApp notification to patient').click()
+  // A quick reopen may retain the previous notification choice until the
+  // close animation resets; explicitly ensure synthetic bookings never send.
+  const notify=page.getByRole('checkbox',{name:/Send WhatsApp notification to patient|Don't notify patient/})
+  await notify.waitFor({state:'attached',timeout:15000})
+  if(await notify.isChecked()) await page.getByText('Send WhatsApp notification to patient').click()
+  if(await notify.isChecked()) throw Error('Synthetic booking must disable notifications')
 }
 // The drawer stays mounted; its treatment heading disappears once it closes.
 const drawerClosed = async page => {
