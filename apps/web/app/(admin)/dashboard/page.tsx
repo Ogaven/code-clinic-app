@@ -33,9 +33,7 @@ interface DashTrend {
   totalPatients: MetricTrend; patientsSeen: MetricTrend
   newPatients: MetricTrend; returningPatients: MetricTrend
 }
-interface PipelineEntry { count: number; totalUGX: number }
-interface DentalData { pipeline: Record<string, PipelineEntry> }
-interface TreatmentQueueSummary { followUps: Array<{ id: string }> }
+interface TreatmentQueueSummary { caseAcceptanceRate: number | null; acceptedValue: number; acceptedCount: number; acceptedMissingValue: number; acceptedUnbookedCount: number; overdueFollowUps: number }
 interface Appt {
   id: string; startAt: string; endAt?: string; status: string
   patient: { firstName: string; lastName: string }
@@ -44,14 +42,6 @@ interface Appt {
 }
 interface MiniPatient { id: string; firstName: string; lastName: string; avatarUrl?: string | null }
 interface SatisfactionSummary { total: number; averageRating: number | null; satisfiedCount: number; satisfactionPct: number | null }
-const PIPELINE_STATUSES = [
-  { key: 'Planned', label: 'Planned', color: '#1D4ED8' },
-  { key: 'In Progress', label: 'In Progress', color: '#D97706' },
-  { key: 'Completed', label: 'Completed', color: '#059669' },
-  { key: 'On Hold', label: 'On Hold', color: '#CA8A04' },
-  { key: 'Cancelled', label: 'Cancelled', color: '#9CA3AF' },
-]
-
 // Same live-flow grouping the real <LivePatientFlow /> component uses
 // (apps/web/components/scheduling/LivePatientFlow.tsx) — reused here, not reinvented.
 const FLOW_STAGES = [
@@ -81,35 +71,6 @@ const WEEK_STATUSES = [
 const CATEGORY_FILTERS = { total: '' } as const
 
 // ── Shared visual primitives ────────────────────────────────────────────
-
-// Compact stacked distribution bar — used by the three top KPI cards instead
-// of a tall list of rows, per the "reduce height, use width" design rule.
-function DistributionBar({ segments, total }: { segments: { color: string; count: number }[]; total: number }) {
-  const denom = Math.max(total, 1)
-  return (
-    <div className="flex h-2 min-w-0 flex-1 overflow-hidden rounded-full bg-gray-100 dark:bg-white/10">
-      {segments.filter(s => s.count > 0).map((s, i) => (
-        <div key={i} style={{ width: `${(s.count / denom) * 100}%`, background: s.color }} />
-      ))}
-    </div>
-  )
-}
-
-// Wrapping chip legend — denser than a fixed grid, so the card only takes
-// the height its actual content needs rather than reserving full grid rows.
-function ChipLegend({ items, loading }: { items: { label: string; count: number; color: string }[]; loading: boolean }) {
-  return (
-    <div className="mt-3 flex flex-wrap gap-x-3 gap-y-1.5">
-      {items.map(it => (
-        <span key={it.label} className="inline-flex items-center gap-1 text-[10px]">
-          <span className="h-1.5 w-1.5 flex-shrink-0 rounded-full" style={{ background: it.color }} />
-          <span className="text-gray-500 dark:text-slate-400">{it.label}</span>
-          <span className="font-bold text-gray-700 dark:text-slate-200">{loading ? '—' : it.count}</span>
-        </span>
-      ))}
-    </div>
-  )
-}
 
 // Large semicircular satisfaction gauge — full size in both the real and
 // pending states (per design rule: never collapse to a tiny placeholder).
@@ -170,7 +131,6 @@ export default function DashboardPage() {
   const [dark, setDark] = useState(false)
   const [dashData, setDashData] = useState<DashData | null>(null)
   const [trend, setTrend] = useState<DashTrend | null>(null)
-  const [dentalData, setDentalData] = useState<DentalData | null>(null)
   const [treatmentQueue, setTreatmentQueue] = useState<TreatmentQueueSummary | null>(null)
   const [weekAppts, setWeekAppts] = useState<Appt[] | null>(null)
   const [todayAppts, setTodayAppts] = useState<Appt[] | null>(null)
@@ -255,14 +215,10 @@ export default function DashboardPage() {
     fetch('/api-proxy/clinical/analytics/dashboard/trend', { headers: auth })
       .then(r => r.ok ? r.json() : null).then(d => { if (d?.trends) setTrend(d.trends) }).catch(() => {})
 
-    fetch('/api-proxy/clinical/analytics/dental-dashboard', { headers: auth })
-      .then(r => r.json()).then(d => { if (d && !d.error) setDentalData(d) }).catch(() => {})
-
-    // Same all-period follow-up queue used by the Treatment Pipeline board.
-    // Follow-ups overlap treatment statuses, so they are NOT added to the unique treatment total.
-    fetch('/api-proxy/pipeline/treatment?period=all', { headers: auth })
+    // Use the shared report summary without loading patient-level detail.
+    fetch('/api-proxy/reports/treatment-conversion?summary=1', { headers: auth })
       .then(r => r.ok ? r.json() : null)
-      .then(d => { if (Array.isArray(d?.followUps)) setTreatmentQueue({ followUps: d.followUps }) })
+      .then(d => { if (d?.summary && typeof d.summary.acceptedUnbookedCount === 'number') setTreatmentQueue(d.summary) })
       .catch(() => {})
 
     // This week's date range (Mon–Sun), real appointments, reused endpoint —
@@ -339,8 +295,8 @@ export default function DashboardPage() {
   // Reference appointment volume only; not a productivity score or actual staffed capacity.
   const referenceGoal = 276
   const bookedPct = Math.round((weekBooked / referenceGoal) * 100)
-  const pipelineCounts = PIPELINE_STATUSES.map(s => ({ ...s, count: dentalData ? (dentalData.pipeline[s.key]?.count ?? 0) : 0 }))
-  const pipelineTotal = dentalData ? Object.values(dentalData.pipeline).reduce((s, p) => s + p.count, 0) : 0
+
+
   const flowCounts = FLOW_STAGES.map(s => ({ ...s, count: (todayAppts ?? []).filter(a => s.statuses.includes(a.status)).length }))
   const flowTotal = flowCounts.reduce((s, f) => s + f.count, 0)
   const futureAppts = (upcoming ?? [])
@@ -405,26 +361,21 @@ export default function DashboardPage() {
           <p className="mt-1.5 text-[10px] leading-snug text-gray-400 dark:text-slate-400">Volume reference only · 48 per weekday / 36 Saturday. Not a production or staffing-adjusted goal. Imported records are excluded until classified.</p>
         </div>
 
-        {/* Card 2 — Treatment Pipeline: same number+bar language, chip legend
-            below. /clinical/analytics/dental-dashboard sums EVERY treatment
-            plan ever created (no date filter — see clinical.ts's own comment
-            "All treatment plans for pipeline"), so this is genuinely an
-            all-time snapshot of the current pipeline, not a "today" figure. */}
         <div className="min-w-0 rounded-2xl border border-gray-100 bg-white p-3.5 shadow-sm dark:border-white/10 dark:bg-white/5">
           <div className="flex items-center justify-between">
-            <p className="text-[11px] font-bold uppercase tracking-wide text-gray-700 dark:text-slate-200">Treatment Coordination <span className="font-normal normal-case text-gray-400 dark:text-white/30">· All time</span></p>
-            <Link href="/treatment-pipeline" className="grid h-7 w-7 flex-shrink-0 place-items-center rounded-lg bg-blue-50 text-blue-600 dark:bg-blue-400/10 dark:text-blue-300"><ArrowUpRight size={13} /></Link>
+            <p className="text-[11px] font-bold uppercase tracking-wide text-gray-700 dark:text-slate-200">Treatment Conversion <span className="font-normal normal-case text-gray-400">· This month</span></p>
+            <Link href="/reports/treatment-conversion" aria-label="Open treatment conversion report" className="grid h-7 w-7 place-items-center rounded-lg bg-blue-50 text-blue-600 dark:bg-blue-400/10 dark:text-blue-300"><ArrowUpRight size={13} /></Link>
           </div>
-          <div className="mt-2 flex items-center gap-3">
-            <p className="text-3xl font-extrabold leading-none text-clinic-navy dark:text-white">{dentalData ? pipelineTotal : '—'}</p>
-            <div className="h-8 w-px flex-shrink-0 bg-gray-100 dark:bg-white/10" />
-            <DistributionBar segments={pipelineCounts} total={pipelineTotal} />
-          </div>
-          <ChipLegend items={pipelineCounts} loading={!dentalData} />
-          <Link href="/treatment-pipeline" className="mt-2 flex items-center justify-between rounded-lg bg-violet-50 px-2 py-1.5 text-[11px] font-semibold text-violet-800 hover:bg-violet-100 dark:bg-violet-400/10 dark:text-violet-200">
-            <span>Follow Up · outstanding queue</span>
-            <span>{treatmentQueue ? treatmentQueue.followUps.length : '—'} <ArrowUpRight size={11} className="inline" /></span>
+          <Link href="/reports/treatment-conversion?view=accepted" className="mt-2 block rounded-lg hover:bg-gray-50 dark:hover:bg-white/5">
+            <p className="text-2xl font-extrabold leading-none text-clinic-navy dark:text-white">{treatmentQueue?.caseAcceptanceRate == null ? '—' : treatmentQueue.caseAcceptanceRate+'%'}</p>
+            <p className="mt-1 text-[10px] text-gray-500">Documented case acceptance · {treatmentQueue ? 'UGX '+treatmentQueue.acceptedValue.toLocaleString('en-UG')+' known accepted quotes' : '—'}</p>
+            {treatmentQueue?.acceptedMissingValue ? <p className="text-[10px] text-amber-700">{treatmentQueue.acceptedMissingValue} missing quote(s)</p> : null}
           </Link>
+          <div className="mt-2 grid grid-cols-2 gap-2">
+            <Link href="/reports/treatment-conversion?view=unbooked" className="rounded-lg bg-blue-50 p-2 text-blue-800 dark:bg-blue-400/10 dark:text-blue-200"><p className="text-lg font-bold">{treatmentQueue?.acceptedUnbookedCount ?? '—'}</p><p className="text-[10px]">Accepted, unbooked</p></Link>
+            <Link href="/reports/treatment-conversion?view=overdue" className="rounded-lg bg-amber-50 p-2 text-amber-800 dark:bg-amber-400/10 dark:text-amber-200"><p className="text-lg font-bold">{treatmentQueue?.overdueFollowUps ?? '—'}</p><p className="text-[10px]">Overdue follow-ups</p></Link>
+          </div>
+          <Link href="/treatment-pipeline" className="mt-2 block text-[10px] font-semibold text-blue-600">View full pipeline <ArrowUpRight size={10} className="inline"/></Link>
         </div>
 
         {/* Card 3 — Patient Live Flow: same header language, real patient journey

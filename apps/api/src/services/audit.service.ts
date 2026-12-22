@@ -4,7 +4,7 @@ import { prisma } from '../lib/prisma'
 
 export type EntityType =
   | 'PATIENT' | 'APPOINTMENT' | 'INVOICE' | 'SERVICE'
-  | 'STAFF' | 'TREATMENT_PLAN' | 'NOTE' | 'PAYMENT'
+  | 'STAFF' | 'TREATMENT_PLAN' | 'NOTE' | 'PAYMENT' | 'SCHEDULING_CONFIG'
 
 export type AuditAction =
   | 'CREATE' | 'UPDATE' | 'DELETE'

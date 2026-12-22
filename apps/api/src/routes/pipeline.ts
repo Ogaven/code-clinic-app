@@ -1,4 +1,9 @@
+import { getTreatmentPriority, reviewTreatmentPriority, PriorityError } from '../services/treatment-priority.service'
+import { getTreatmentDraft, getTreatmentDraftMetrics, createTreatmentDraft, reviewTreatmentDraft, sendTreatmentDraft, validateDraftOutcome, DraftError, draftFields } from '../services/treatment-draft.service'
+import { draftResponseOptions } from '../utils/treatment-draft-policy'
+import { reconcileSchedulingTask, schedulingTaskId, schedulingTaskVersion, SCHEDULING_TASK_TYPE } from '../services/treatment-scheduling-task.service'
 import { recordCompletedTreatment } from '../services/record-completed-treatment'
+import { recordedAcceptances, treatmentBookingEligibility, treatmentBookingMetrics, treatmentSchedulingState, treatmentVisitSummary, needsTreatmentScheduling, hasAccountableSchedulingTask, recordedProcedureValue, summarizeTreatmentSchedulingQueue } from '../utils/treatment-booking'
 import { isPatientDecision } from '../utils/treatment-decision'
 import { Router } from 'express'
 import { requireAuth, type AuthUser } from '../middleware/auth'
@@ -10,7 +15,7 @@ import { checkTreatmentFollowUpTransition } from '../crm-automation/treatment-fo
 import { logAudit } from '../services/audit.service'
 import { notifyUsers } from '../services/notification.service'
 import { parseFollowUpFields, NON_ACTIONABLE_STATUSES, requiresHistoricalTreatmentReview, treatmentCurrentCaseStart, TREATMENT_REVIEW_ACTIVATION_EVENTS } from '../utils/treatment-followup'
-import { isAccepted, isDeclined, computeMoneyAtRisk, computeAvgDaysToSchedule } from '../services/treatment-classification.service'
+import { buildTreatmentConversion } from '../services/treatment-conversion.service'
 
 // ── Staff operational notifications (event hooks around the existing,
 // already-verified stage/status transitions — never a new status/stage) ────
@@ -161,6 +166,129 @@ function resolvePeriod(key: string, customStart?: string, customEnd?: string): {
   return { start: null, end: null, label: 'All Time' }
 }
 
+// GET /pipeline/treatment/scheduling?days=30|90|365|all
+// Priority 2 worklist: procedures with a recorded acceptance (or a partial
+// acceptance awaiting scope clarification) that are still clinically active.
+// State is derived from appointments explicitly linked to the procedure, so a
+// cancelled, no-show or rescheduled-away visit returns it to the worklist and
+// an in-place reschedule keeps it scheduled. Read-only: nothing is booked,
+// messaged or backfilled here, and plans without a recorded decision (all
+// historical plans) never appear.
+router.get('/treatment/scheduling', requireAuth, async (req, res) => {
+  try {
+    if (!canAccessTreatmentCoordination(req.user!)) { res.status(403).json({ error: 'Access denied' }); return }
+    const doctorId = await authenticatedDoctorId(prisma, req.user!)
+    if (req.user!.role === 'DOCTOR' && !doctorId) { res.status(404).json({ error: 'Doctor record not found' }); return }
+    const daysParam = String(req.query.days ?? '90')
+    const days = daysParam === 'all' ? null : [30, 90, 365].includes(Number(daysParam)) ? Number(daysParam) : 90
+    const now = new Date()
+    const scope = doctorId ? { doctorId } : {}
+    const plans = await prisma.treatmentPlan.findMany({
+      where: { ...scope, patient: { isActive: true }, patientDecision: { in: ['Accepted', 'Partially Accepted'] }, status: { in: ['Planned', 'In Progress'] } },
+      select: {
+        id: true, patientId: true, doctorId: true, serviceId: true, status: true, toothNumber: true,
+        patientDecision: true, decisionReason: true, clinicalReviewRequired: true, createdAt: true, followUpAt: true,
+        coordinatorId: true, nextAction: true, updatedAt: true,
+        quantity: true, costPerUnit: true, discount: true,
+        patient: { select: { id: true, firstName: true, lastName: true, patientNumber: true, phone: true } },
+        doctor: { select: { id: true, user: { select: { firstName: true, lastName: true } } } },
+        appointments: { select: { id: true, status: true, startAt: true, endAt: true } },
+        coordinationEvents: { where: { eventType: { in: TREATMENT_REVIEW_ACTIVATION_EVENTS } }, select: { id: true }, take: 1 },
+      },
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+    })
+    const serviceIds = [...new Set(plans.map(p => p.serviceId).filter(Boolean))] as string[]
+    const services = serviceIds.length
+      ? await prisma.service.findMany({ where: { id: { in: serviceIds } }, select: { id: true, name: true, durationMins: true } })
+      : []
+    const serviceMap = new Map(services.map(s => [s.id, s]))
+    const staff = await prisma.user.findMany({
+      where: { isActive: true, role: { in: ['ADMIN', 'RECEPTIONIST'] } },
+      select: { id: true, firstName: true, lastName: true, role: true, permissions: true },
+      orderBy: [{ firstName: 'asc' }, { lastName: 'asc' }],
+    })
+    const coordinators = staff.filter(canAccessTreatmentCoordination).map(({ id, firstName, lastName }) => ({ id, name: `${firstName} ${lastName}` }))
+    const ownerNames = new Map(coordinators.map(owner => [owner.id, owner.name]))
+    const eligibleOwners = new Set(ownerNames.keys())
+    const schedulingTasks = plans.length ? await prisma.task.findMany({
+      where: { entityType: SCHEDULING_TASK_TYPE, id: { in: plans.map(p => schedulingTaskId(p.id)) } },
+    }) : []
+    const tasksByPlan = new Map(schedulingTasks.map(t => [t.entityId, t]))
+    const cutoff = treatmentCurrentCaseStart(now)
+    const worklist = plans.map(({ coordinationEvents, appointments, doctor, quantity, costPerUnit, discount, ...plan }) => {
+      const historical = !plan.followUpAt && plan.createdAt < cutoff && coordinationEvents.length === 0
+      const state = treatmentSchedulingState(plan, historical, appointments, now)
+      const visits = treatmentVisitSummary(appointments, now)
+      const service = plan.serviceId ? serviceMap.get(plan.serviceId) : undefined
+      const savedTask = tasksByPlan.get(plan.id) ?? null
+      const openTask = savedTask?.status === 'OPEN' && needsTreatmentScheduling(state) ? savedTask : null
+      const taskFields = { coordinatorId: openTask?.assignedToId ?? null, nextAction: openTask?.description ?? null, followUpAt: openTask?.dueAt ?? null }
+      // Plan coordination fields are suggestions only, not a completed task assignment.
+      const suggestedOwner = openTask ? openTask.assignedToId : plan.coordinatorId
+      return {
+        ...plan,
+        treatmentName: service?.name ?? 'Treatment',
+        serviceDurationMins: service?.durationMins ?? null,
+        doctorName: doctor ? `Dr. ${doctor.user.firstName} ${doctor.user.lastName}` : null,
+        eligibility: treatmentBookingEligibility(plan, historical),
+        state,
+        taskAssigned: !!openTask && hasAccountableSchedulingTask(taskFields, eligibleOwners),
+        taskVersion: schedulingTaskVersion(savedTask),
+        taskPending: !!openTask,
+        coordinatorId: suggestedOwner,
+        coordinatorName: suggestedOwner ? ownerNames.get(suggestedOwner) ?? null : null,
+        followUpAt: openTask?.dueAt ?? plan.followUpAt,
+        nextAction: openTask?.description ?? null,
+        firstBookingValueUGX: req.user!.role === 'ADMIN' && state === 'ready-to-book'
+          ? recordedProcedureValue({ quantity: Number(quantity), costPerUnit: Number(costPerUnit), discount: Number(discount) }) : null,
+        attendedVisits: visits.attendedCount,
+        unrecordedVisits: visits.unrecordedCount,
+        nextVisit: visits.upcoming[0] ? { id: visits.upcoming[0].id, startAt: visits.upcoming[0].startAt, status: visits.upcoming[0].status } : null,
+        upcomingVisits: visits.upcoming.length,
+      }
+    })
+    const counts: Record<string, number> = {}
+    for (const item of worklist) counts[item.state] = (counts[item.state] ?? 0) + 1
+
+    const windowStart = days === null ? null : new Date(now.getTime() - days * 86_400_000)
+    const [decisionEvents, bookingEvents, linkedAppointments] = await Promise.all([
+      prisma.treatmentFollowUpEvent.findMany({
+        where: { eventType: { in: ['COORDINATION_UPDATED', 'CLINICAL_REVIEW_CLEARED'] }, ...(doctorId ? { treatmentPlan: { doctorId } } : {}) },
+        select: { treatmentPlanId: true, eventType: true, createdAt: true, previousValues: true, newValues: true },
+      }),
+      prisma.treatmentFollowUpEvent.findMany({
+        where: { eventType: 'TREATMENT_APPOINTMENT_BOOKED', ...(doctorId ? { treatmentPlan: { doctorId } } : {}) },
+        select: { treatmentPlanId: true, createdAt: true },
+      }),
+      prisma.appointment.findMany({
+        where: { treatmentPlanId: { not: null }, createdById: { not: null }, status: { not: 'IMPORTED' }, ...(doctorId ? { treatmentPlan: { doctorId } } : {}) },
+        select: { treatmentPlanId: true, createdAt: true },
+      }),
+    ])
+    const metrics = treatmentBookingMetrics({
+      acceptances: recordedAcceptances(decisionEvents),
+      bookings: [
+        ...bookingEvents.map(e => ({ treatmentPlanId: e.treatmentPlanId, at: e.createdAt })),
+        ...linkedAppointments.map(a => ({ treatmentPlanId: a.treatmentPlanId!, at: a.createdAt })),
+      ],
+      windowStart,
+      now,
+    })
+    const queue = summarizeTreatmentSchedulingQueue(worklist)
+    res.json({
+      plans: worklist, counts, coordinators, metrics: { ...metrics, windowDays: days },
+      queue: {
+        firstBookingCount: queue.firstBookingCount, nextVisitCount: queue.nextVisitCount, missingTaskCount: queue.missingTaskCount,
+        firstBookingKnownValueUGX: req.user!.role === 'ADMIN' ? queue.firstBookingKnownValueUGX : null,
+        firstBookingMissingValueCount: req.user!.role === 'ADMIN' ? queue.firstBookingMissingValueCount : null,
+      },
+    })
+  } catch (error) {
+    console.error('[Pipeline] scheduling worklist failed:', (error as Error)?.message)
+    res.status(500).json({ error: 'Unable to load treatment scheduling worklist' })
+  }
+})
+
 // GET /pipeline/treatment?period=today|week|month|all|custom&start=YYYY-MM-DD&end=YYYY-MM-DD
 // Returns treatment plans enriched with service name, doctor name, computed value,
 // days since creation, plus aggregate metrics for the dashboard strip.
@@ -181,9 +309,9 @@ router.get('/treatment', requireAuth, async (req, res) => {
     const plans = await prisma.treatmentPlan.findMany({
       where: doctorId ? { doctorId } : {},
       include: {
-        patient: { select: { id: true, firstName: true, lastName: true, patientNumber: true, phone: true } },
+        patient: { select: { id: true, firstName: true, lastName: true, patientNumber: true, phone: true, isActive: true } },
         doctor: { include: { user: { select: { firstName: true, lastName: true } } } },
-        appointments: { select: { status: true, createdAt: true } },
+        appointments: { select: { id: true, patientId: true, status: true, createdAt: true, createdById: true, startAt: true, endAt: true } },
       },
       orderBy: { createdAt: 'desc' },
     })
@@ -233,6 +361,7 @@ router.get('/treatment', requireAuth, async (req, res) => {
         : (p.notes?.split('\n')[0]?.slice(0, 60) || 'General')
       return {
         ...p,
+        appointments: p.appointments.filter(a => a.patientId === p.patientId),
         costPerUnit:   Number(p.costPerUnit),
         discount:      Number(p.discount),
         treatmentName,
@@ -253,53 +382,9 @@ router.get('/treatment', requireAuth, async (req, res) => {
         })
       : enriched
 
-    const presentedValue = inPeriod.reduce((s, p) => s + p.value, 0)
-
-    // "Accepted Value" for the period = of the plans PRESENTED in this window,
-    // how much value (by current status) has been accepted — the same
-    // cohort-by-presentation-date methodology Case Acceptance's report uses,
-    // since TreatmentPlan has no separate "accepted at" timestamp to filter by.
-    // Reads TreatmentPlan.status via the shared treatment-classification
-    // service — the SAME field and SAME function Case Acceptance's report
-    // (reports.ts) uses, so the two can never silently disagree on what
-    // "accepted" means. Previously read `stage` here instead, a field
-    // that's barely ever written by any current staff-facing action (see
-    // treatment-classification.service.ts's header comment) — a plan could
-    // be `status: 'In Progress'` (genuinely underway) yet still read
-    // `stage: 'Consulted'` (its untouched default), so this board's own
-    // "Accepted" KPI could silently diverge from Case Acceptance's.
-    const acceptedValue = inPeriod
-      .filter(p => isAccepted(p))
-      .reduce((s, p) => s + p.value, 0)
-
-    const presentedForRate = inPeriod
-      .filter(p => !isDeclined(p))
-      .reduce((s, p) => s + p.value, 0)
-    const conversionRate = presentedForRate > 0
-      ? Math.round((acceptedValue / presentedForRate) * 100)
-      : 0
-
-    // Money at Risk and Avg Days to Schedule are deliberately NOT period-scoped.
-    // Both describe CURRENT operational state — an unscheduled-but-accepted plan
-    // presented three months ago is still real money at risk today, and hiding
-    // it just because it wasn't presented "this week" would be actively
-    // misleading, not just imprecise. Always computed from the full, unfiltered
-    // pipeline regardless of the selected period — labelled "All time" in the UI.
-    //
-    // KNOWN GAP (not changed by this pass — see treatment-classification.
-    // service.ts's header comment): this specifically needs the "accepted
-    // but not yet booked" vs "accepted and scheduled" distinction, which
-    // only `stage` encodes — `status` has no equivalent intermediate state.
-    // Since `stage` is rarely written by any current staff-facing action,
-    // this metric likely under-reports in production today. Fixing that
-    // would mean deciding how/whether staff should start setting stage
-    // explicitly (a workflow change), not a read-time reinterpretation —
-    // intentionally left alone here. Computed via the shared
-    // computeMoneyAtRisk so Case Acceptance's report can show the exact
-    // same figure instead of a second, possibly-drifting definition.
-    const moneyAtRisk = computeMoneyAtRisk(enriched)
-    const avgDaysToSchedule = computeAvgDaysToSchedule(enriched)
-
+    // The board's creation-date filter still controls its status columns.
+    // KPIs instead use documented presentation/decision evidence and shared
+    // scheduling eligibility. These are explicitly different concepts.
     // ── Follow Up queue ─────────────────────────────────────────────────────
     // A separate, cross-cutting view of plans the patient asked to be
     // followed up on (followUpAt set) — orthogonal to the status columns
@@ -312,7 +397,7 @@ router.get('/treatment', requireAuth, async (req, res) => {
     // Cancelled/Declined) so a resolved or declined plan can't sit in both the
     // "Declined" column and this queue at once.
     const followUps = enriched
-      .filter(p => p.followUpAt && !NON_ACTIONABLE_STATUSES.includes(p.status) && p.patientDecision !== 'Declined' && p.patientDecision !== 'Deferred' && !p.clinicalReviewRequired)
+      .filter(p => p.patient.isActive !== false && p.followUpAt && !NON_ACTIONABLE_STATUSES.includes(p.status) && p.patientDecision !== 'Declined' && p.patientDecision !== 'Deferred' && !p.clinicalReviewRequired)
       .sort((a, b) => new Date(a.followUpAt!).getTime() - new Date(b.followUpAt!).getTime())
 
     const today = kampalaYMD(now)
@@ -326,10 +411,16 @@ router.get('/treatment', requireAuth, async (req, res) => {
         select: { treatmentPlanId: true, eventType: true, createdAt: true, previousValues: true, newValues: true },
       }),
     ])
+    const reporting = buildTreatmentConversion(enriched, coordinationEvents, { start: periodStart, end: periodEnd, mode: 'presentation', now })
+    const reportingRows = new Map(reporting.rows.map(row=>[row.id,row]))
+    const withPresentation = <T extends {id:string}>(items:T[]) => items.map(plan=>({...plan,
+      presentationEvidenceAt: reportingRows.get(plan.id)?.presentationEvidenceAt ?? null,
+      presentationSource: reportingRows.get(plan.id)?.presentationSource ?? null,
+    }))
     const followedUpIds = new Set(coordinationEvents.filter(event => TREATMENT_REVIEW_ACTIVATION_EVENTS.includes(event.eventType)).map(event => event.treatmentPlanId))
     const isUnresolved = (p: typeof enriched[number]) => !NON_ACTIONABLE_STATUSES.includes(p.status)
     const isRoutine = (p: typeof enriched[number]) =>
-      isUnresolved(p) && !p.clinicalReviewRequired && p.patientDecision !== 'Declined' && p.patientDecision !== 'Deferred'
+      p.patient.isActive !== false && isUnresolved(p) && !p.clinicalReviewRequired && p.patientDecision !== 'Declined' && p.patientDecision !== 'Deferred'
     const currentCases = enriched.filter(p => isRoutine(p) &&
       (p.followUpAt || p.createdAt >= assessmentStart || followedUpIds.has(p.id)))
     const hasOwner = (p: typeof enriched[number]) => !!p.coordinatorId && ownerIds.has(p.coordinatorId)
@@ -373,17 +464,41 @@ router.get('/treatment', requireAuth, async (req, res) => {
     }))
 
     res.json({
-      plans:   inPeriod,
-      followUps,
+      plans: withPresentation(inPeriod),
+      followUps: withPresentation(followUps),
       coordinationNeedsAttention,
       coordinationMetrics,
-      metrics: { presentedValue, acceptedValue, conversionRate, moneyAtRisk, avgDaysToSchedule },
+      metrics: { ...reporting.summary, conversionRate: reporting.summary.valueAcceptanceRate },
       period:  { key: periodKey, start: periodStart?.toISOString() ?? null, end: periodEnd?.toISOString() ?? null, label: periodLabel },
     })
   } catch (e) {
     console.error('[Pipeline] fetch error:', e)
     res.status(500).json({ error: 'Failed to fetch treatment pipeline' })
   }
+})
+
+// Explicit presentation evidence; independent of clinical status/stage. A
+// decision may already prove presentation happened, but never supplies an
+// invented historical presentation date. This action records today's evidence.
+router.post('/treatment/:id/presentation', requireAuth, async (req,res)=>{
+  try {
+    if(!canAccessTreatmentCoordination(req.user!)){res.status(403).json({error:'Access denied'});return}
+    const doctorId=req.user!.role==='DOCTOR'?await authenticatedDoctorId(prisma,req.user!):null
+    if(req.user!.role==='DOCTOR'&&!doctorId){res.status(404).json({error:'Doctor record not found'});return}
+    const result=await prisma.$transaction(async tx=>{
+      await tx.$queryRaw`SELECT id FROM treatment_plans WHERE id = ${req.params.id} FOR UPDATE`
+      const plan=await tx.treatmentPlan.findFirst({where:{id:req.params.id,...(doctorId?{doctorId}:{})},
+        select:{id:true,createdAt:true,followUpAt:true,status:true,clinicalReviewRequired:true,patient:{select:{isActive:true}}}})
+      if(!plan)return {status:404,error:'Treatment procedure not found'}
+      const existing=await tx.treatmentFollowUpEvent.findFirst({where:{treatmentPlanId:plan.id,eventType:'TREATMENT_PRESENTED'},orderBy:{createdAt:'asc'}})
+      if(existing)return {status:200,presentedAt:existing.createdAt}
+      if(!plan.patient.isActive||!['Planned','In Progress'].includes(plan.status)||plan.clinicalReviewRequired||
+        await requiresHistoricalTreatmentReview(tx,plan))return {status:409,error:'Only a current clinically cleared treatment can record a new presentation'}
+      const event=await tx.treatmentFollowUpEvent.create({data:{treatmentPlanId:plan.id,eventType:'TREATMENT_PRESENTED',actorId:req.user!.id,newValues:{confirmedByStaff:true}}})
+      return {status:200,presentedAt:event.createdAt}
+    })
+    res.status(result.status).json(result)
+  }catch(e){console.error('[Pipeline] presentation evidence failed',e);res.status(500).json({error:'Unable to record treatment presentation'})}
 })
 
 // PATCH /pipeline/treatment/:id/stage
@@ -557,24 +672,111 @@ router.get('/treatment/coordinators', requireAuth, async (req, res) => {
 })
 
 // GET /pipeline/treatment/:id/coordination-history — immutable Stage 1 event log.
+// Stage 4: coordinator-only administrative assistant. Current database role,
+// active state, and permission are checked in addition to the signed token.
+async function currentDraftStaff(user:AuthUser) {
+  if(!['ADMIN','RECEPTIONIST'].includes(user.role)||!canAccessTreatmentCoordination(user))return false
+  const current=await prisma.user.findUnique({where:{id:user.id},select:{role:true,isActive:true,permissions:true}})
+  return !!current?.isActive&&current.role===user.role&&canAccessTreatmentCoordination(current)
+}
+router.get('/treatment/priority', requireAuth, async(req,res)=>{
+  try {
+    if(!await currentDraftStaff(req.user!)){res.status(403).json({error:'Coordinator access required'});return}
+    const view=String(req.query.view??'current')
+    const page=Number(req.query.page??1)
+    if(!['current','historical','dismissed'].includes(view)||!Number.isSafeInteger(page)||page<1){res.status(400).json({error:'Invalid worklist view or page'});return}
+    res.setHeader('Cache-Control','no-store')
+    res.json(await getTreatmentPriority({view,page,owner:String(req.query.owner??'').slice(0,100),doctor:String(req.query.doctor??'').slice(0,100),search:String(req.query.search??'').slice(0,100)}))
+  }catch{res.status(500).json({error:'Unable to load treatment priorities'})}
+})
+router.post('/treatment/:id/priority/review', requireAuth, async(req,res)=>{
+  try {
+    if(!await currentDraftStaff(req.user!)){res.status(403).json({error:'Coordinator access required'});return}
+    res.json(await reviewTreatmentPriority(req.params.id,req.user!.id,req.body))
+  }catch(e){if(e instanceof PriorityError){res.status(e.status).json({error:e.message});return}if((e as {code?:string})?.code==='P2034'){res.status(409).json({error:'The case changed concurrently. Refresh and try again.'});return}res.status(500).json({error:'Unable to record priority review'})}
+})
+router.get('/treatment/follow-up/draft-metrics', requireAuth, async(req,res)=>{
+  try {
+    if(!await currentDraftStaff(req.user!)){res.status(403).json({error:'Coordinator access required'});return}
+    res.json(await getTreatmentDraftMetrics())
+  }catch{res.status(500).json({error:'Unable to load assistant metrics'})}
+})
+router.get('/treatment/:id/follow-up/draft', requireAuth, async(req,res)=>{
+  try {
+    if(!await currentDraftStaff(req.user!)){res.status(403).json({error:'Coordinator access required'});return}
+    res.json(await getTreatmentDraft(req.params.id))
+  }catch(e){if(e instanceof DraftError){res.status(e.status).json({error:e.message});return}res.status(500).json({error:'Unable to load follow-up draft'})}
+})
+router.post('/treatment/:id/follow-up/draft', requireAuth, async(req,res)=>{
+  try {
+    if(!await currentDraftStaff(req.user!)){res.status(403).json({error:'Coordinator access required'});return}
+    res.status(201).json(await createTreatmentDraft(req.params.id,req.user!.id,req.body??{}))
+  }catch(e){if(e instanceof DraftError){res.status(e.status).json({error:e.message});return}res.status(500).json({error:'Unable to prepare follow-up draft'})}
+})
+router.post('/treatment/:id/follow-up/draft/review', requireAuth, async(req,res)=>{
+  try {
+    if(!await currentDraftStaff(req.user!)){res.status(403).json({error:'Coordinator access required'});return}
+    res.json(await reviewTreatmentDraft(req.params.id,req.user!.id,req.body??{}))
+  }catch(e){if(e instanceof DraftError){res.status(e.status).json({error:e.message});return}res.status(500).json({error:'Unable to review follow-up draft'})}
+})
+router.post('/treatment/:id/follow-up/draft/send', requireAuth, async(req,res)=>{
+  try {
+    if(!await currentDraftStaff(req.user!)){res.status(403).json({error:'Coordinator access required'});return}
+    res.json(await sendTreatmentDraft(req.params.id,req.user!.id,req.body??{}))
+  }catch(e){if(e instanceof DraftError){res.status(e.status).json({error:e.message});return}res.status(500).json({error:'Unable to confirm send; check inbox before retrying'})}
+})
+
 router.get('/treatment/:id/coordination-history', requireAuth, async (req, res) => {
   try {
     if (!canAccessTreatmentCoordination(req.user!)) { res.status(403).json({ error: 'Access denied' }); return }
     const doctorId = await authenticatedDoctorId(prisma, req.user!)
     if (req.user!.role === 'DOCTOR' && !doctorId) { res.status(404).json({ error: 'Doctor record not found' }); return }
-    const plan = await prisma.treatmentPlan.findFirst({ where: { id: req.params.id, ...(doctorId ? { doctorId } : {}) }, select: { id: true } })
+    const plan = await prisma.treatmentPlan.findFirst({ where: { id: req.params.id, ...(doctorId ? { doctorId } : {}) }, select: { id: true, patientId:true } })
     if (!plan) { res.status(404).json({ error: 'Treatment plan not found' }); return }
-    const events = await prisma.treatmentFollowUpEvent.findMany({ where: { treatmentPlanId: plan.id }, orderBy: { createdAt: 'desc' }, take: 100 })
+    const events = (await prisma.treatmentFollowUpEvent.findMany({ where: { treatmentPlanId: plan.id }, orderBy: { createdAt: 'desc' }, take: 100 })).filter(event=>!event.eventType.startsWith('FOLLOW_UP_DRAFT_')||draftFields(event.newValues).patientId===plan.patientId)
     // Staff names for accountability; the event keeps the immutable actor ID.
     const actors = await prisma.user.findMany({
       where: { id: { in: [...new Set(events.map(event => event.actorId))] } },
       select: { id: true, firstName: true, lastName: true },
     })
     const actorNames = new Map(actors.map(actor => [actor.id, [actor.firstName, actor.lastName].filter(Boolean).join(' ')]))
-    res.json({ events: events.map(event => ({ ...event, actorName: actorNames.get(event.actorId) || null })) })
+    res.json({ events: events.map(event => ({ ...event, actorName: event.actorId === 'SYSTEM:treatment-scheduling' ? 'Scheduling automation' : actorNames.get(event.actorId) || null })) })
   } catch (error) {
     console.error('[Pipeline] coordination history failed:', error)
     res.status(500).json({ error: 'Failed to load coordination history' })
+  }
+})
+
+// PATCH /pipeline/treatment/:id/scheduling-task — staff-only task metadata.
+// The plan's clinical status, decision and follow-up fields are never changed.
+router.patch('/treatment/:id/scheduling-task', requireAuth, async (req, res) => {
+  try {
+    if (!canAccessTreatmentCoordination(req.user!)) { res.status(403).json({ error: 'Access denied' }); return }
+    const doctorId = req.user!.role === 'DOCTOR' ? await authenticatedDoctorId(prisma, req.user!) : null
+    if (req.user!.role === 'DOCTOR' && !doctorId) { res.status(404).json({ error: 'Doctor record not found' }); return }
+    const { ownerId, dueAt, action, expectedTaskVersion, expectedUpdatedAt } = req.body ?? {}
+    if (typeof ownerId !== 'string' || !ownerId.trim() || ownerId.length > 200 ||
+      typeof action !== 'string' || !action.trim() || action.length > 2000 ||
+      typeof dueAt !== 'string' || typeof expectedUpdatedAt !== 'string' ||
+      (expectedTaskVersion !== null && (typeof expectedTaskVersion !== 'string' || expectedTaskVersion.length > 15000))) {
+      res.status(400).json({ error: 'Owner, deadline, next action and current task version are required' }); return
+    }
+    const parsedDue = new Date(dueAt)
+    const parsedUpdatedAt = new Date(expectedUpdatedAt)
+    if (!Number.isFinite(parsedDue.getTime()) || !Number.isFinite(parsedUpdatedAt.getTime()) ||
+        parsedDue.toISOString() !== dueAt || parsedUpdatedAt.toISOString() !== expectedUpdatedAt) {
+      res.status(400).json({ error: 'Invalid deadline or plan version' }); return
+    }
+    const result = await prisma.$transaction(tx => reconcileSchedulingTask(tx, req.params.id, req.user!.id, {
+      ownerId, dueAt: parsedDue, action: action.trim(), expectedVersion: expectedTaskVersion, expectedUpdatedAt: parsedUpdatedAt, doctorId: doctorId ?? undefined,
+    }))
+    if (result.error === 'NOT_FOUND') { res.status(404).json({ error: 'Treatment procedure not found' }); return }
+    if (result.error === 'STALE') { res.status(409).json({ error: 'Scheduling state or task changed. Refresh and try again.' }); return }
+    if (result.error === 'INVALID_OWNER') { res.status(400).json({ error: 'Choose an active coordinator with treatment pipeline access' }); return }
+    res.json({ task: result.task })
+  } catch (error) {
+    console.error('[Pipeline] scheduling task update failed:', error)
+    res.status(500).json({ error: 'Failed to update scheduling task' })
   }
 })
 
@@ -687,6 +889,9 @@ router.patch('/treatment/:id/coordination', requireAuth, async (req, res) => {
       })
       if (count.count !== 1) throw new Error('COORDINATION_CHANGED')
       await tx.treatmentFollowUpEvent.create({ data: { treatmentPlanId: before.id, actorId: req.user!.id, eventType: changes.clinicalReviewRequired === false ? 'CLINICAL_REVIEW_CLEARED' : 'COORDINATION_UPDATED', previousValues: { ...before, createdAt: before.createdAt?.toISOString() ?? null, deferredContactAt: before.deferredContactAt?.toISOString() ?? null, updatedAt: before.updatedAt?.toISOString() ?? null, followUpAt: before.followUpAt?.toISOString() ?? null }, newValues: { ...changes, ...(changes.followUpAt instanceof Date ? { followUpAt: changes.followUpAt.toISOString() } : {}), ...(changes.deferredContactAt instanceof Date ? { deferredContactAt: changes.deferredContactAt.toISOString(), patientAgreedDeferredContact: true } : {}) } } })
+      if ('patientDecision' in changes || 'clinicalReviewRequired' in changes || 'coordinatorId' in changes) {
+        await reconcileSchedulingTask(tx, before.id, req.user!.id)
+      }
       return tx.treatmentPlan.findUniqueOrThrow({ where: { id: before.id } })
     })
     // A recorded decision or clinical hold changes automated-outreach
@@ -807,6 +1012,14 @@ router.post('/treatment/:id/follow-up/resolve', requireAuth, async (req, res) =>
       res.status(400).json({ error: 'resolution must be COMPLETED, DISMISSED, or RESCHEDULED' }); return
     }
     if (typeof note !== 'string' || !note.trim() || note.length > 2000) { res.status(400).json({ error: 'An outcome note is required (maximum 2000 characters)' }); return }
+    const draftId=req.body.draftId
+    const draftResponse=req.body.draftResponse
+    if(draftId!==undefined && (typeof draftId!=='string'||!draftResponseOptions.some(v=>v===draftResponse)||!await currentDraftStaff(req.user!))){
+      res.status(400).json({error:'A reviewed draft and a valid staff-recorded contact outcome are required'});return
+    }
+    if(draftId===undefined && draftResponse!==undefined){res.status(400).json({error:'Select a reviewed draft'});return}
+    const clinicalQuestion=draftId!==undefined&&draftResponse==='CLINICAL_QUESTION'
+    if(clinicalQuestion&&resolution==='RESCHEDULED'){res.status(409).json({error:'Refer clinical questions to the dentist before routine follow-up'});return}
     const nextAction = req.body.nextAction
     if (nextAction !== undefined && (typeof nextAction !== 'string' || nextAction.length > 2000)) {
       res.status(400).json({ error: 'Invalid next action (maximum 2000 characters)' }); return
@@ -823,7 +1036,7 @@ router.post('/treatment/:id/follow-up/resolve', requireAuth, async (req, res) =>
     if ('expectedUpdatedAt' in req.body && req.body.expectedUpdatedAt !== plan.updatedAt.toISOString()) {
       res.status(409).json({ error: 'This follow-up changed since you opened the case. Reload and try again.' }); return
     }
-    const updatedNextAction = nextAction === undefined ? plan.nextAction : nextAction.trim() || null
+    const updatedNextAction = clinicalQuestion ? 'Dentist review required: '+(typeof nextAction==='string'?nextAction.trim().slice(0,1900):'Review patient question') : nextAction === undefined ? plan.nextAction : nextAction.trim() || null
     // An undecided patient must leave every follow-up outcome with either a
     // documented next action or a documented dentist clinical hold.
     if (plan.patientDecision === 'Undecided' && !updatedNextAction && !plan.clinicalReviewRequired) {
@@ -866,6 +1079,10 @@ router.post('/treatment/:id/follow-up/resolve', requireAuth, async (req, res) =>
     const updatedNote = stamp
 
     await prisma.$transaction(async tx => {
+      if(draftId!==undefined){
+        await tx.$queryRaw`SELECT id FROM treatment_plans WHERE id = ${plan.id} FOR UPDATE`
+        await validateDraftOutcome(tx,plan.id,draftId)
+      }
       // Optimistic concurrency: a follow-up must not be resolved twice against
       // the same scheduled date. The event is committed only with the update.
       const changed = await tx.treatmentPlan.updateMany({
@@ -875,7 +1092,7 @@ router.post('/treatment/:id/follow-up/resolve', requireAuth, async (req, res) =>
           status: plan.status, patientDecision: plan.patientDecision,
           clinicalReviewRequired: plan.clinicalReviewRequired,
         },
-        data: { followUpAt: newFollowUpAt, followUpNote: updatedNote, ...(nextAction !== undefined ? { nextAction: updatedNextAction } : {}) },
+        data: { followUpAt: newFollowUpAt, followUpNote: updatedNote, ...(nextAction !== undefined || clinicalQuestion ? { nextAction: updatedNextAction } : {}), ...(clinicalQuestion?{clinicalReviewRequired:true}:{}) },
       })
       if (changed.count !== 1) throw new Error('FOLLOW_UP_CHANGED')
       await tx.treatmentFollowUpEvent.create({ data: {
@@ -888,7 +1105,7 @@ router.post('/treatment/:id/follow-up/resolve', requireAuth, async (req, res) =>
           nextAction: plan.nextAction,
           updatedAt: plan.updatedAt?.toISOString() ?? null,
         },
-        newValues: { followUpAt: newFollowUpAt?.toISOString() ?? null, followUpNote: updatedNote, nextAction: updatedNextAction }, outcome: note.trim(),
+        newValues: { followUpAt: newFollowUpAt?.toISOString() ?? null, followUpNote: updatedNote, nextAction: updatedNextAction, ...(draftId!==undefined?{draftId,draftResponse,patientId:plan.patientId}:{}), ...(clinicalQuestion?{clinicalReviewRequired:true}:{}) }, outcome: note.trim(),
       } })
     })
 
@@ -907,8 +1124,15 @@ router.post('/treatment/:id/follow-up/resolve', requireAuth, async (req, res) =>
       console.error('[Pipeline] follow-up committed but patient activity timeline failed:', activityError)
     }
 
+    if(clinicalQuestion&&plan.doctorId){
+      try {
+        const doctor=await prisma.doctor.findUnique({where:{id:plan.doctorId},select:{userId:true,isActive:true}})
+        if(doctor?.isActive)await notifyUsers({userIds:[doctor.userId],type:'SYSTEM',title:'Clinical review requested',body:'A treatment follow-up requires your clinical review.',href:'/doctor/patients/'+plan.patientId,category:'treatment.clinical_review'})
+      }catch{/* The durable clinical hold and follow-up event are already committed. */}
+    }
     res.json({ id: plan.id, resolution, followUpAt: newFollowUpAt })
   } catch (e) {
+    if(e instanceof DraftError){res.status(e.status).json({error:e.message});return}
     if (e instanceof Error && e.message === 'FOLLOW_UP_CHANGED') { res.status(409).json({ error: 'Follow-up was changed by another staff member; reload and try again' }); return }
     console.error('[Pipeline] follow-up resolve error:', e)
     res.status(500).json({ error: 'Failed to resolve follow-up' })

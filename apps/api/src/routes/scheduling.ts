@@ -1,4 +1,9 @@
+import { confirmationSchema } from '../utils/intelligent-treatment-scheduling'
+import { getPilotSettings,savePilotSettings,getIntelligentReadiness,recordIntelligentReadiness,recommendIntelligentSlots,validateIntelligentBooking,lockIntelligentSchedule,readPilotConfig,pilotCapacity,IntelligentSchedulingError,isStage6GuardError } from '../services/intelligent-treatment-scheduling.service'
+import { reconcileSchedulingTask } from '../services/treatment-scheduling-task.service'
 import { patientPhoneCandidates, samePatientName } from '../utils/patient-integrity'
+import { treatmentBookingEligibility, treatmentVisitSummary } from '../utils/treatment-booking'
+import { requiresHistoricalTreatmentReview } from '../utils/treatment-followup'
 import { Router } from 'express'
 import { z } from 'zod'
 import type { PrismaClient } from '@prisma/client'
@@ -305,11 +310,40 @@ const createApptSchema = z.object({
   endAt:     z.string().datetime().optional(),   // client-selected duration; use when provided
   notes:     z.string().optional(),
   treatmentPlanId: z.string().cuid().optional(),
+  treatmentCoordination: z.boolean().optional(),
+  additionalVisit: z.boolean().optional(),       // treatment mode only: staff confirm another visit in the sequence
   notify:    z.boolean().optional(),             // staff toggle — defaults to true (send) when omitted
   allowOverlap: z.boolean().optional(),          // explicit staff override, e.g. an emergency walk-in
+  intelligent: confirmationSchema.optional(),
+})
+
+function intelligentFailure(res:import('express').Response,error:unknown):boolean{
+  if(error instanceof IntelligentSchedulingError){res.status(error.status).json({code:'INTELLIGENT_SCHEDULING',error:error.message});return true}
+  if(isStage6GuardError(error)){res.status(409).json({code:'STAGE6_RESOURCE_CONFLICT',error:'This appointment conflicts with a verified resource reservation, or is already allocated. Cancel and rebook a verified slot if needed.'});return true}
+  return false
+}
+router.get('/intelligent/config',requireAuth,async(req,res)=>{
+ try{res.setHeader('Cache-Control','no-store');res.json(await getPilotSettings(req.user!))}catch(e){if(!intelligentFailure(res,e))res.status(500).json({error:'Unable to load pilot configuration'})}
+})
+router.put('/intelligent/config',requireAuth,async(req,res)=>{
+ try{const saved=await savePilotSettings(req.user!,req.body);await logAudit({userId:req.user!.id,actionType:'UPDATE',entityType:'SCHEDULING_CONFIG',entityId:'treatment_intelligent_scheduling_v1',entityName:'Intelligent scheduling configuration',req});res.json(saved)}catch(e){if(!intelligentFailure(res,e))res.status(500).json({error:'Unable to save pilot configuration'})}
+})
+router.get('/intelligent/capacity',requireAuth,async(req,res)=>{
+ try{res.setHeader('Cache-Control','no-store');res.json(await pilotCapacity(req.user!,req.query))}catch(e){if(!intelligentFailure(res,e))res.status(500).json({error:'Unable to load configured chair capacity'})}
+})
+router.get('/intelligent/:planId/readiness',requireAuth,async(req,res)=>{
+ try{res.setHeader('Cache-Control','no-store');res.json(await getIntelligentReadiness(req.user!,req.params.planId))}catch(e){if(!intelligentFailure(res,e))res.status(500).json({error:'Unable to load clinical readiness'})}
+})
+router.post('/intelligent/:planId/readiness',requireAuth,async(req,res)=>{
+ try{res.json(await recordIntelligentReadiness(req.user!,req.params.planId,req.body))}catch(e){if(!intelligentFailure(res,e))res.status(500).json({error:'Unable to record clinical readiness'})}
+})
+router.get('/intelligent/:planId/recommendations',requireAuth,async(req,res)=>{
+ try{res.setHeader('Cache-Control','no-store');res.json(await recommendIntelligentSlots(req.user!,req.params.planId,req.query))}catch(e){if(!intelligentFailure(res,e))res.status(500).json({error:'Unable to recommend available slots'})}
 })
 
 router.post('/appointments', requireAuth, clinicalStaff, validate(createApptSchema), auditLog('appointments'), async (req, res) => {
+  try {
+  if(req.body.intelligent && req.body.treatmentCoordination !== true){res.status(400).json({error:'Verified slots require treatment coordination'});return}
   const { patientId, serviceId, startAt, endAt: endAtStr, notes, notify, treatmentPlanId } = req.body
   let { doctorId } = req.body
   if (req.user!.role === 'DOCTOR') {
@@ -322,6 +356,15 @@ router.post('/appointments', requireAuth, clinicalStaff, validate(createApptSche
 
   const service = await prisma.service.findUnique({ where: { id: serviceId } })
   if (!service) { res.status(404).json({ error: 'Service not found' }); return }
+
+  if (req.body.treatmentCoordination === true) {
+    if (!treatmentPlanId) { res.status(400).json({ error: 'Treatment plan required' }); return }
+    if (!['ADMIN', 'DOCTOR', 'RECEPTIONIST'].includes(req.user!.role)) { res.status(403).json({ error: 'Access denied' }); return }
+    if (req.user!.role === 'RECEPTIONIST') {
+      try { if (JSON.parse(req.user!.permissions || '{}')?.treatmentPipeline === false) { res.status(403).json({ error: 'Access denied' }); return } }
+      catch { res.status(403).json({ error: 'Access denied' }); return }
+    }
+  }
 
   // A treatment link is optional, but when supplied it must belong to this
   // patient. Never infer a link from "same patient" or service name.
@@ -336,6 +379,8 @@ router.post('/appointments', requireAuth, clinicalStaff, validate(createApptSche
   const end = endAtStr
     ? new Date(endAtStr)
     : new Date(start.getTime() + service.durationMins * 60_000)
+
+  if (req.body.treatmentCoordination === true && (end <= start || start <= new Date())) { res.status(400).json({ error: 'Select a valid future appointment interval' }); return }
 
   const blocked = await prisma.blockedTime.findFirst({
     where: { doctorId, startAt: { lt: end }, endAt: { gt: start } },
@@ -358,14 +403,97 @@ router.post('/appointments', requireAuth, clinicalStaff, validate(createApptSche
     overlapOverrideOf = conflict?.id ?? null
   }
 
-  const appointment = await prisma.appointment.create({
+  const createArgs = {
     data: { patientId, doctorId, serviceId, startAt: start, endAt: end, notes, createdById: req.user!.id, treatmentPlanId: treatmentPlanId || null },
     include: {
       patient: { select: { id: true, firstName: true, lastName: true, phone: true } },
       doctor:  { include: { user: { select: { firstName: true, lastName: true, email: true } } } },
       service: true,
     },
-  })
+  }
+  let appointment: Awaited<ReturnType<typeof prisma.appointment.create<typeof createArgs>>>
+  if (req.body.treatmentCoordination === true) {
+    // Treatment-coordination mode only; ordinary calendar bookings below are unchanged.
+    const result = await prisma.$transaction(async tx => {
+      // Serialize coordination bookings for the same procedure, then recheck
+      // everything after the lock so two staff members cannot double-book it.
+      await tx.$queryRaw`SELECT id FROM treatment_plans WHERE id = ${treatmentPlanId} FOR UPDATE`
+      const plan = await tx.treatmentPlan.findFirst({ where: { id: treatmentPlanId, patientId } })
+      if (!plan) return { error: 'TREATMENT_NOT_FOUND' as const }
+      if (req.user!.role === 'DOCTOR' && plan.doctorId !== doctorId) return { error: 'TREATMENT_NOT_FOUND' as const }
+      const historical = await requiresHistoricalTreatmentReview(tx, plan)
+      const eligibility = treatmentBookingEligibility(plan, historical)
+      if (eligibility !== 'eligible') return { error: 'TREATMENT_NOT_ELIGIBLE' as const, eligibility }
+      if (!plan.doctorId) return { error: 'TREATMENT_DENTIST_REQUIRED' as const }
+      if (plan.serviceId && plan.serviceId !== serviceId) return { error: 'TREATMENT_SERVICE_MISMATCH' as const }
+      const linked = await tx.appointment.findMany({
+        where: { treatmentPlanId: plan.id },
+        select: { id: true, status: true, startAt: true, endAt: true },
+      })
+      const live = linked.filter(a => !(LIVE_BOOKING_EXCLUDED_STATUSES as readonly string[]).includes(a.status))
+      if (live.some(a => a.startAt < end && a.endAt > start)) return { error: 'TREATMENT_DUPLICATE_SLOT' as const }
+      const visits = treatmentVisitSummary(linked)
+      if ((visits.upcoming.length || visits.unrecordedCount) && req.body.additionalVisit !== true) {
+        return { error: 'TREATMENT_ALREADY_SCHEDULED' as const, upcoming: visits.upcoming.length, unrecorded: visits.unrecordedCount }
+      }
+      await lockIntelligentSchedule(tx)
+      const allocation=await validateIntelligentBooking(tx,req.user!,{planId:plan.id,patientId,doctorId,serviceId,start,end,confirmation:req.body.intelligent,allowOverlap:req.body.allowOverlap,additionalVisit:req.body.additionalVisit})
+      const booked = await tx.appointment.create({...createArgs,data:{...createArgs.data,...(allocation??{})}})
+      await tx.treatmentFollowUpEvent.create({ data: {
+        treatmentPlanId: plan.id, actorId: req.user!.id, eventType: 'TREATMENT_APPOINTMENT_BOOKED',
+        newValues: {
+          appointmentId: booked.id, startAt: start.toISOString(), endAt: end.toISOString(), doctorId, serviceId,
+          visitNumber: visits.attendedCount + visits.upcoming.length + visits.unrecordedCount + 1,
+          additionalVisit: req.body.additionalVisit === true,
+          ...(allocation ? {intelligentAllocation: allocation.schedulingResourceIds, ...allocation.schedulingEvidence} : {}),
+        },
+      } })
+      await reconcileSchedulingTask(tx, plan.id, req.user!.id)
+      return { booked }
+    })
+    if (!result.booked) {
+      const code = result.error!
+      const messages: Record<string, string> = {
+        TREATMENT_NOT_FOUND: 'Treatment procedure not found for this patient',
+        TREATMENT_NOT_ELIGIBLE: 'Only an accepted, clinically cleared procedure can be booked. Clarify partial acceptance or complete the dentist review first.',
+        TREATMENT_DENTIST_REQUIRED: 'Record the presenting dentist before booking this procedure',
+        TREATMENT_SERVICE_MISMATCH: 'Book this procedure with its planned service',
+        TREATMENT_DUPLICATE_SLOT: 'This procedure is already booked at an overlapping time',
+        TREATMENT_ALREADY_SCHEDULED: 'This procedure already has a booked or unrecorded visit. Confirm that this is an additional visit in the treatment sequence.',
+      }
+      res.status(code === 'TREATMENT_NOT_FOUND' ? 404 : 409).json({ ...result, code, error: messages[code] }); return
+    }
+    appointment = result.booked
+  } else if (treatmentPlanId) {
+    // Legacy bookings may already carry an explicit treatment plan link.
+    // Coordinate those with the same lock; otherwise a regular booking and
+    // a Stage 2 booking/reschedule could reserve the same procedure together.
+    const result = await prisma.$transaction(async tx => {
+      await tx.$queryRaw`SELECT id FROM treatment_plans WHERE id = ${treatmentPlanId} FOR UPDATE`
+      const currentPlan = await tx.treatmentPlan.findFirst({ where: { id: treatmentPlanId, patientId }, select: { id: true, serviceId: true } })
+      if (!currentPlan) return { error: 'TREATMENT_NOT_FOUND' as const }
+      const conflict = await tx.appointment.findFirst({
+        where: { treatmentPlanId, status: { notIn: [...LIVE_BOOKING_EXCLUDED_STATUSES] }, startAt: { lt: end }, endAt: { gt: start } },
+        select: { id: true },
+      })
+      if (conflict) return { error: 'TREATMENT_DUPLICATE_SLOT' as const }
+      await lockIntelligentSchedule(tx)
+      const {config}=await readPilotConfig(tx)
+      if(config.profiles.some(p=>p.serviceId===serviceId||p.serviceId===currentPlan.serviceId)) throw new IntelligentSchedulingError(409,'Use the treatment scheduling worklist for a verified pilot booking.')
+      const booked = await tx.appointment.create(createArgs)
+      await reconcileSchedulingTask(tx, currentPlan.id, req.user!.id)
+      return { booked }
+    })
+    if (!result.booked) {
+      res.status(409).json({
+        code: result.error,
+        error: result.error === 'TREATMENT_DUPLICATE_SLOT' ? 'This procedure already has an appointment at an overlapping time.' : 'Treatment procedure is no longer available for this patient',
+      }); return
+    }
+    appointment = result.booked
+  } else {
+    appointment = await prisma.appointment.create(createArgs)
+  }
 
   // Auto-sync to Google Calendar (fire-and-forget)
   syncAppointmentToGCal(appointment).catch(() => {})
@@ -390,6 +518,7 @@ router.post('/appointments', requireAuth, clinicalStaff, validate(createApptSche
     logAudit({ userId: req.user!.id, actionType: 'CREATE', entityType: 'APPOINTMENT', entityId: appointment.id, entityName: 'Overlapping booking approved by staff', notes: `Overlaps appointment ${overlapOverrideOf}`, severity: 'WARNING', req })
   }
   res.status(201).json({ ...appointment, service: { ...appointment.service, priceUGX: Number(appointment.service.priceUGX) } })
+  } catch(e) { if(!intelligentFailure(res,e)) { console.error('[Scheduling] appointment creation failed',(e as Error)?.message); res.status(500).json({error:'Unable to create appointment'}) } }
 })
 
 // ─── Reschedule / update appointment ─────────────────────────────────────────
@@ -413,6 +542,7 @@ const PATCH_VALID_STATUSES = [
 ]
 
 router.patch('/appointments/:id', requireAuth, clinicalStaff, validate(rescheduleSchema), auditLog('appointments'), async (req, res) => {
+  try {
   const existing = await prisma.appointment.findUnique({ where: { id: req.params.id }, include: { service: true } })
   if (!existing) { res.status(404).json({ error: 'Appointment not found' }); return }
   if (!(await appointmentVisibleToUser(prisma, req.user!, existing.id))) {
@@ -464,7 +594,7 @@ router.patch('/appointments/:id', requireAuth, clinicalStaff, validate(reschedul
     end = newEnd < minEnd ? minEnd : newEnd
   }
 
-  const updated = await prisma.appointment.update({
+  const updateArgs = {
     where: { id: req.params.id },
     data: {
       startAt: start, endAt: end,
@@ -477,7 +607,69 @@ router.patch('/appointments/:id', requireAuth, clinicalStaff, validate(reschedul
       doctor:  { include: { user: { select: { firstName: true, lastName: true } } } },
       service: true,
     },
-  })
+  }
+
+  // A calendar drag or resize of a linked treatment visit must use the
+  // same procedure lock as Stage 2 booking. The general calendar's
+  // clinician overlap setting cannot permit one procedure to occupy
+  // two appointments at once, including across different dentists.
+  const linkedPlanId = existing.treatmentPlanId
+  const effectiveStatus = req.body.status ?? existing.status
+  const changesBooking = !!rawStart || req.body.endAt !== undefined ||
+    doctorId !== existing.doctorId || serviceId !== existing.serviceId ||
+    ((LIVE_BOOKING_EXCLUDED_STATUSES as readonly string[]).includes(existing.status) &&
+      !(LIVE_BOOKING_EXCLUDED_STATUSES as readonly string[]).includes(effectiveStatus))
+  let updated: Awaited<ReturnType<typeof prisma.appointment.update<typeof updateArgs>>>
+  if (linkedPlanId && changesBooking && !(LIVE_BOOKING_EXCLUDED_STATUSES as readonly string[]).includes(effectiveStatus)) {
+    if (end <= start) { res.status(400).json({ error: 'Select a valid treatment appointment interval' }); return }
+    const result = await prisma.$transaction(async tx => {
+      await tx.$queryRaw`SELECT id FROM treatment_plans WHERE id = ${linkedPlanId} FOR UPDATE`
+      const current = await tx.appointment.findUnique({
+        where: { id: req.params.id },
+        select: { treatmentPlanId: true, updatedAt: true },
+      })
+      if (!current || current.treatmentPlanId !== linkedPlanId || current.updatedAt.getTime() !== existing.updatedAt.getTime()) {
+        return { error: 'TREATMENT_APPOINTMENT_CHANGED' as const }
+      }
+      const sameProcedure = await tx.appointment.findFirst({
+        where: {
+          treatmentPlanId: linkedPlanId, id: { not: existing.id },
+          status: { notIn: [...LIVE_BOOKING_EXCLUDED_STATUSES] },
+          startAt: { lt: end }, endAt: { gt: start },
+        }, select: { id: true },
+      })
+      if (sameProcedure) return { error: 'TREATMENT_DUPLICATE_SLOT' as const }
+      const blocked = await tx.blockedTime.findFirst({ where: { doctorId, startAt: { lt: end }, endAt: { gt: start } }, select: { id: true } })
+      if (blocked) return { error: 'TREATMENT_DENTIST_UNAVAILABLE' as const }
+      const overlapSetting = await tx.appSetting.findUnique({ where: { key: 'allow_overlapping_appointments' } })
+      if (overlapSetting?.value !== 'true') {
+        const conflict = await tx.appointment.findFirst({
+          where: { id: { not: existing.id }, doctorId, status: { notIn: [...LIVE_BOOKING_EXCLUDED_STATUSES] }, startAt: { lt: end }, endAt: { gt: start } },
+          select: { id: true },
+        })
+        if (conflict) return { error: 'DOCTOR_CONFLICT' as const }
+      }
+      return { updated: await tx.appointment.update(updateArgs) }
+    })
+    if (!result.updated) {
+      const code = result.error!
+      const messages: Record<string, string> = {
+        TREATMENT_APPOINTMENT_CHANGED: 'Appointment changed by another staff member. Refresh and try again.',
+        TREATMENT_DUPLICATE_SLOT: 'This procedure already has an appointment at an overlapping time.',
+        TREATMENT_DENTIST_UNAVAILABLE: 'Doctor is unavailable during this time',
+        DOCTOR_CONFLICT: 'Time slot conflict — doctor already booked',
+      }
+      res.status(409).json({ code, error: messages[code] }); return
+    }
+    updated = result.updated
+  } else {
+    updated = await prisma.appointment.update(updateArgs)
+  }
+
+  if (linkedPlanId) {
+    try { await prisma.$transaction(tx => reconcileSchedulingTask(tx, linkedPlanId, req.user!.id)) }
+    catch (error) { console.error('[TreatmentScheduling] Reschedule reconciliation failed:', error) }
+  }
 
   // Auto-sync to Google Calendar (fire-and-forget)
   syncAppointmentToGCal(updated).catch(() => {})
@@ -509,6 +701,7 @@ router.patch('/appointments/:id', requireAuth, clinicalStaff, validate(reschedul
   }
 
   res.json({ ...updated, service: { ...updated.service, priceUGX: Number(updated.service.priceUGX) } })
+  } catch(e) { if(!intelligentFailure(res,e)) { console.error('[Scheduling] appointment update failed',(e as Error)?.message); res.status(500).json({error:'Unable to update appointment'}) } }
 })
 
 // Structured status history for Practice Intelligence: one row per real
@@ -600,9 +793,17 @@ router.patch('/appointments/:id/status', requireAuth, auditLog('appointments'), 
       },
     })
   } catch (e: any) {
+    if (intelligentFailure(res,e)) return
     console.error('[CHECKIN ERROR]', JSON.stringify({ message: e?.message, code: e?.code, meta: e?.meta, stack: e?.stack?.split('\n').slice(0, 5) }))
     if (e?.code === 'P2025') { res.status(404).json({ error: 'Appointment not found' }); return }
     res.status(500).json({ error: 'Failed to update appointment status' }); return
+  }
+
+  if (appointment.treatmentPlanId) {
+    // Recheck committed state; the periodic sweep retries if this best-effort
+    // reconciliation fails, without blocking essential clinical status changes.
+    try { await prisma.$transaction(tx => reconcileSchedulingTask(tx, appointment.treatmentPlanId, req.user!.id)) }
+    catch (error) { console.error('[TreatmentScheduling] Status reconciliation failed:', error) }
   }
 
   await recordStatusEvent({

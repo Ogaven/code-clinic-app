@@ -6,7 +6,8 @@ import { buildExecutiveReport, type ExecutivePeriod } from '../services/executiv
 import { sendExecutiveReportEmail } from '../services/communications/email'
 import { startOfKampalaDay, endOfKampalaDay, startOfKampalaWeek, startOfKampalaMonth, startOfNextKampalaMonth, kampalaTodayRange } from '../utils/kampala-time'
 import { getPatientActivitySummary, getAppointmentStatusBreakdown, getPatientsSeen, splitNewAndReturning, ATTENDED_STATUSES } from '../services/patient-analytics.service'
-import { isAccepted, isDeclined, computeMoneyAtRisk } from '../services/treatment-classification.service'
+import { buildTreatmentConversion } from '../services/treatment-conversion.service'
+import { loadTreatmentConversion } from '../services/treatment-conversion-data.service'
 
 const router = Router()
 
@@ -35,41 +36,56 @@ router.post('/executive/test-email', requireAuth, adminOnly, async (req, res) =>
   }
 })
 
-type PatientEntry = { name: string; service: string; date: string; value: number }
+// The UI sends Kampala calendar dates; use half-open UTC boundaries.
+function conversionDate(raw: unknown, end = false): Date | null {
+  if(typeof raw!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(raw))return null
+  const utc=new Date(raw+'T00:00:00.000Z')
+  if(!Number.isFinite(utc.getTime())||utc.toISOString().slice(0,10)!==raw)return null
+  return new Date(utc.getTime()-10_800_000+(end?86_400_000:0))
+}
+
+router.get('/treatment-conversion',requireAuth,adminOnly,async(req,res)=>{
+  try {
+    const now=new Date()
+    const all=req.query.period==='all'
+    const start=all?null:req.query.from===undefined?startOfKampalaMonth(now):conversionDate(req.query.from)
+    const end=all?null:req.query.to===undefined?startOfNextKampalaMonth(now):conversionDate(req.query.to,true)
+    if(!all&&(!start||!end||start>=end)){res.status(400).json({error:'Choose a valid date range'});return}
+    const mode=req.query.mode==='decision'?'decision':'presentation'
+    const filter=(key:string)=>typeof req.query[key]==='string'?String(req.query[key]).trim().slice(0,200)||undefined:undefined
+    const result=await loadTreatmentConversion({start,end,mode,now,doctorId:filter('doctorId'),coordinatorId:filter('coordinatorId'),category:filter('category'),includeDetails:req.query.summary!=='1',view:filter('view'),page:Number(req.query.page)||1})
+    res.json({...result,start,end})
+  }catch(e){console.error('[Reports] treatment conversion error',e);res.status(500).json({error:'Unable to load treatment conversion'})}
+})
+
+type PatientEntry = { name: string; service: string; date: string; value: number | null }
 
 // GET /reports/case-acceptance?from=YYYY-MM-DD&to=YYYY-MM-DD&doctorId=...
-router.get('/case-acceptance', requireAuth, async (req, res) => {
+router.get('/case-acceptance', requireAuth, adminOnly, async (req, res) => {
   try {
     const now = new Date()
     const defaultFrom = startOfKampalaMonth(now)
-    const defaultTo   = new Date(startOfNextKampalaMonth(now).getTime() - 1)
+    const defaultTo   = startOfNextKampalaMonth(now)
 
-    const fromDate = req.query.from ? new Date((req.query.from as string) + 'T00:00:00.000Z') : defaultFrom
-    const toDate   = req.query.to   ? new Date((req.query.to   as string) + 'T23:59:59.999Z') : defaultTo
+    const fromDate = req.query.from ? conversionDate(req.query.from) : defaultFrom
+    const toDate   = req.query.to ? conversionDate(req.query.to,true) : defaultTo
+    if(!fromDate||!toDate||fromDate>=toDate){res.status(400).json({error:'Choose a valid date range'});return}
 
-    const plans = await prisma.treatmentPlan.findMany({
-      where: { createdAt: { gte: fromDate, lte: toDate } },
+    const allPlans = await prisma.treatmentPlan.findMany({
+      where: typeof req.query.doctorId==='string'&&req.query.doctorId?{doctorId:req.query.doctorId}:{},
       include: {
-        appointments: { select: { status: true, createdAt: true } },
-        patient: {
-          select: {
-            firstName: true,
-            lastName: true,
-            appointments: {
-              where: {
-                startAt: { gte: fromDate, lte: toDate },
-                status: { not: 'CANCELLED' },
-              },
-              include: {
-                doctor: { include: { user: { select: { id: true, firstName: true, lastName: true } } } },
-              },
-              orderBy: { startAt: 'asc' },
-              take: 1,
-            },
-          },
-        },
+        appointments:{select:{id:true,patientId:true,status:true,createdAt:true,createdById:true,startAt:true,endAt:true}},
+        patient:{select:{firstName:true,lastName:true,isActive:true}},
+        doctor:{select:{id:true,user:{select:{id:true,firstName:true,lastName:true}}}},
+        coordinationEvents:{select:{treatmentPlanId:true,eventType:true,createdAt:true,previousValues:true,newValues:true}},
       },
     })
+    const safePlans=allPlans.map(p=>({...p,appointments:p.appointments.filter(a=>a.patientId===p.patientId)}))
+    const conversion=buildTreatmentConversion(safePlans,safePlans.flatMap(p=>p.coordinationEvents),{start:fromDate,end:toDate,mode:'presentation',now})
+    const byId=new Map(conversion.rows.map(row=>[row.id,row]))
+    const plans=safePlans.filter(p=>byId.get(p.id)?.cohort)
+    const acceptedDecision=(p:{id:string})=>byId.get(p.id)?.decision==='Accepted'
+    const declinedDecision=(p:{id:string})=>byId.get(p.id)?.decision==='Declined'
 
     // Resolve service names from serviceId (no Prisma relation on TreatmentPlan)
     const serviceIds = [...new Set(plans.map((p: any) => p.serviceId).filter(Boolean))] as string[]
@@ -87,7 +103,8 @@ router.get('/case-acceptance', requireAuth, async (req, res) => {
     ] as const
     const seenAppointments = await prisma.appointment.findMany({
       where: {
-        startAt: { gte: fromDate, lte: toDate },
+        startAt: { gte: fromDate, lt: toDate },
+        ...(typeof req.query.doctorId==='string'&&req.query.doctorId?{doctorId:req.query.doctorId}:{}),
         status: { in: [...seenStatuses] as any },
       },
       select: {
@@ -110,20 +127,15 @@ router.get('/case-acceptance', requireAuth, async (req, res) => {
     function patientName(p: any) { return `${proper(p.firstName)} ${proper(p.lastName)}`.trim() }
 
     const presented  = plans.length
-    const accepted   = plans.filter((p: any) => isAccepted(p)).length
-    const followUp   = plans.filter((p: any) => p.status === 'Planned').length
-    const declined   = plans.filter((p: any) => isDeclined(p)).length
+    const accepted   = conversion.summary.acceptedCount
+    const planned    = plans.filter(p => p.status === 'Planned').length
+    const followUp   = plans.filter(p => p.status === 'Planned' && !acceptedDecision(p) && !declinedDecision(p)).length
+    const declined   = conversion.summary.declinedCount
     const onHold     = plans.filter((p: any) => p.status === 'On Hold').length
     const inProgress = plans.filter((p: any) => p.status === 'In Progress').length
     const completed  = plans.filter((p: any) => p.status === 'Completed').length
-    const acceptanceRate = presented > 0 ? Math.round((accepted / presented) * 100) : 0
 
-    // Shared definition (treatment-classification.service.ts), same number
-    // pipeline.ts's "Money at Risk" KPI card shows — not a second, possibly
-    // disagreeing definition of the same metric name.
-    const moneyAtRisk = computeMoneyAtRisk(
-      (plans as any[]).map(p => ({ status: p.status, appointments: p.appointments, value: Math.round(p.costPerUnit * p.quantity - p.discount) })),
-    )
+    const moneyAtRisk=conversion.summary.moneyAtRisk
 
     // Per-doctor breakdown with patient lists
     const doctorMap = new Map<string, {
@@ -140,10 +152,9 @@ router.get('/case-acceptance', requireAuth, async (req, res) => {
       /\b(crown|crowns|aligner|aligners|brace|braces)\b/i.test(service)
 
     for (const plan of plans as any[]) {
-      const appt       = plan.patient.appointments[0]
-      const doctorKey  = appt?.doctor?.id ?? 'unassigned'
-      const doctorName = appt?.doctor?.user
-        ? `Dr. ${proper(appt.doctor.user.firstName)} ${proper(appt.doctor.user.lastName)}`
+      const doctorKey = plan.doctor?.id ?? 'unassigned'
+      const doctorName = plan.doctor?.user
+        ? `Dr. ${proper(plan.doctor.user.firstName)} ${proper(plan.doctor.user.lastName)}`
         : 'Unassigned'
 
       if (!doctorMap.has(doctorKey)) {
@@ -159,7 +170,7 @@ router.get('/case-acceptance', requireAuth, async (req, res) => {
       entry.presented++
 
       const svcName  = plan.serviceId ? (svcMap.get(plan.serviceId) ?? plan.stage) : plan.stage
-      const dateStr  = (plan.createdAt as Date).toISOString().slice(0, 10)
+      const dateStr = byId.get(plan.id)?.presentationEvidenceAt?.toISOString().slice(0,10) ?? 'Unknown'
       // discount is a flat UGX amount, not a percentage — confirmed by the
       // patient-profile Treatment Plan form, which literally labels the field
       // "Discount (UGX)" and treats it as `costPerUnit * quantity - discount`
@@ -168,14 +179,14 @@ router.get('/case-acceptance', requireAuth, async (req, res) => {
       // is a percentage formula applied to a currency amount — for any plan
       // with a real UGX discount (e.g. 100,000), that produced wildly wrong
       // (often deeply negative) values instead of a simple subtraction.
-      const value    = Math.round(plan.costPerUnit * plan.quantity - plan.discount)
+      const value = byId.get(plan.id)?.quote ?? null
       const pName    = patientName(plan.patient)
       const row      = { name: pName, service: svcName, date: dateStr, value }
       const isHighValue = highValueProcedure(String(svcName || ''))
       if (isHighValue) entry.highValuePresented++
 
-      if (isAccepted(plan))                                    { entry.accepted++; if (isHighValue) entry.highValueAccepted++; entry.patients.accepted.push(row) }
-      else if (isDeclined(plan))                               { entry.declined++;  entry.patients.declined.push(row) }
+      if (acceptedDecision(plan))                                    { entry.accepted++; if (isHighValue) entry.highValueAccepted++; entry.patients.accepted.push(row) }
+      else if (declinedDecision(plan))                               { entry.declined++;  entry.patients.declined.push(row) }
       else if (plan.status === 'Planned')                      { entry.followUp++;  entry.patients.pending.push(row) }
       else if (plan.status === 'On Hold')                      { entry.onHold++ }
     }
@@ -202,9 +213,9 @@ router.get('/case-acceptance', requireAuth, async (req, res) => {
     const byDoctor = Array.from(doctorMap.values())
       .map(d => {
         const patientsSeen = seenByDoctor.get(d.id)?.size ?? 0
-        const rawAcceptanceRate = d.presented > 0 ? Math.round((d.accepted / d.presented) * 100) : 0
+        const rawAcceptanceRate = d.presented > 0 ? Math.round((d.accepted / d.presented) * 1000) / 10 : null
         const volumeFactor = Math.min(1, patientsSeen / patientVolumeBenchmark)
-        let acceptanceRate = Math.round(rawAcceptanceRate * volumeFactor)
+        let acceptanceRate = Math.round((rawAcceptanceRate ?? 0) * volumeFactor)
 
         // A 100% result made only from low-volume routine cases must not read as
         // target achievement. Until at least one requested high-value procedure
@@ -227,8 +238,8 @@ router.get('/case-acceptance', requireAuth, async (req, res) => {
       : 0
 
     res.json({
-      summary: { presented, accepted, followUp, declined, onHold, completed, moneyAtRisk, acceptanceRate: adjustedClinicAcceptanceRate, rawAcceptanceRate: acceptanceRate, target: 90, patientVolumeBenchmark },
-      byStatus: { planned: followUp, inProgress, completed, onHold, declined },
+      summary: { presented, accepted, followUp, declined, onHold, completed, moneyAtRisk, acceptanceRate: adjustedClinicAcceptanceRate, rawAcceptanceRate: conversion.summary.caseAcceptanceRate, valueAcceptanceRate: conversion.summary.valueAcceptanceRate, presentedValue: conversion.summary.presentedValue, acceptedValue: conversion.summary.acceptedValue, partialCount: conversion.summary.partialCount, unknownPresentationCount: conversion.summary.undocumentedPresentations, target: 90, patientVolumeBenchmark },
+      byStatus: { planned, inProgress, completed, onHold, declined },
       byDoctor,
     })
   } catch (e: any) {

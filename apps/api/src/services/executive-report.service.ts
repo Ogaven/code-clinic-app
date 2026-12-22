@@ -1,5 +1,5 @@
 import { prisma } from '../lib/prisma'
-import { isAccepted, isDeclined, computeMoneyAtRisk } from './treatment-classification.service'
+import { loadTreatmentConversion } from './treatment-conversion-data.service'
 import { getAppointmentStatusBreakdown, getPatientActivitySummary } from './patient-analytics.service'
 import { buildAcquisitionRevenueReport, buildSourceOutcomeEvidence } from '../crm-automation/revenue-attribution.service'
 
@@ -87,12 +87,10 @@ async function snapshot(start: Date, end: Date) {
   }
   const busiest = [...hourCounts.entries()].sort((a, b) => b[1] - a[1])[0]
 
-  const acceptedPlans = plans.filter(p => isAccepted(p))
-  const declinedPlans = plans.filter(p => isDeclined(p))
+  const conversion = (await loadTreatmentConversion({start,end,mode:'presentation'})).summary
   const statusCount = (s: string) => plans.filter(p => p.status === s).length
   const statusValue = (s: string) => plans.filter(p => p.status === s).reduce((sum, p) => sum + planValue(p), 0)
-  const presentedValue = plans.reduce((sum, p) => sum + planValue(p), 0)
-  const acceptedValue = acceptedPlans.reduce((sum, p) => sum + planValue(p), 0)
+
 
   const feedbackAverage = feedback.length ? Math.round((feedback.reduce((s, f) => s + f.rating, 0) / feedback.length) * 10) / 10 : null
   const reviewByStatus: Record<string, number> = {}
@@ -171,18 +169,20 @@ async function snapshot(start: Date, end: Date) {
       byChannel,
     },
     treatment: {
-      plansPresented: plans.length,
-      presentedValueUGX: presentedValue,
-      accepted: acceptedPlans.length,
-      acceptedValueUGX: acceptedValue,
+      plansPresented: conversion.presentedCount,
+      presentedValueUGX: conversion.presentedValue,
+      accepted: conversion.acceptedCount,
+      acceptedValueUGX: conversion.acceptedValue,
       planned: statusCount('Planned'),
       inProgress: statusCount('In Progress'),
       completed: statusCount('Completed'),
       onHold: statusCount('On Hold'),
       followUpRequested: plans.filter(p => !!p.followUpAt).length,
-      declined: declinedPlans.length,
-      acceptanceRate: plans.length ? Math.round((acceptedPlans.length / plans.length) * 1000) / 10 : 0,
-      moneyAtRiskUGX: computeMoneyAtRisk(plans.map(p => ({ status: p.status, appointments: p.appointments, value: planValue(p) }))),
+      declined: conversion.declinedCount,
+      acceptanceRate: conversion.caseAcceptanceRate,
+      moneyAtRiskUGX: conversion.moneyAtRisk,
+      missingQuoteCount: conversion.presentedMissingValue,
+      moneyAtRiskMissingQuoteCount: conversion.moneyAtRiskMissingValue,
       valuesByStage: { planned: statusValue('Planned'), inProgress: statusValue('In Progress'), completed: statusValue('Completed'), onHold: statusValue('On Hold') },
     },
     finance: {
@@ -227,9 +227,9 @@ export async function buildExecutiveReport(kind: ExecutivePeriod) {
   if (current.crm.attributedRevenue.collectedUGX) wins.push(`UGX ${current.crm.attributedRevenue.collectedUGX.toLocaleString('en-US')} collected is cleanly attributable to this period's acquired-lead cohort.`)
   if (current.communications.afterHoursInbound) wins.push(`${current.communications.afterHoursInbound} inbound message(s) were engaged outside clinic opening hours.`)
   if (current.automation.touchesSent) wins.push(`${current.automation.touchesSent} live automated follow-up/reminder touch(es) were sent.`)
-  if (current.treatment.acceptedValueUGX) wins.push(`UGX ${current.treatment.acceptedValueUGX.toLocaleString('en-US')} of treatment presented in this period is classified as accepted.`)
+  if (current.treatment.acceptedValueUGX) wins.push(`UGX ${current.treatment.acceptedValueUGX.toLocaleString('en-US')} in known current quotes for treatment with documented full acceptance in the presentation cohort.`)
 
-  if (current.treatment.moneyAtRiskUGX) opportunities.push(`UGX ${current.treatment.moneyAtRiskUGX.toLocaleString('en-US')} is treatment opportunity currently classified as money at risk for plans created in this period.`)
+  if (current.treatment.moneyAtRiskUGX) opportunities.push(`UGX ${current.treatment.moneyAtRiskUGX.toLocaleString('en-US')} is the known current quoted value of eligible first visits still needing booking (all time).`)
   if (current.finance.outstandingUGX) opportunities.push(`UGX ${current.finance.outstandingUGX.toLocaleString('en-US')} remains outstanding on invoices created in this period.`)
   if (current.crmOperations.waitlistActive) opportunities.push(`${current.crmOperations.waitlistActive} patient(s) are currently on the active waitlist.`)
 

@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { X, Search, Loader2, Plus, User, Phone } from 'lucide-react'
 import { cn, formatPhone } from '@/lib/utils'
 import Avatar from '@/components/ui/Avatar'
@@ -10,6 +10,17 @@ interface Service  { id: string; name: string; durationMins: number; priceUGX: n
 interface Doctor   { id: string; firstName: string; lastName: string; colour: string; specialisation?: string }
 interface Patient  { id: string; firstName: string; lastName: string; phone: string }
 
+// Treatment-coordination mode (Priority 2): books a visit for one accepted
+// procedure through the same endpoint and calendar as every other booking. The
+// API rechecks eligibility under a row lock; nothing here bypasses that.
+export interface TreatmentBookingContext {
+  planId:       string
+  name:         string
+  serviceId:    string | null
+  doctorId:     string | null
+  durationMins?: number | null
+}
+
 interface Props {
   open:             boolean
   onClose:          () => void
@@ -17,9 +28,10 @@ interface Props {
   prefillStartAt?:   Date
   prefillPatient?:   Patient
   onBooked?:         () => void
+  treatment?:        TreatmentBookingContext
 }
 
-export default function BookingDrawer({ open, onClose, prefillDoctorId, prefillStartAt, prefillPatient, onBooked }: Props) {
+export default function BookingDrawer({ open, onClose, prefillDoctorId, prefillStartAt, prefillPatient, onBooked, treatment }: Props) {
   const token   = typeof window !== 'undefined' ? localStorage.getItem('cc_token') : null
   const headers = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }
   const API     = '/api-proxy'
@@ -50,9 +62,15 @@ export default function BookingDrawer({ open, onClose, prefillDoctorId, prefillS
   const [newPatientForm, setNewPatientForm] = useState<PatientFormValues>(EMPTY_PATIENT_FORM)
   const [creatingPt, setCreatingPt] = useState(false)
 
+  // The close animation resets the form after 300 ms; reopening within that
+  // window (e.g. booking the next visit right away) must not lose the new
+  // selections to the stale reset.
+  const resetTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+
   // On open — load services & doctors
   useEffect(() => {
     if (!open) return
+    if (resetTimer.current) { clearTimeout(resetTimer.current); resetTimer.current = null }
     setSvcSearch('')
     setError(null)
     // Pre-fill date/time from slot click
@@ -76,8 +94,9 @@ export default function BookingDrawer({ open, onClose, prefillDoctorId, prefillS
     fetch(`${API}/doctors`, { headers }).then((r) => r.json()).then((d) => {
       const list = Array.isArray(d) ? d : []
       setDoctors(list)
-      if (prefillDoctorId) {
-        const doc = list.find((x: Doctor) => x.id === prefillDoctorId)
+      const preferredDoctor = treatment?.doctorId || prefillDoctorId
+      if (preferredDoctor) {
+        const doc = list.find((x: Doctor) => x.id === preferredDoctor)
         if (doc) setSelDoctor(doc)
       }
     }).catch(() => {})
@@ -85,6 +104,13 @@ export default function BookingDrawer({ open, onClose, prefillDoctorId, prefillS
 
   // Sync duration when service changes
   useEffect(() => { if (selService) setSelDuration(selService.durationMins) }, [selService])
+
+  // Treatment mode: the planned procedure's service is preselected and fixed.
+  useEffect(() => {
+    if (!open || !treatment?.serviceId) return
+    const planned = services.find(s => s.id === treatment.serviceId)
+    if (planned) setSelService(planned)
+  }, [open, services, treatment?.serviceId])
 
   // Patient search
   useEffect(() => {
@@ -131,12 +157,22 @@ export default function BookingDrawer({ open, onClose, prefillDoctorId, prefillS
     try {
       const startAt = new Date(`${selDate}T${selTime}:00+03:00`).toISOString()
       const endAt   = new Date(new Date(startAt).getTime() + selDuration * 60000).toISOString()
+      let additionalVisit = false
       const book = (allowOverlap: boolean) => fetch(`${API}/scheduling/appointments`, {
         method: 'POST', headers,
-        body: JSON.stringify({ patientId: selPatient.id, doctorId: selDoctor.id, serviceId: selService.id, startAt, endAt, notes, notify: notifyPatient, ...(allowOverlap ? { allowOverlap: true } : {}) }),
+        body: JSON.stringify({ patientId: selPatient.id, doctorId: selDoctor.id, serviceId: selService.id, startAt, endAt, notes, notify: notifyPatient, ...(allowOverlap ? { allowOverlap: true } : {}),
+          ...(treatment ? { treatmentPlanId: treatment.planId, treatmentCoordination: true, ...(additionalVisit ? { additionalVisit: true } : {}) } : {}) }),
       })
       let res  = await book(false)
       let data = await res.json()
+      // A procedure that already has a booked or unrecorded visit needs an
+      // explicit confirmation that this is another visit in the sequence.
+      if (treatment && res.status === 409 && data.code === 'TREATMENT_ALREADY_SCHEDULED' &&
+          window.confirm(`${data.error}\n\nBook this as an additional visit for ${treatment.name}?`)) {
+        additionalVisit = true
+        res  = await book(false)
+        data = await res.json()
+      }
       // Conflict checking is on: staff may still double-book deliberately (e.g. an emergency walk-in).
       if (res.status === 409 && data.code === 'DOCTOR_CONFLICT' &&
           window.confirm(`${data.error}. Book this overlapping appointment anyway (for example, an emergency walk-in)?`)) {
@@ -152,7 +188,8 @@ export default function BookingDrawer({ open, onClose, prefillDoctorId, prefillS
 
   function handleClose() {
     onClose()
-    setTimeout(() => {
+    resetTimer.current = setTimeout(() => {
+      resetTimer.current = null
       setSelPatient(null); setSelService(null); setSelDoctor(null)
       setPatientQ(''); setPatients([]); setNotes(''); setError(null)
       setShowNewPt(false)
@@ -162,9 +199,11 @@ export default function BookingDrawer({ open, onClose, prefillDoctorId, prefillS
   }
 
   // Group services by category, filtered by search
-  const filteredServices = svcSearch.trim()
-    ? services.filter(s => s.name.toLowerCase().includes(svcSearch.toLowerCase().trim()))
-    : services
+  const filteredServices = treatment?.serviceId
+    ? services.filter(s => s.id === treatment.serviceId)
+    : svcSearch.trim()
+      ? services.filter(s => s.name.toLowerCase().includes(svcSearch.toLowerCase().trim()))
+      : services
   const categories = [...new Set(filteredServices.map((s) => s.category || 'General'))].sort()
 
   const inputCls = "w-full px-3 py-2.5 text-sm border border-gray-200 dark:border-gray-600 rounded-xl bg-white dark:bg-gray-700 text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-clinic-blue/20 focus:border-clinic-blue focus:bg-white dark:focus:bg-gray-600 transition-all"
@@ -179,8 +218,8 @@ export default function BookingDrawer({ open, onClose, prefillDoctorId, prefillS
         {/* Header */}
         <div className="flex items-center justify-between px-5 py-4 border-b border-gray-100 dark:border-white/10">
           <div>
-            <h2 className="text-base font-bold text-clinic-navy dark:text-white">New Appointment</h2>
-            <p className="text-xs text-gray-400 mt-0.5">Book a patient visit</p>
+            <h2 className="text-base font-bold text-clinic-navy dark:text-white">{treatment ? 'Book Treatment Visit' : 'New Appointment'}</h2>
+            <p className="text-xs text-gray-400 mt-0.5">{treatment ? treatment.name : 'Book a patient visit'}</p>
           </div>
           <button onClick={handleClose} className="p-2 rounded-xl hover:bg-gray-100 dark:hover:bg-white/10 text-gray-400 transition-colors">
             <X size={17} />
@@ -194,11 +233,11 @@ export default function BookingDrawer({ open, onClose, prefillDoctorId, prefillS
           <div>
             <div className="flex items-center justify-between mb-1.5">
               <label className="text-xs font-bold text-gray-600 dark:text-gray-400 uppercase tracking-wide">Patient</label>
-              <button
+              {!treatment && <button
                 onClick={() => setShowNewPt(!showNewPt)}
                 className="flex items-center gap-1 text-xs font-semibold text-clinic-blue hover:text-clinic-navy transition-colors">
                 <Plus size={12} /> New patient
-              </button>
+              </button>}
             </div>
 
             {/* New patient form — full parity with the main Add Patient
@@ -206,7 +245,7 @@ export default function BookingDrawer({ open, onClose, prefillDoctorId, prefillS
                 inline (not collapsed) when toggled or when search returns
                 0 results; the drawer body itself scrolls so every field
                 stays reachable without leaving this panel. */}
-            {(showNewPt || (patientQ.length >= 2 && !searching && patients.length === 0 && !selPatient)) && (
+            {!treatment && (showNewPt || (patientQ.length >= 2 && !searching && patients.length === 0 && !selPatient)) && (
               <div className="mb-3 p-4 bg-blue-50 dark:bg-blue-900/10 border border-blue-200 dark:border-blue-800/40 rounded-xl">
                 <p className="text-xs font-semibold text-clinic-navy dark:text-blue-300 mb-3">
                   {patientQ.length >= 2 && !showNewPt && patients.length === 0
@@ -225,13 +264,13 @@ export default function BookingDrawer({ open, onClose, prefillDoctorId, prefillS
             )}
 
             {/* Search */}
-            <div className="relative">
+            {!treatment && <div className="relative">
               <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
               <input value={patientQ} onChange={(e) => setPatientQ(e.target.value)}
                 placeholder="Search name or phone..."
                 className={cn(inputCls, 'pl-9 pr-8')} />
               {searching && <Loader2 size={13} className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 animate-spin" />}
-            </div>
+            </div>}
 
             {/* Dropdown results */}
             {patients.length > 0 && !selPatient && (
@@ -258,10 +297,10 @@ export default function BookingDrawer({ open, onClose, prefillDoctorId, prefillS
                   <p className="text-sm font-semibold text-emerald-800 truncate">{selPatient.firstName} {selPatient.lastName}</p>
                   <p className="text-xs text-emerald-600">{formatPhone(selPatient.phone)}</p>
                 </div>
-                <button onClick={() => { setSelPatient(null); setPatientQ('') }}
+                {!treatment && <button onClick={() => { setSelPatient(null); setPatientQ('') }}
                   className="text-emerald-500 hover:text-emerald-700 transition-colors flex-shrink-0">
                   <X size={14} />
-                </button>
+                </button>}
               </div>
             )}
           </div>

@@ -125,9 +125,9 @@ export async function sendExecutiveReportEmail(to: string, report: any) {
     ['Active waitlist',c.crmOperations.waitlistActive],['Waitlist fulfilled',c.crmOperations.waitlistFulfilled]
   ])}
   ${section('Treatment Pipeline & Opportunity',[
-    ['Plans presented',c.treatment.plansPresented],['Presented value',ugx(c.treatment.presentedValueUGX)],['Planned',c.treatment.planned],['In progress',c.treatment.inProgress],
+    ['Plans presented',c.treatment.plansPresented],['Known presented quote value',ugx(c.treatment.presentedValueUGX)],['Missing cohort quotes',c.treatment.missingQuoteCount],['Missing unbooked quotes',c.treatment.moneyAtRiskMissingQuoteCount],['Planned',c.treatment.planned],['In progress',c.treatment.inProgress],
     ['Completed',c.treatment.completed],['On hold',c.treatment.onHold],['Follow-up requested',c.treatment.followUpRequested],['Accepted',c.treatment.accepted],
-    ['Accepted value',ugx(c.treatment.acceptedValueUGX)],['Acceptance rate',c.treatment.acceptanceRate+'%'],['Period-cohort money at risk',ugx(c.treatment.moneyAtRiskUGX)]
+    ['Accepted value',ugx(c.treatment.acceptedValueUGX)],['Acceptance rate',c.treatment.acceptanceRate===null?'Not measured':c.treatment.acceptanceRate+'%'],['Current first-visit unbooked value',ugx(c.treatment.moneyAtRiskUGX)]
   ])}
   ${section('Automation & Patient Reviews',[
     ['Automation events processed',c.automation.eventsProcessed],['Live automated touches sent',c.automation.touchesSent],['Pending touches',c.automation.touchesPending],['Failed touches',c.automation.touchesFailed],

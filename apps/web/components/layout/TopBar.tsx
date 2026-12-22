@@ -68,6 +68,7 @@ const NAV: NavLink[] = [
     { label: 'Patient Engagement', href: '/crm/recall', children: [
       { label: 'Routine Check-ups', href: '/crm/recall' },
       { label: 'Treatment Follow-up', href: '/crm/treatment-followup' },
+      { label: 'Treatment Scheduling', href: '/crm/treatment-scheduling' },
       { label: 'Waitlist', href: '/waitlist' },
       { label: 'Reviews', href: '/crm/reviews' },
       { label: 'Payment Follow-up', href: '/crm/collections' },

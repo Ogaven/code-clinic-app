@@ -38,6 +38,7 @@ stage1=(
   20261201120000_intelligent_notifications
   20261219160000_conversation_classification
   20261219210000_recover_verified_acquisition
+  20261221090000_intelligent_treatment_scheduling
 )
 prisma() { (cd "$repo/packages/database" && pnpm exec prisma "$@"); }
 psqlx() { psql "$url" -X -q -v ON_ERROR_STOP=1 "$@"; }

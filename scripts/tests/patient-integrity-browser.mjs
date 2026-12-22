@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import { chromium } from 'playwright'
 const web = 'http://localhost:3100'
-const patientId = 'demo-patient-due-today'
+// Stable synthetic fixture ID shared with the Stage 2 demo seed.
+  const patientId = 'b22ee3b7-ce01-4373-8b37-8bc3655f9e72'
 const browser = await chromium.launch()
 try {
   for (const [role, prefix] of [['reception','/receptionist'],['admin',''],['dentist','/doctor']]) {

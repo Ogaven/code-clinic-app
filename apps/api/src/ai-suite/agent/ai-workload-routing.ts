@@ -31,6 +31,7 @@ type WorkloadDefinition = {
 export const AI_WORKLOADS = Object.freeze({
   PUBLIC_GUIDANCE: { label: 'Fixed public guidance drafts', dataClass: 'public', openAiTier: 'luna' },
   KNOWLEDGE_STUDIO: { label: 'Knowledge Trainer (staff)', dataClass: 'internal', openAiTier: 'luna' },
+  TREATMENT_DRAFT: { label: 'Treatment follow-up (generic style selection only)', dataClass: 'internal', openAiTier: 'luna' },
   CAMPAIGN_COPY: { label: 'Birthday campaign drafts (de-identified)', dataClass: 'internal', openAiTier: 'luna' },
   PRACTICE_INSIGHTS: { label: 'Practice Intelligence explanations (aggregate figures only)', dataClass: 'internal', openAiTier: 'luna' },
   SARAH_CONVERSATION: { label: 'Sarah patient conversations', dataClass: 'patient', openAiTier: 'conversation' },
