@@ -99,6 +99,13 @@ jobs:
       - name: Install verified booking conflict guard on isolated database
         run: psql postgresql://postgres:testpass@localhost:5432/codeclinic_ci_integration -v ON_ERROR_STOP=1 -f packages/database/prisma/migrations/20261221090000_intelligent_treatment_scheduling/migration.sql
 
+      - name: Verify CRM read-only appraisal definitions and synthetic database
+        env:
+          CRM_INTEGRATION_DATABASE_URL: postgresql://postgres:testpass@localhost:5432/codeclinic_ci_integration
+        run: |
+          node --test scripts/tests/crm-appraisal-readonly.test.cjs
+          node scripts/tests/crm-appraisal-postgres.cjs
+
       - name: Run unit tests
         env:
           CRM_INTEGRATION_DATABASE_URL: postgresql://postgres:testpass@localhost:5432/codeclinic_ci_integration
