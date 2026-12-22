@@ -104,7 +104,9 @@ jobs:
       - name: Read-only CRM appraisal aggregate
         continue-on-error: true
         run: |
-          ssh "$DEPLOY_USER@$DEPLOY_HOST" "cd /var/www/codeclinic && node -" < scripts/deploy/crm-appraisal-readonly.cjs
+          set -o pipefail
+          ssh "$DEPLOY_USER@$DEPLOY_HOST" "cd /var/www/codeclinic && node -" < scripts/deploy/crm-appraisal-readonly.cjs | tee "$RUNNER_TEMP/crm-appraisal-output.log"
+          grep -q '^CRM_APPRAISAL_AGGREGATE={' "$RUNNER_TEMP/crm-appraisal-output.log"
 
   deploy-api:
     # Both release scripts use the same server-side deployment lock. Wait for
