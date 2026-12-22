@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type { Prisma, TreatmentPlan } from '@prisma/client'
 import { prisma } from '../lib/prisma'
+import { linkedTreatmentDeliveries, isExactAutomaticDelivery, isWithdrawnDelivery, deliveryNet } from './treatment-delivery-history'
 
 export class TreatmentCorrectionError extends Error {}
 
@@ -26,26 +27,17 @@ export async function correctCompletedTreatment(
       if (!Number.isSafeInteger(targetValue) || targetValue < 0 || targetValue > 2147483647) {
         throw new TreatmentCorrectionError('Enter a valid treatment value and discount.')
       }
-      const originals = await tx.clinicalProductionEntry.findMany({
-        where: { kind: 'DELIVERY', approvalStatus: { in: ['APPROVED', 'PENDING'] },
-          OR: [{ treatmentPlanId: current.id }, { appointment: { treatmentPlanId: current.id } }] },
-        include: { corrections: true, appointment: { select: { patientId: true, treatmentPlanId: true } } },
-      })
-      // Only an exact, automatic, single-procedure record can be recalculated
-      // without guessing whether a historical/manual entry covered other work.
+      const history = await linkedTreatmentDeliveries(tx, current.id)
+      const originals = history.filter(entry => !isWithdrawnDelivery(entry, current) && entry.approvalStatus !== 'REJECTED')
+      // Only the current exact automatic delivery can be recalculated.
       if (originals.length > 0) {
         const original = originals[0]
-        if (originals.length !== 1 || original.patientId !== current.patientId ||
-            original.treatmentPlanId !== current.id ||
-            original.sourceKey !== `treatment-completed:${current.id}` ||
-            (original.appointment && (original.appointment.patientId !== current.patientId ||
-              (original.appointment.treatmentPlanId !== null && original.appointment.treatmentPlanId !== current.id))) ||
+        if (originals.length !== 1 || !isExactAutomaticDelivery(original, current) ||
             original.corrections.some(c => c.approvalStatus === 'PENDING')) {
           throw new TreatmentCorrectionError('This treatment has older or conflicting records. Ask an administrator to review them before changing its value or removing it.')
         }
         const previousValue = current.quantity * current.costPerUnit - current.discount
-        const net = original.amountUGX + original.corrections
-          .filter(c => c.approvalStatus === 'APPROVED').reduce((sum, c) => sum + c.amountUGX, 0)
+        const net = deliveryNet(original)
         if (!Number.isSafeInteger(net) || net !== previousValue || net < 0 ||
             (original.approvalStatus === 'PENDING' && original.corrections.length > 0)) {
           throw new TreatmentCorrectionError('The recorded value differs from this treatment. Ask an administrator to review it before correcting the amount.')
@@ -90,6 +82,12 @@ export async function correctCompletedTreatment(
       }
     }
 
+    if (current.status === 'Cancelled' && !removing) {
+      const history = await linkedTreatmentDeliveries(tx, current.id)
+      if (history.some(entry => !isWithdrawnDelivery(entry, current))) {
+        throw new TreatmentCorrectionError('This treatment has an unresolved recorded value. Ask an administrator to check it before reopening.')
+      }
+    }
     const updated = await tx.treatmentPlan.update(update)
     const snapshot = (plan: TreatmentPlan) => ({
       status: plan.status, quantity: plan.quantity, costPerUnit: plan.costPerUnit, discount: plan.discount,

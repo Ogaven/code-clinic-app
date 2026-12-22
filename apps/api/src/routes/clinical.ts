@@ -274,18 +274,19 @@ router.put('/patients/:id/treatment-plans/:planId', requireAuth, doctorOrAdmin, 
       return res.status(403).json({ error: 'You cannot change the assigned dentist.' })
     }
     const nowCompleting = status === 'Completed' && existing.status !== 'Completed'
-    const removing = existing.status === 'Completed' && status === 'Cancelled'
+    const removing = existing.status === 'Completed' && !!status && status !== 'Completed'
     if (existing.status === 'Completed' && (
-      (status && status !== 'Completed' && !removing) ||
       ('doctorId' in followUpData && followUpData.doctorId !== existing.doctorId)
     )) {
       return res.status(409).json({ error: 'To undo a mistaken completion, remove the treatment from this plan and add it again if needed. The treating dentist cannot be changed after completion.' })
     }
-    if (existing.status === 'Cancelled' && await prisma.clinicalProductionEntry.findFirst({
-      where: { kind: 'DELIVERY', OR: [{ treatmentPlanId: existing.id }, { appointment: { treatmentPlanId: existing.id } }] }, select: { id: true },
-    })) {
-      return res.status(409).json({ error: 'This removed treatment is kept for your records. Add a new treatment if needed.' })
+    if (existing.status !== 'Completed' && 'doctorId' in followUpData && followUpData.doctorId !== existing.doctorId &&
+      await prisma.clinicalProductionEntry.findFirst({
+        where: { kind: 'DELIVERY', OR: [{ treatmentPlanId: existing.id }, { appointment: { treatmentPlanId: existing.id } }] }, select: { id: true },
+      })) {
+      return res.status(409).json({ error: 'The treating dentist cannot be changed after a treatment value has been recorded.' })
     }
+    if (status === 'Cancelled') Object.assign(changes, { followUpAt: null, followUpReason: null, followUpNote: null })
     const update = { where: { id: req.params.planId, updatedAt: existing.updatedAt }, data: changes }
     let plan
     if (existing.status === 'Completed' && (removing || changes.quantity !== existing.quantity ||
@@ -294,7 +295,7 @@ router.put('/patients/:id/treatment-plans/:planId', requireAuth, doctorOrAdmin, 
       if (removing) {
         // Keep the original clinical details and clear the inactive follow-up.
         plan = await correctCompletedTreatment(existing, { ...update, data: {
-          status: 'Cancelled', followUpAt: null, followUpReason: null, followUpNote: null,
+          status, followUpAt: null, followUpReason: null, followUpNote: null,
         } }, 0, req.user!.id, true)
       } else {
         const oldValue = existing.quantity * existing.costPerUnit - existing.discount
@@ -314,6 +315,8 @@ router.put('/patients/:id/treatment-plans/:planId', requireAuth, doctorOrAdmin, 
       const result = await recordCompletedTreatment(existing, update, value, req.user!.id)
       if (!result) return res.status(409).json({ error: 'An existing treatment record may cover this treatment. Check Completed Treatment Records before completing it again.' })
       plan = result
+    } else if (existing.status === 'Cancelled' || status === 'Cancelled') {
+      plan = await correctCompletedTreatment(existing, update, status === 'Cancelled' ? 0 : null, req.user!.id, status === 'Cancelled')
     } else {
       plan = await prisma.treatmentPlan.update(update)
     }

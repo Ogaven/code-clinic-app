@@ -1,3 +1,4 @@
+import { isAutomaticTreatmentDelivery } from '../treatment-delivery-history'
 import type { PrismaClient } from '@prisma/client'
 import type { PiAppointment, PiInput, PiStatusEvent } from './analytics'
 import type { DoctorScheduleInput } from './schedule'
@@ -148,7 +149,7 @@ export async function loadOverviewInput(db: Db, args: { startDate: string; endDa
   // Kampala day identify exactly one visit. Never infer value.
   const recordedVisitIds = new Set(entryLinks.map(e => e.appointmentId!).filter(Boolean))
   for (const entry of production) {
-    if (entry.appointmentId || !entry.treatmentPlanId || entry.kind !== 'DELIVERY' || entry.amountUGX <= 0 || entry.sourceKey !== `treatment-completed:${entry.treatmentPlanId}`) continue
+    if (entry.appointmentId || !entry.treatmentPlanId || entry.kind !== 'DELIVERY' || entry.amountUGX <= 0 || !isAutomaticTreatmentDelivery(entry.sourceKey, entry.treatmentPlanId)) continue
     const day = new Date(entry.deliveredAt.getTime() + 3 * 3600000).toISOString().slice(0, 10)
     const matches = appointments.filter(a => a.treatmentPlanId === entry.treatmentPlanId && a.patientId === entry.patientId && a.doctorId === entry.treatmentPlan?.doctorId && new Date(a.startAt.getTime() + 3 * 3600000).toISOString().slice(0, 10) === day)
     if (matches.length === 1) recordedVisitIds.add(matches[0].id)
