@@ -124,4 +124,4 @@ async function main() {
   finally { await db.$disconnect() }
 }
 module.exports = { collectBaseline, boundaries, groups }
-if (require.main === module) main().catch(() => { console.error('CRM appraisal aggregate unavailable'); process.exitCode = 1 })
+if (require.main === module || (module.id === '[stdin]' && process.argv[1] === '-')) main().catch(() => { console.error('CRM appraisal aggregate unavailable'); process.exitCode = 1 })

@@ -30,3 +30,20 @@ test('diagnostic establishes read-only isolation before querying and withholds u
   assert.equal(result.retention.confirmedDue, null)
   assert.equal(result.telephony.clinicAnswerRate, null)
 })
+
+test('SSH stdin execution runs the entry point, and missing config fails closed', () => {
+  const { spawnSync } = require('node:child_process')
+  const { readFileSync, mkdtempSync, rmSync } = require('node:fs')
+  const { tmpdir } = require('node:os')
+  const { join } = require('node:path')
+  const root = mkdtempSync(join(tmpdir(), 'crm-appraisal-test-'))
+  try {
+    // Substitute only the absolute deploy root: never load real credentials.
+    const source = readFileSync(require.resolve('../deploy/crm-appraisal-readonly.cjs'), 'utf8')
+      .replace("'/var/www/codeclinic'", JSON.stringify(root))
+    const child = spawnSync(process.execPath, ['-'], {input:source,encoding:'utf8',timeout:5000})
+    assert.equal(child.status,1)
+    assert.match(child.stderr,/CRM appraisal aggregate unavailable/)
+    assert.doesNotMatch(child.stdout,/CRM_APPRAISAL_AGGREGATE=/)
+  } finally { rmSync(root,{recursive:true,force:true}) }
+})
