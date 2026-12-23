@@ -1,0 +1,42 @@
+name: Verify deploy key
+run-name: "Verify deploy key in ${{ inputs.environment }}"
+
+# Dispatch-only check that the DEPLOY_SSH_KEY visible to an environment can
+# authenticate to the production host. Runs `true` on the host and nothing
+# else; prints only fixed words. See docs/security/deploy-credentials.md.
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: Environment whose key to verify
+        type: choice
+        options: [production-deploy, production-operator, staging]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: ${{ inputs.environment }}
+    steps:
+      - name: Authenticate to the production host (no command executed)
+        env:
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+        run: |
+          set -euo pipefail
+          install -d -m 700 ~/.ssh
+          printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/id_ed25519
+          chmod 600 ~/.ssh/id_ed25519
+          cat > ~/.ssh/known_hosts <<'KNOWN'
+          46.101.255.243 ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBE0PA/LUv3WQEReyefR2X3Ma8j5PIxjFq55IFF/OgWZpT6A9VSCmaBrWCLa7JaRtMdPABTlvcal3Tq58PdkaW3k=
+          46.101.255.243 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBw02hWdxJ00hyMDiEoJ0TE8ZITiw5FUHNiVDYm1DoZt
+          46.101.255.243 ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABgQDZdQew1YpMnOAya9Mjw3qYjBehCe0IVW7AHbfx4Ks7pjn8YKF4Q8k+rM/9tFPzSg/nwrhHXe1u0Dg7ESMRYcgOgk8jSlzO2Zk/T7ThxgOPCBjsO2NdFTq2aE4ph/zSYI9UDGFJwxrnOHjmTa8OikEnb+rTAltx4OzW2LCqnrxW77d4oQ9WWWKspsIzyy7huT5ebQLUYlK1fO7JtrMJ21561zcZy3idUv/09N/2SvoyNFOpCki8Rhp59xMQuYrTGXsvOhvRQme/YG8UAMSn935mhk/e0VeIxwQN8g+jZ/5Lixh4PXdmbrYGjD38y+xF63pFa3wg7uc3jrFZMtUoBAd8VSxUadhp9cIpxA2W42tOdvlY7pwqw6IJhTDz3iudWUe9uRbXlTDTJCQwUaCdT3/vJdf37oNLQB8ZFvgCKFxU55fqRa0nM3hlbDo8Rfmbe6otKwPprXyI/HgjJj2h8GgwdiNRQ1sqWniW5SjoiB5KIoz+DDvPxi8EtEHEWXlkr/E=
+          KNOWN
+          echo "KEY_FINGERPRINT=$(ssh-keygen -lf ~/.ssh/id_ed25519 | awk '{print $2}')"
+          if ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=15 root@46.101.255.243 true 2>/dev/null; then
+            echo 'DEPLOY_KEY_VERIFIED=PASS'
+          else
+            echo 'DEPLOY_KEY_VERIFIED=FAIL'; exit 1
+          fi
