@@ -1,0 +1,159 @@
+name: Release migration rehearsal
+run-name: "Rehearse release migrations @ ${{ inputs.release_sha }}"
+
+# Manually dispatched, reusable production operator for ANY release that adds
+# database migrations. Independent of the Treatment Stage 1 operator, whose
+# workflow, scripts and approval are unchanged.
+#
+# On the production host it takes a FRESH read-only backup, restores it into an
+# isolated temporary cluster, applies exactly the migrations the release would
+# apply, verifies backup recoverability, ledger integrity, schema
+# compatibility, data preservation and rollback compatibility, then removes
+# the cluster. Production is only read. See docs/release-migration-rehearsal.md.
+#
+# Controls (same as the Stage 1 operator, plus):
+#  - runs only from main's copy of this workflow;
+#  - every run waits for a required reviewer of `production-operator`;
+#  - the scripts that run are taken from main and must match the reviewed
+#    fingerprint below (APPROVED_REHEARSAL_SCRIPTS_TREE); the release commit
+#    supplies only data (its prisma/ folder and approved-migrations.json);
+#  - the release commit must be on main or be the head of an open PR into main;
+#  - only outside 08:00-19:00 Kampala time;
+#  - pinned host keys; the public log shows only KEY=<fixed word> lines; the
+#    full output is sealed on the server with the operator's public key.
+# Decrypt locally with: bash scripts/deploy/operator/open-evidence.sh <artifact.tar>
+on:
+  workflow_dispatch:
+    inputs:
+      release_sha:
+        description: Full 40-character release commit (on main, or the head of an open PR into main)
+        required: true
+      confirm:
+        description: Type REHEARSE-RELEASE-MIGRATIONS
+        required: true
+
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: production-deploy
+  cancel-in-progress: false
+
+jobs:
+  rehearse:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    environment: production-operator
+    env:
+      DEPLOY_HOST: 46.101.255.243
+      RELEASE_SHA: ${{ inputs.release_sha }}
+      CONFIRM: ${{ inputs.confirm }}
+      SCRIPTS_SHA: ${{ github.sha }}
+      # Git tree of scripts/release-rehearsal at the reviewed commit. Set ONLY
+      # by a reviewed change on main after a human has reviewed the scripts
+      # and the self-test (docs/release-migration-rehearsal.md, "Approving").
+      # Until then every run is refused.
+      APPROVED_REHEARSAL_SCRIPTS_TREE: not-yet-approved
+    steps:
+      - name: Check out history for commit verification
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Validate request, release commit and approved scripts
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ $RELEASE_SHA =~ ^[0-9a-f]{40}$ ]] || { echo '::error::release_sha must be a full commit SHA'; exit 1; }
+          [[ $CONFIRM == REHEARSE-RELEASE-MIGRATIONS ]] || { echo '::error::confirm must be REHEARSE-RELEASE-MIGRATIONS'; exit 1; }
+          [[ $APPROVED_REHEARSAL_SCRIPTS_TREE =~ ^[0-9a-f]{40}$ ]] || { echo '::error::the rehearsal scripts have not been approved yet'; exit 1; }
+          tree=$(git rev-parse "$SCRIPTS_SHA:scripts/release-rehearsal")
+          [[ $tree == "$APPROVED_REHEARSAL_SCRIPTS_TREE" ]] || { echo "::error::scripts/release-rehearsal on main ($tree) is not the reviewed version"; exit 1; }
+          git fetch --quiet origin "+refs/pull/*/head:refs/remotes/pr/*" || true
+          git cat-file -e "$RELEASE_SHA^{commit}" 2>/dev/null || { echo '::error::release commit not found in this repository'; exit 1; }
+          where=''
+          git merge-base --is-ancestor "$RELEASE_SHA" origin/main && where=main
+          if [[ -z $where ]]; then
+            open=$(gh api "repos/$GITHUB_REPOSITORY/commits/$RELEASE_SHA/pulls" --jq "[.[] | select(.state==\"open\" and .base.ref==\"main\" and .head.sha==\"$RELEASE_SHA\") | .number] | first // empty")
+            [[ -n $open ]] && where="open PR #$open (current head)"
+          fi
+          [[ -n $where ]] || { echo '::error::release commit is neither on main nor the head of an open PR into main'; exit 1; }
+          hour=$(TZ=Africa/Kampala date +%H)
+          if (( 10#$hour >= 8 && 10#$hour < 19 )); then echo '::error::Run release rehearsals outside 08:00-19:00 Kampala time'; exit 1; fi
+          echo "RELEASE_COMMIT=$RELEASE_SHA ($where) SCRIPTS_COMMIT=$SCRIPTS_SHA REQUESTED_BY=$GITHUB_ACTOR"
+      - name: Set up SSH with pinned host keys
+        env:
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+        run: |
+          set -euo pipefail
+          install -d -m 700 ~/.ssh
+          printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/id_ed25519
+          chmod 600 ~/.ssh/id_ed25519
+          # Same pinned keys as the Stage 1 operator (verified 30 Nov 2026). A changed host key fails the run.
+          cat > ~/.ssh/known_hosts <<'KNOWN'
+          46.101.255.243 ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBE0PA/LUv3WQEReyefR2X3Ma8j5PIxjFq55IFF/OgWZpT6A9VSCmaBrWCLa7JaRtMdPABTlvcal3Tq58PdkaW3k=
+          46.101.255.243 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBw02hWdxJ00hyMDiEoJ0TE8ZITiw5FUHNiVDYm1DoZt
+          46.101.255.243 ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABgQDZdQew1YpMnOAya9Mjw3qYjBehCe0IVW7AHbfx4Ks7pjn8YKF4Q8k+rM/9tFPzSg/nwrhHXe1u0Dg7ESMRYcgOgk8jSlzO2Zk/T7ThxgOPCBjsO2NdFTq2aE4ph/zSYI9UDGFJwxrnOHjmTa8OikEnb+rTAltx4OzW2LCqnrxW77d4oQ9WWWKspsIzyy7huT5ebQLUYlK1fO7JtrMJ21561zcZy3idUv/09N/2SvoyNFOpCki8Rhp59xMQuYrTGXsvOhvRQme/YG8UAMSn935mhk/e0VeIxwQN8g+jZ/5Lixh4PXdmbrYGjD38y+xF63pFa3wg7uc3jrFZMtUoBAd8VSxUadhp9cIpxA2W42tOdvlY7pwqw6IJhTDz3iudWUe9uRbXlTDTJCQwUaCdT3/vJdf37oNLQB8ZFvgCKFxU55fqRa0nM3hlbDo8Rfmbe6otKwPprXyI/HgjJj2h8GgwdiNRQ1sqWniW5SjoiB5KIoz+DDvPxi8EtEHEWXlkr/E=
+          KNOWN
+      - name: Rehearse on the production host (output sealed on the server)
+        run: |
+          set -euo pipefail
+          run_id="$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          set +e
+          ssh -o BatchMode=yes -o StrictHostKeyChecking=yes "root@$DEPLOY_HOST" \
+            "bash -s -- $(printf '%q ' "$RELEASE_SHA" "$SCRIPTS_SHA" "$run_id" "$APPROVED_REHEARSAL_SCRIPTS_TREE" "$GITHUB_ACTOR")" <<'REMOTE'
+          set -uo pipefail
+          umask 077
+          release=$1; scripts=$2; run_id=$3; tree=$4; actor=$5
+          exec 2>/dev/null   # nothing from the host reaches the public log except the filtered status lines below
+          out=/root/codeclinic-operator-out/release-$run_id
+          install -d -m 700 "$out"
+          cat > "$out/recipient.pem" <<'PUB'
+          -----BEGIN PUBLIC KEY-----
+          MIICIjANBgkqhkiG9w0BAQEFAAOCAg8AMIICCgKCAgEAtYTd75f1L4/9zJohV92z
+          HbU/z3n+5uM72jeWDwz+ucegp1rBEIoxjf1Gv3GlnhXvsw0mYb3ePU9gL0UtkEJT
+          vx8V/ESlpFUeVcYUwJRqnrTsLhwVVkQNq0YZutxuC/sAIYqSP7/8yoL8TTTV3+UQ
+          2c8wZko6aWe/EyKBUOGs1EC7gQbSkGmz4rFNM2hphEiXG8DUqtVbn6Oc0bF/Go27
+          Y8GE+gZTysJa5lRVhDkfitx7JuZg/patGNpFKw+fxG79+KoiOFKJFQMLX/IkOBFq
+          9+7bHZ0cmKusLz8NDmiEyaqCD3t7XDLWWs2eXzq+cTE3ylK7+LtEvDtEvIYUMPjL
+          JhWv36cUOiUicT2o8E3hLkzp02SnEn4T1OEMu1kmzrZFnqLAM7HCJeu2LoMo0hdd
+          CSvfh3lhs6yIY3o6tlttAk1JsZfJo8o4f2hAbMgpkY3Hr/FJwX1tyZRR5SNmGpmP
+          m/PZql4J/wnoO25d4BHmChGMeujV7FkZjLMk1P372B0gcxo7BbnEDBnY2RFHIPQY
+          jWRcHE2khcu4keg2AP4h+ATfLnIP39WeQa4HG3uWRwefLqRJAZhvsl65vRKBS45J
+          lYHfutmoAUF/QJuIP9r9Odv2xnf5H9XfPesguxZ9ivl+nYNHH8AeVb/jBlxiZMLE
+          PCvuJH52WlneTBSd8BF8La8CAwEAAQ==
+          -----END PUBLIC KEY-----
+          PUB
+          cd /var/www/codeclinic && git fetch origin --quiet && git fetch origin --quiet '+refs/pull/*/head:refs/remotes/pr/*' || true
+          git cat-file -e "$release^{commit}" && git cat-file -e "$scripts^{commit}" || { echo 'RELEASE_COMMIT_ON_HOST=FAIL'; exit 3; }
+          [[ $(git rev-parse "$scripts:scripts/release-rehearsal") == "$tree" ]] || { echo 'REHEARSAL_SCRIPTS_TREE=FAIL'; exit 4; }
+          echo 'REHEARSAL_SCRIPTS_TREE=OK'
+          echo "$(date -u +%FT%TZ) run=$run_id actor=$actor release=$release scripts=$scripts" >> /root/codeclinic-release-rehearsal.requests.log
+          git show "$scripts:scripts/release-rehearsal/migration-rehearsal.sh" | bash -s -- "$release" "$scripts" > "$out/output.txt" 2>&1
+          rc=$?
+          # Public log (the repository is public): ONLY a status key and one fixed word.
+          grep -aoE '^[A-Z][A-Z0-9_]{1,60}=(PASS|FAIL|FAILED|DIFF|BLOCKED|COMPLETE|OK)\b|^REHEARSAL_(FAILED|BLOCKED)\b' "$out/output.txt" | sort -u || true
+          openssl rand -hex 32 > "$out/k"
+          openssl enc -aes-256-cbc -pbkdf2 -salt -pass "file:$out/k" -in "$out/output.txt" -out "$out/output.enc"
+          openssl pkeyutl -encrypt -pubin -inkey "$out/recipient.pem" -pkeyopt rsa_padding_mode:oaep -pkeyopt rsa_oaep_md:sha256 -in "$out/k" -out "$out/key.enc"
+          rm -f -- "$out/k" "$out/output.txt"
+          tar -C "$out" -cf "$out/sealed.tar" output.enc key.enc
+          echo "SCRIPT_EXIT=$rc"
+          exit $rc
+          REMOTE
+          rc=$?
+          set -e
+          scp -o BatchMode=yes -o StrictHostKeyChecking=yes "root@$DEPLOY_HOST:/root/codeclinic-operator-out/release-$run_id/sealed.tar" "release-rehearsal-$run_id.tar" || true
+          ssh -o BatchMode=yes -o StrictHostKeyChecking=yes "root@$DEPLOY_HOST" "rm -rf -- /root/codeclinic-operator-out/release-$run_id" || true
+          exit $rc
+      - name: Attach sealed evidence (readable only with the operator private key)
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: sealed-release-rehearsal-${{ github.run_id }}
+          path: release-rehearsal-*.tar
+          if-no-files-found: ignore
+          retention-days: 90
