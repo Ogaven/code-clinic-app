@@ -24,7 +24,7 @@ interface AttentionItem {
   startAt?: string
   source?: string | null
   ownerName?: string | null
-  hasConversation?: boolean
+  conversationId?: string | null
 }
 
 interface AttentionCategory {
@@ -80,7 +80,7 @@ export default function NeedsAttentionWorkspace({
 }: {
   leadsHref: string
   patientHref: (id: string) => string
-  inboxHref: (phone: string) => string
+  inboxHref: (conversationId: string) => string
 }) {
   const [data, setData]       = useState<AttentionResult | null>(null)
   const [loading, setLoading] = useState(true)
@@ -123,7 +123,9 @@ export default function NeedsAttentionWorkspace({
     return <div className="rounded-2xl border border-gray-200 dark:border-white/10 p-6 text-sm text-gray-400 dark:text-white/40">Loading needs-attention queue…</div>
   }
 
-  if (!data || totalAttentionItems === 0) {
+  if (!data) return <div role="alert" className="rounded-2xl border border-amber-200 bg-amber-50 p-5 text-sm text-amber-900 dark:border-amber-400/20 dark:bg-amber-400/10 dark:text-amber-200">Could not load the work queue. <button onClick={load} className="font-semibold underline">Try again</button>.</div>
+
+  if (totalAttentionItems === 0) {
     return (
       <div className="flex flex-col items-center justify-center gap-2 rounded-2xl border border-gray-100 dark:border-white/10 bg-white dark:bg-white/5 p-10 text-center">
         <p className="text-sm font-semibold text-gray-700 dark:text-white/80">Nothing needs attention right now.</p>
@@ -140,9 +142,9 @@ export default function NeedsAttentionWorkspace({
           distinctPeopleCount doc comments for the exact semantics). */}
       <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
         <div className="rounded-2xl border border-gray-200 dark:border-white/10 bg-white dark:bg-[#152040] p-4">
-          <p className="text-[11px] font-bold uppercase tracking-wide text-gray-500 dark:text-white/50">People needing attention</p>
+          <p className="text-[11px] font-bold uppercase tracking-wide text-gray-500 dark:text-white/50">Lead and patient records needing attention</p>
           <p className="text-2xl font-extrabold text-gray-800 dark:text-white mt-1">{data.distinctPeopleCount}</p>
-          <p className="text-[11px] text-gray-400 dark:text-white/40 mt-0.5">Unique leads + patients, deduplicated</p>
+          <p className="text-[11px] text-gray-400 dark:text-white/40 mt-0.5">Unique record IDs; a lead may also be a patient</p>
         </div>
         <div className="rounded-2xl border border-gray-200 dark:border-white/10 bg-white dark:bg-[#152040] p-4">
           <p className="text-[11px] font-bold uppercase tracking-wide text-gray-500 dark:text-white/50">Leads needing attention</p>
@@ -209,9 +211,9 @@ export default function NeedsAttentionWorkspace({
               <div className="flex items-center gap-2 flex-shrink-0">
                 {/* Only ever shown when a real conversation already exists —
                     never fabricated, never starts a new one on click. */}
-                {item.hasConversation && phone && (
+                {item.conversationId && (
                   <a
-                    href={inboxHref(phone)}
+                    href={inboxHref(item.conversationId)}
                     className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold bg-blue-50 text-blue-700 dark:bg-blue-400/15 dark:text-blue-300 hover:bg-blue-100 dark:hover:bg-blue-400/25"
                   >
                     <MessageCircle size={12} /> Open Chat

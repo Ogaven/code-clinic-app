@@ -12,7 +12,7 @@ export default function GrowthToday({ prefix = '' }: { prefix?: '' | '/reception
     <NeedsAttentionWorkspace
       leadsHref={leads}
       patientHref={id => `${prefix}/patients/${id}`}
-      inboxHref={phone => `${prefix}/ai-suite/inbox?phone=${encodeURIComponent(phone)}`}
+      inboxHref={id => `${prefix}/ai-suite/inbox?conv=${encodeURIComponent(id)}`}
     />
     <FollowUpsWorkspace leadsHref={leads} />
   </div>
