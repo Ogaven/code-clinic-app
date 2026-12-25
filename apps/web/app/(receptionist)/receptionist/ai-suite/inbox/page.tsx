@@ -1124,7 +1124,7 @@ function InboxPage() {
     for (const conv of data) {
       const key = conv.phoneNumber || conv.id
       const ex  = map.get(key)
-      if (!ex || new Date(conv.updatedAt) > new Date(ex.updatedAt)) map.set(key, conv)
+      if (!ex || conv.id === convParam || (ex.id !== convParam && new Date(conv.updatedAt) > new Date(ex.updatedAt))) map.set(key, conv)
     }
     return Array.from(map.values()).sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime())
   }
@@ -1187,7 +1187,7 @@ function InboxPage() {
         })
       }
     } catch {} finally { setLoadingC(false) }
-  }, [channel, showArchived, sel?.id])
+  }, [channel, showArchived, sel?.id, convParam])
 
   // After a chat-management action (archive/unarchive/delete/new chat), refresh
   // the list immediately rather than waiting for the next poll tick.
@@ -1228,7 +1228,7 @@ function InboxPage() {
     fetchConvs()
     pollConv.current = setInterval(fetchConvs, 10000)
     return () => { if (pollConv.current) clearInterval(pollConv.current) }
-  }, [channel, showArchived])
+  }, [channel, showArchived, convParam])
 
   useEffect(() => {
     const syncTheme = () => setDark(document.documentElement.classList.contains('dark'))
@@ -1282,11 +1282,11 @@ function InboxPage() {
   }, [])
 
   useEffect(() => {
-    if (!phoneParam || sel || convs.length === 0) return
+    if (convParam || !phoneParam || sel || convs.length === 0) return
     const normalized = phoneParam.replace(/[\s\-]/g, '')
     const match = convs.find(c => c.phoneNumber?.replace(/[\s\-]/g, '') === normalized)
     if (match) selectConv(match)
-  }, [convs, phoneParam])
+  }, [convs, phoneParam, convParam])
 
   // Same pattern as the phoneParam deep-link above, for ?conv=<id> — this is
   // also how a browser/phone "forward" navigation (after having gone back)

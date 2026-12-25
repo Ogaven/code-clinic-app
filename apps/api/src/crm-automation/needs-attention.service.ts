@@ -176,14 +176,14 @@ export async function buildNeedsAttentionQueue(options: NeedsAttentionOptions = 
   const linkedConversations = leadIds.length
     ? await prisma.aiConversation.findMany({
         where: { acquisitionLeadId: { in: leadIds }, enquiryCategory: 'NEW_PATIENT', enquiryReviewedAt: { not: null }, archivedAt: null },
-        select: { id: true, acquisitionLeadId: true },
+        select: { id: true, acquisitionLeadId: true, channel: true },
       })
     : []
-  const linkedIds = new Map<string, string[]>()
+  const linkedIds = new Map<string, { id: string; channel: string }[]>()
   for (const conversation of linkedConversations) {
     if (!conversation.acquisitionLeadId) continue
     const ids = linkedIds.get(conversation.acquisitionLeadId) ?? []
-    ids.push(conversation.id)
+    ids.push({ id: conversation.id, channel: conversation.channel })
     linkedIds.set(conversation.acquisitionLeadId, ids)
   }
 
@@ -200,10 +200,12 @@ export async function buildNeedsAttentionQueue(options: NeedsAttentionOptions = 
   for (const category of categories) {
     category.items = category.items.map(item => {
       const ids = category.entityKind === 'LEAD' ? linkedIds.get(item.id as string) : undefined
-      const conversationId = ids?.length === 1 ? ids[0] : null
+      const conversation = ids?.length === 1 ? ids[0] : null
+      const conversationId = conversation?.id ?? null
       return {
         ...item,
         conversationId,
+        conversationChannel: conversation?.channel ?? null,
         hasConversation: !!conversationId,
         ownerName: item.assignedTo ? ownerNameById.get(item.assignedTo as string) ?? null : null,
         patientId:

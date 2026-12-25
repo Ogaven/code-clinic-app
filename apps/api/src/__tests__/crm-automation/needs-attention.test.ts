@@ -171,13 +171,14 @@ describe('buildNeedsAttentionQueue — enrichment for the work-queue redesign', 
     prismaMock.lead.findMany
       .mockResolvedValueOnce([{ id: 'lead-1', name: 'A', phone: '0700000001', source: 'WHATSAPP', assignedTo: null, createdAt: new Date() }]) // UNANSWERED_NEW
       .mockResolvedValueOnce([]).mockResolvedValueOnce([]).mockResolvedValueOnce([]) // OVERDUE_FOLLOWUP, QUALIFIED_UNBOOKED, UNASSIGNED
-    prismaMock.aiConversation.findMany.mockResolvedValueOnce([{ id: 'conversation-1', acquisitionLeadId: 'lead-1' }])
+    prismaMock.aiConversation.findMany.mockResolvedValueOnce([{ id: 'conversation-1', acquisitionLeadId: 'lead-1', channel: 'WHATSAPP' }])
 
     const result = await buildNeedsAttentionQueue()
 
     const item = result.categories.find(c => c.key === 'UNANSWERED_NEW')!.items[0] as any
     expect(item.hasConversation).toBe(true)
     expect(item.conversationId).toBe('conversation-1')
+    expect(item.conversationChannel).toBe('WHATSAPP')
     expect(prismaMock.aiConversation.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: { acquisitionLeadId: { in: ['lead-1'] }, enquiryCategory: 'NEW_PATIENT', enquiryReviewedAt: { not: null }, archivedAt: null } }))
   })
 

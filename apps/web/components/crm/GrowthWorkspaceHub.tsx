@@ -1,6 +1,7 @@
 import Link from 'next/link'
 import { ArrowUpRight, CalendarClock, ClipboardCheck, HeartHandshake, Megaphone, MessageSquareText, SearchCheck, Share2, Users, WalletCards } from 'lucide-react'
 import GrowthWorkspaceNav from './GrowthWorkspaceNav'
+import GrowthAcquisition from './GrowthAcquisition'
 
 type Kind = 'acquisition' | 'marketing' | 'retention'
 const CONTENT = {
@@ -41,6 +42,7 @@ export default function GrowthWorkspaceHub({ kind, prefix = '' }: { kind: Kind; 
     <div><h1 className="text-2xl font-extrabold text-gray-900 dark:text-white">{content.title}</h1><p className="text-sm text-gray-500 dark:text-white/55">{content.description}</p></div>
     <GrowthWorkspaceNav prefix={prefix}/>
     <div className="grid gap-3 md:grid-cols-2">{content.cards.map(([title,description,href,Icon]) => <Link key={title} href={path(href)} className="group rounded-2xl border border-gray-100 bg-white p-5 transition hover:border-cyan-300 hover:shadow-sm dark:border-white/10 dark:bg-white/5"><div className="flex items-start justify-between"><span className="grid h-10 w-10 place-items-center rounded-xl bg-cyan-50 text-cyan-700 dark:bg-cyan-400/10 dark:text-cyan-300"><Icon size={19}/></span><ArrowUpRight className="text-gray-300 transition group-hover:text-cyan-600" size={18}/></div><h2 className="mt-4 font-bold text-gray-900 dark:text-white">{title}</h2><p className="mt-1 text-sm text-gray-500 dark:text-white/55">{description}</p></Link>)}</div>
+    {kind === 'acquisition' && <GrowthAcquisition prefix={prefix}/>}
     {kind === 'marketing' && <div className="rounded-2xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900 dark:border-amber-400/20 dark:bg-amber-400/10 dark:text-amber-200"><b>Safe release:</b> No draft campaign, bulk historical audience or additional chargeable messaging route is activated by these workspaces.</div>}
   </div>
 }

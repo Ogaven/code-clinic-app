@@ -491,6 +491,25 @@ router.get('/growth/overview', requireAuth, adminAndReceptionist, async (req: Re
   }
 })
 
+// The operational acquisition list uses the same verified milestones as
+// Overview, with exact lead links rather than inferred five-stage labels.
+router.get('/growth/acquisition', requireAuth, adminAndReceptionist, async (req: Request, res: Response) => {
+  if (req.user?.role === 'RECEPTIONIST') {
+    try { if (JSON.parse(req.user.permissions || '{}').leads === false) return res.status(403).json({ error: 'Growth access denied' }) }
+    catch { return res.status(403).json({ error: 'Growth access denied' }) }
+  }
+  let dates
+  try { dates = enquiryDateRange(req.query.dateFrom, req.query.dateTo) }
+  catch { return res.status(400).json({ error: 'Invalid date range' }) }
+  try {
+    const result = await verifiedAcquisitionForPeriod(dates, undefined, true)
+    const ownerIds = [...new Set((result.records ?? []).map(record => record.assignedTo).filter((id): id is string => !!id))]
+    const owners = ownerIds.length ? await prisma.user.findMany({ where: { id: { in: ownerIds } }, select: { id: true, firstName: true, lastName: true } }) : []
+    const ownerNames = new Map(owners.map(owner => [owner.id, `${owner.firstName} ${owner.lastName}`.trim()]))
+    res.json({ ...result, records: (result.records ?? []).map(record => ({ ...record, ownerName: record.assignedTo ? ownerNames.get(record.assignedTo) ?? null : null })) })
+  } catch { res.status(500).json({ error: 'Acquisition information is currently unavailable' }) }
+})
+
 // ── Reporting (Part R) ────────────────────────────────────────────────────
 router.get('/reports/response-time-leaderboard', requireAuth, adminAndReceptionist, async (_req, res) => res.json(await responseTimeLeaderboard()))
 router.get('/reports/stage-conversion-rates',     requireAuth, adminAndReceptionist, async (_req, res) => res.json(await stageConversionRates()))

@@ -19,6 +19,7 @@ describe('growth acquisition milestones', () => {
       appointment('p3','2026-12-04T09:00:00Z','NO_SHOW'),
     ])
     expect(result).toMatchObject({ newEnquiries: 3, engaged: 1, booked: 3, attended: 1 })
+    expect(result.records).toEqual([expect.objectContaining({ id: 'a', engaged: true, booked: true, attended: false }), expect.objectContaining({ id: 'b', engaged: false, booked: true, attended: true }), expect.objectContaining({ id: 'c', engaged: false, booked: true, attended: false })])
     expect(result.rates.engagedToBooked).toBe(1)
     expect(result.rates.bookedToAttended).toBe(1/3)
   })

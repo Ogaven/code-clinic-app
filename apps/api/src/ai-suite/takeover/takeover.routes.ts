@@ -174,40 +174,6 @@ router.get('/conversations', adminAndReceptionist, async (req, res) => {
       },
     })
 
-    // Secondary patient lookup for unlinked conversations (phone-format mismatch
-    // means patientId was never set even though a patient record exists).
-    const unlinkedPhones = conversations
-      .filter(c => !c.patientId && c.phoneNumber)
-      .map(c => c.phoneNumber as string)
-
-    const phoneVariants: string[] = []
-    for (const p of unlinkedPhones) {
-      phoneVariants.push(p)
-      phoneVariants.push(p.startsWith('+') ? p.slice(1) : `+${p}`)
-    }
-
-    const secondaryPatients = phoneVariants.length
-      ? await prisma.patient.findMany({
-          where: {
-            phone: { in: phoneVariants },
-            NOT: [
-              { lastName: '.' },
-              { lastName: { contains: 'Patient' } },
-              { firstName: { contains: '@' } },
-            ],
-          },
-          select: { firstName: true, lastName: true, phone: true },
-        })
-      : []
-
-    const phoneToPatientName = new Map<string, string>()
-    for (const p of secondaryPatients) {
-      const name = `${p.firstName} ${p.lastName}`.trim().replace(/\s+\.\s*$/, '').trim()
-      if (!name) continue
-      phoneToPatientName.set(p.phone, name)
-      phoneToPatientName.set(p.phone.startsWith('+') ? p.phone.slice(1) : `+${p.phone}`, name)
-    }
-
     function formatPatientName(firstName: string, lastName: string): string {
       return `${firstName} ${lastName}`.trim().replace(/\s+\.\s*$/, '').trim()
     }
@@ -225,10 +191,12 @@ router.get('/conversations', adminAndReceptionist, async (req, res) => {
         }
         const patientName = c.patient
           ? formatPatientName(c.patient.firstName, c.patient.lastName)
-          : (c.phoneNumber ? (phoneToPatientName.get(c.phoneNumber) ?? null) : null)
+          : null
         return {
           id:               c.id,
           enquiryCategory: c.enquiryCategory,
+          enquiryReviewedAt: c.enquiryReviewedAt,
+          acquisitionLeadId: c.acquisitionLeadId,
           channel:          c.channel,
           phoneNumber:      c.phoneNumber,
           waDisplayName:    c.waDisplayName ?? null,

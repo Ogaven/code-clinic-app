@@ -25,6 +25,7 @@ interface AttentionItem {
   source?: string | null
   ownerName?: string | null
   conversationId?: string | null
+  conversationChannel?: string | null
 }
 
 interface AttentionCategory {
@@ -80,7 +81,7 @@ export default function NeedsAttentionWorkspace({
 }: {
   leadsHref: string
   patientHref: (id: string) => string
-  inboxHref: (conversationId: string) => string
+  inboxHref: (conversationId: string, channel: string) => string
 }) {
   const [data, setData]       = useState<AttentionResult | null>(null)
   const [loading, setLoading] = useState(true)
@@ -211,9 +212,9 @@ export default function NeedsAttentionWorkspace({
               <div className="flex items-center gap-2 flex-shrink-0">
                 {/* Only ever shown when a real conversation already exists —
                     never fabricated, never starts a new one on click. */}
-                {item.conversationId && (
+                {item.conversationId && item.conversationChannel && ['WHATSAPP','WEBSITE','FACEBOOK','INSTAGRAM'].includes(item.conversationChannel) && (
                   <a
-                    href={inboxHref(item.conversationId)}
+                    href={inboxHref(item.conversationId, item.conversationChannel.toLowerCase())}
                     className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold bg-blue-50 text-blue-700 dark:bg-blue-400/15 dark:text-blue-300 hover:bg-blue-100 dark:hover:bg-blue-400/25"
                   >
                     <MessageCircle size={12} /> Open Chat

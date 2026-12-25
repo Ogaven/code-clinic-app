@@ -69,6 +69,9 @@ interface UnlinkedBookingCandidate {
 interface ConversationSummary {
   id: string
   channel: string
+  acquisitionLeadId?: string | null
+  enquiryCategory?: string
+  enquiryReviewedAt?: string | null
   phoneNumber: string
   lastMessage: { id: string; role: string; content: string; createdAt: string } | null
   updatedAt: string
@@ -151,54 +154,11 @@ function waLink(phone: string): string {
   return `https://wa.me/${normalized}`
 }
 
-// ── Lead ↔ Conversation matching ──────────────────────────────────
-// There is no foreign key between Lead and AiConversation — every match below
-// is a runtime join against genuinely persisted identifiers, never a guess.
-// Rules differ by source because each channel's lead-creation code
-// (apps/api/src/ai-suite/{whatsapp,facebook,website}/..., routes/quiz-funnels.ts)
-// stores a different kind of identifier in `phone`:
-//
-//   WHATSAPP / QUIZ — `phone` is a real phone number (quiz leads pass
-//     through normalizePhone() before storage). Matched against WHATSAPP-
-//     channel conversations by normalized digits (0-prefix -> 256-prefix),
-//     same convention already used for the inbox's Lead badge.
-//   FACEBOOK / INSTAGRAM — `phone` is actually the Meta PSID (both the DM
-//     path in facebook.routes.ts and the comment path store `senderId`/
-//     `fromId` into the `phone` column). Matched by EXACT string equality
-//     against FACEBOOK/INSTAGRAM/FACEBOOK_COMMENT/INSTAGRAM_COMMENT-channel
-//     conversations — no phone-style normalization applies to a PSID.
-//   WEBSITE — genuinely ambiguous at the data level: website.routes.ts's
-//     message handler stores the chat session UUID in `phone` (matchable),
-//     but website.agent.ts's save_booking_request/escalate_to_human tools
-//     instead store a human-typed callback phone number in the SAME column
-//     (not matchable — there is no session id captured on those leads at
-//     all). Both look like arbitrary strings in the Lead record, so this
-//     only attempts a match when the value matches UUID format — the one
-//     case where it is guaranteed to be the session id, not a phone number.
-//   WALKIN / OTHER — no messaging channel exists for these; never attempted.
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
-
-function normalizePhoneDigits(raw: string): string {
-  let digits = raw.replace(/\D/g, '')
-  if (digits.startsWith('0') && digits.length >= 9) digits = '256' + digits.slice(1)
-  return digits
-}
-
+// A shared contact number is not a patient or enquiry identity. Only an
+// explicitly reviewed, uniquely linked acquisition conversation is shown.
 function findMatchedConversation(lead: Lead, conversations: ConversationSummary[]): ConversationSummary | null {
-  if (!lead.phone) return null
-  if (lead.source === 'WHATSAPP' || lead.source === 'QUIZ') {
-    const target = normalizePhoneDigits(lead.phone)
-    if (!target) return null
-    return conversations.find(c => c.channel === 'WHATSAPP' && normalizePhoneDigits(c.phoneNumber) === target) ?? null
-  }
-  if (lead.source === 'FACEBOOK' || lead.source === 'INSTAGRAM') {
-    const channels = lead.source === 'FACEBOOK' ? ['FACEBOOK', 'FACEBOOK_COMMENT'] : ['INSTAGRAM', 'INSTAGRAM_COMMENT']
-    return conversations.find(c => channels.includes(c.channel) && c.phoneNumber === lead.phone) ?? null
-  }
-  if (lead.source === 'WEBSITE' && UUID_RE.test(lead.phone)) {
-    return conversations.find(c => c.channel === 'WEBSITE' && c.phoneNumber === lead.phone) ?? null
-  }
-  return null
+  const linked = conversations.filter(c => c.acquisitionLeadId === lead.id && c.enquiryCategory === 'NEW_PATIENT' && c.enquiryReviewedAt)
+  return linked.length === 1 ? linked[0] : null
 }
 
 // ── Page ─────────────────────────────────────────────────────────
@@ -1134,18 +1094,7 @@ export default function LeadsPipeline({ inboxPath, initialLeadId, initialSource,
                   </div>
                 )}
 
-                {/* Matched conversation — only shown when a real, deterministic
-                    match was found (see findMatchedConversation above). No
-                    fabricated relationship is ever displayed.
-                    DEEP-LINK LIMITATION: the inbox route only reliably opens the
-                    right conversation for WhatsApp. The auto-select effect on
-                    that page only searches the conversation list of whichever
-                    channel tab is active, and the tab always starts on WhatsApp
-                    with no channel URL param to redirect it — so a Facebook/
-                    Instagram/Website match would land on the inbox but never
-                    auto-select, silently doing nothing. The button is
-                    therefore only offered for WhatsApp; other channels show
-                    the matched context with no (misleading) link. */}
+                {/* Only an explicitly verified acquisition conversation is displayed. */}
                 <div className="bg-cyan-50 dark:bg-cyan-400/10 rounded-2xl p-4">
                   <span className="text-[10px] font-black uppercase tracking-widest text-cyan-600 dark:text-cyan-300 block mb-2">Conversation</span>
                   {matched ? (
@@ -1158,21 +1107,17 @@ export default function LeadsPipeline({ inboxPath, initialLeadId, initialSource,
                       {matched.lastMessage && (
                         <p className="text-[11px] text-gray-400 dark:text-white/40 mb-2">Last conversation activity {fmtDateTime(matched.lastMessage.createdAt)}</p>
                       )}
-                      {matched.channel === 'WHATSAPP' ? (
-                        <a href={`${inboxPath}?phone=${encodeURIComponent(matched.phoneNumber)}`}
+                      {['WHATSAPP','WEBSITE','FACEBOOK','INSTAGRAM'].includes(matched.channel) && (
+                        <a href={`${inboxPath}?channel=${encodeURIComponent(matched.channel.toLowerCase())}&conv=${encodeURIComponent(matched.id)}`}
                           className="inline-flex items-center gap-1.5 text-xs font-bold text-cyan-700 dark:text-cyan-300 hover:underline">
-                          <ExternalLink size={12} /> View conversation
+                          <ExternalLink size={12} /> View verified conversation
                         </a>
-                      ) : (
-                        <p className="text-[11px] text-gray-500 dark:text-white/40 leading-relaxed">
-                          Matched on {SOURCE_LABEL[viewLead.source] ?? viewLead.source}, but the inbox can't be deep-linked to this exact conversation yet — open the {SOURCE_LABEL[viewLead.source] ?? viewLead.source} tab in AI Suite Inbox manually to find it.
-                        </p>
                       )}
                     </>
                   ) : (
                     <p className="text-xs text-gray-500 dark:text-white/40 leading-relaxed">
-                      No conversation could be reliably matched to this lead.
-                      {viewLead.source === 'WEBSITE' && ' Website booking-request/escalation leads only capture a callback phone number, not the chat session — matching would need that session id to be persisted on the lead.'}
+                      No uniquely reviewed conversation is linked to this enquiry. Review identity before contacting.
+
                       {(viewLead.source === 'WALKIN' || viewLead.source === 'OTHER') && ' This source has no associated messaging channel.'}
                     </p>
                   )}

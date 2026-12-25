@@ -8,6 +8,8 @@ const NOT_BOOKED = ['CANCELLED', 'CANCELLED_RESCHEDULED', 'RESCHEDULED', 'IMPORT
 
 export type AcquisitionEvidence = {
   id: string
+  name?: string | null
+  assignedTo?: string | null
   createdAt: Date
   firstHumanReplyAt: Date | null
   lastInboundReplyAt: Date | null
@@ -29,6 +31,7 @@ export function acquisitionMilestones(leads: AcquisitionEvidence[], appointments
   }
 
   let engaged = 0, booked = 0, attended = 0, engagedAndBooked = 0
+  const records: Array<{id: string; name: string | null; assignedTo: string | null; channel: string; createdAt: Date; engaged: boolean; booked: boolean; attended: boolean}> = []
   const sources = new Map<string, { source: string; enquiries: number; engaged: number; booked: number; attended: number }>()
   const campaigns = new Map<string, { campaignId: string; campaignName: string; enquiries: number; engaged: number; booked: number; attended: number }>()
   for (const lead of leads) {
@@ -44,6 +47,7 @@ export function acquisitionMilestones(leads: AcquisitionEvidence[], appointments
     if (isAttended) attended++
     if (isEngaged && isBooked) engagedAndBooked++
     const source = lead.source || 'UNKNOWN'
+    records.push({ id: lead.id, name: lead.name ?? null, assignedTo: lead.assignedTo ?? null, channel: source, createdAt: lead.createdAt, engaged: isEngaged, booked: isBooked, attended: isAttended })
     const bucket = sources.get(source) ?? { source, enquiries: 0, engaged: 0, booked: 0, attended: 0 }
     bucket.enquiries++; bucket.engaged += Number(isEngaged); bucket.booked += Number(isBooked); bucket.attended += Number(isAttended)
     sources.set(source, bucket)
@@ -55,7 +59,7 @@ export function acquisitionMilestones(leads: AcquisitionEvidence[], appointments
 
   const newEnquiries = leads.length
   return {
-    newEnquiries, engaged, booked, attended, sources: [...sources.values()], campaigns: [...campaigns.values()],
+    newEnquiries, engaged, booked, attended, records, sources: [...sources.values()], campaigns: [...campaigns.values()],
     rates: {
       enquiryToEngaged: newEnquiries ? engaged / newEnquiries : null,
       engagedToBooked: engaged ? engagedAndBooked / engaged : null,
@@ -96,14 +100,15 @@ export async function loadAcquisitionEvidence(leads: AcquisitionEvidence[], cuto
   return acquisitionMilestones(evidence, appointments.map(a => a.startAt > cutoff && ATTENDED.includes(a.status) ? { ...a, status: 'CONFIRMED' } : a))
 }
 
-export async function verifiedAcquisitionForPeriod(dates?: EnquiryDates, source?: string) {
+export async function verifiedAcquisitionForPeriod(dates?: EnquiryDates, source?: string, includeRecords = false) {
   const cutoff = new Date()
   const leads = await prisma.lead.findMany({
     where: { acquisitionCategory:'NEW_PATIENT', acquisitionReviewedAt:{ not:null, lte:cutoff }, ...(dates ? {createdAt:dates} : {}), ...(source ? {source} : {}) },
-    select: { id:true, createdAt:true, source:true, campaignId:true, campaignName:true, firstHumanReplyAt:true, lastInboundReplyAt:true, convertedToPatientId:true,
+    select: { id:true, name:includeRecords, assignedTo:includeRecords, createdAt:true, source:true, campaignId:true, campaignName:true, firstHumanReplyAt:true, lastInboundReplyAt:true, convertedToPatientId:true,
       stageHistory:{where:{changedAt:{lte:cutoff}},select:{toStage:true,reason:true,changedBy:true,changedAt:true}} },
   })
-  return loadAcquisitionEvidence(leads, cutoff)
+  const { records, ...summary } = await loadAcquisitionEvidence(leads, cutoff)
+  return { ...summary, ...(includeRecords ? { records } : {}) }
 }
 
 export async function growthOverview(dateFrom?: Date, dateTo?: Date) {
@@ -131,7 +136,7 @@ export async function growthOverview(dateFrom?: Date, dateTo?: Date) {
     loadTreatmentConversion({start:dates.gte ?? null,end:dates.lte ? new Date(dates.lte.getTime()+1) : null,mode:'presentation'}),
   ])
 
-  const acquisition = await loadAcquisitionEvidence(leads, cutoff)
+  const { records: _records, ...acquisition } = await loadAcquisitionEvidence(leads, cutoff)
   const now = new Date()
   const todayStart = startOfKampalaDay(now), tomorrow = endOfKampalaDay(now)
   const campaignCount = (status: string) => campaigns.find(campaign => campaign.status === status)?._count._all ?? 0
