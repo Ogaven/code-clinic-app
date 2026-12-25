@@ -15,7 +15,7 @@ describe('enquiry overview',()=>{
     const dates=enquiryDateRange('2026-12-01T00:00:00Z','2026-12-19T00:00:00Z')
     expect(await enquiryOverview(dates)).toEqual({total:18,newPatient:3,existingPatient:5,service:2,excluded:1,pending:7,historicalPending:11})
     expect(groupBy).toHaveBeenCalledWith(expect.objectContaining({where:expect.objectContaining({messages:{some:{role:'USER',createdAt:dates}}})}))
-    expect(count).toHaveBeenCalledWith({where:{acquisitionCategory:'PENDING',createdAt:dates}})
+    expect(count).toHaveBeenCalledWith({where:{OR:[{acquisitionCategory:'PENDING'},{acquisitionCategory:'NEW_PATIENT',acquisitionReviewedAt:null}],createdAt:dates}})
   })
   it('counts unverified suggestions separately without creating acquisitions',async()=>{
     findMany.mockResolvedValue([

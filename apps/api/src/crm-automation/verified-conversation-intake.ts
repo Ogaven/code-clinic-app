@@ -15,7 +15,7 @@ export async function recordVerifiedConversationInbound(conversationId: string, 
   }
   if (conversation.enquiryCategory !== 'NEW_PATIENT' || !conversation.acquisitionLeadId || conversation.patientId) return false
   const lead = await prisma.lead.findUnique({ where: { id: conversation.acquisitionLeadId } })
-  if (!lead || lead.acquisitionCategory !== 'NEW_PATIENT' || ['CONVERTED', 'LOST'].includes(lead.status)) return false
+  if (!lead || lead.acquisitionCategory !== 'NEW_PATIENT' || !lead.acquisitionReviewedAt || ['CONVERTED', 'LOST'].includes(lead.status)) return false
   await prisma.lead.update({ where: { id: lead.id }, data: { lastMessage: message } })
   await recordInboundLeadMessage(lead.id)
   if (lead.status === 'CONTACTED') {

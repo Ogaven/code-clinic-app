@@ -15,7 +15,7 @@ vi.mock('../../lib/prisma', () => ({ prisma: prismaMock }))
 import { buildAcquisitionRevenueReport, buildSourceOutcomeEvidence, acquisitionRevenueByDimension, unattributedRevenueSummary, clinicRevenueSummary } from '../../crm-automation/revenue-attribution.service'
 
 function lead(overrides: Partial<{ id: string; convertedToPatientId: string | null; source: string; campaignId: string | null; assignedTo: string | null; createdAt: Date }>) {
-  return { id: 'l', convertedToPatientId: null, source: 'WHATSAPP', campaignId: null, assignedTo: null, createdAt: new Date('2026-01-01'), ...overrides }
+  return { acquisitionCategory:'NEW_PATIENT', acquisitionReviewedAt:new Date(), stageHistory:[{id:'verified'}], id: 'l', convertedToPatientId: null, source: 'WHATSAPP', campaignId: null, assignedTo: null, createdAt: new Date('2026-01-01'), ...overrides }
 }
 
 beforeEach(() => {
@@ -101,7 +101,7 @@ describe('buildAcquisitionRevenueReport — single-linking-lead attribution', ()
   it('uses explicit current stage or stage history without assuming skipped stages', async () => {
     await buildAcquisitionRevenueReport()
     expect(prismaMock.lead.count).toHaveBeenCalledWith({ where: { AND: [
-      { acquisitionCategory: 'NEW_PATIENT' },
+      { acquisitionCategory: 'NEW_PATIENT', acquisitionReviewedAt:{not:null} },
       { OR: [{ status: 'CONTACTED' }, { stageHistory: { some: { toStage: 'CONTACTED' } } }] },
     ] } })
   })
@@ -226,80 +226,11 @@ describe('clinicRevenueSummary', () => {
 })
 
 
-describe('buildSourceOutcomeEvidence — historical business-source recovery', () => {
-  const start = new Date('2026-09-01T00:00:00.000Z')
-  const end = new Date('2026-10-01T00:00:00.000Z')
-
-  it('recovers a WhatsApp patient through one exact normalized phone identity and counts period outcomes', async () => {
-    prismaMock.lead.findMany.mockResolvedValue([
-      { id: 'l1', phone: '0772123456', convertedToPatientId: null },
-    ])
-    prismaMock.patient.findMany.mockResolvedValue([
-      { id: 'p1', phone: '+256772123456' },
-    ])
-    prismaMock.appointment.findMany.mockResolvedValue([
-      { patientId: 'p1', status: 'COMPLETED' },
-    ])
-
-    const result = await buildSourceOutcomeEvidence('WHATSAPP', start, end)
-
-    expect(result.directLinkedPatientCount).toBe(0)
-    expect(result.evidenceMatchedPatientCount).toBe(1)
-    expect(result.ambiguousIdentityCount).toBe(0)
-    expect(result.bookedCount).toBe(1)
-    expect(result.attendedCount).toBe(1)
-    expect(prismaMock.appointment.findMany).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: expect.objectContaining({
-          patientId: { in: ['p1'] },
-          startAt: { gte: start, lt: end },
-        }),
-      })
-    )
-  })
-
-  it('rejects an ambiguous WhatsApp phone shared by more than one patient', async () => {
-    prismaMock.lead.findMany.mockResolvedValue([
-      { id: 'l1', phone: '+256772123456', convertedToPatientId: null },
-    ])
-    prismaMock.patient.findMany.mockResolvedValue([
-      { id: 'p1', phone: '0772123456' },
-      { id: 'p2', phone: '256772123456' },
-    ])
-
-    const result = await buildSourceOutcomeEvidence('WHATSAPP', start, end)
-
-    expect(result.evidenceMatchedPatientCount).toBe(0)
-    expect(result.ambiguousIdentityCount).toBe(1)
-    expect(result.bookedCount).toBe(0)
-    expect(prismaMock.appointment.findMany).not.toHaveBeenCalled()
-  })
-
-  it('never treats Facebook/Instagram platform IDs or website session IDs as patient phone evidence', async () => {
-    prismaMock.lead.findMany.mockResolvedValue([
-      { id: 'l1', phone: '123456789012345', convertedToPatientId: null },
-    ])
-
-    const result = await buildSourceOutcomeEvidence('FACEBOOK', start, end)
-
+describe('buildSourceOutcomeEvidence — uses the same verified acquisition cohort', () => {
+  it('never recovers a prospective patient from phone alone', async () => {
+    prismaMock.lead.findMany.mockResolvedValue([{id:'l1',createdAt:new Date('2026-12-01'),phone:'0700000000',convertedToPatientId:null, stageHistory:[]}])
+    const result=await buildSourceOutcomeEvidence('WHATSAPP',new Date('2026-12-01'),new Date('2026-12-25'))
+    expect(result).toMatchObject({leadCount:1,bookedCount:0,attendedCount:0,evidenceMatchedPatientCount:0})
     expect(prismaMock.patient.findMany).not.toHaveBeenCalled()
-    expect(result.evidenceMatchedPatientCount).toBe(0)
-    expect(result.bookedCount).toBe(0)
-  })
-
-  it('keeps explicit Lead -> Patient links authoritative and uses canonical attended statuses', async () => {
-    prismaMock.lead.findMany.mockResolvedValue([
-      { id: 'l1', phone: null, convertedToPatientId: 'p1' },
-    ])
-    prismaMock.appointment.findMany.mockResolvedValue([
-      { patientId: 'p1', status: 'PENDING' },
-      { patientId: 'p1', status: 'ARRIVED' },
-    ])
-
-    const result = await buildSourceOutcomeEvidence('INSTAGRAM', start, end)
-
-    expect(result.directLinkedPatientCount).toBe(1)
-    expect(result.bookedCount).toBe(1)
-    expect(result.attendedCount).toBe(1)
   })
 })

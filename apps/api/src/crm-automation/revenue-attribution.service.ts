@@ -27,7 +27,6 @@
 import { prisma } from '../lib/prisma'
 import { VERIFIED_ACQUISITION } from './conversation-classification'
 import { ATTENDED_STATUSES } from '../services/patient-analytics.service'
-import { normalizePhone, phoneVariants } from '../utils/phone'
 
 export interface AttributionFilters {
   source?: string
@@ -45,13 +44,14 @@ interface LeadPatientLink {
   assignedTo: string | null
   createdAt: Date
   acquisitionCategory?: string
+  verified?: boolean
 }
 
 // Current explicit stage and audited stage history are both evidence; never infer skipped intermediate stages.
 const OPEN_LEAD_REACHED = (toStage: string) => ({ OR: [{ status: toStage }, { stageHistory: { some: { toStage } } }] })
 
 function matchesFilters(link: LeadPatientLink, filters: AttributionFilters): boolean {
-  if (link.acquisitionCategory && link.acquisitionCategory !== 'NEW_PATIENT') return false
+  if (link.acquisitionCategory !== 'NEW_PATIENT' || !link.verified) return false
   if (filters.source && link.source !== filters.source) return false
   if (filters.campaignId && link.campaignId !== filters.campaignId) return false
   if (filters.ownerId && link.assignedTo !== filters.ownerId) return false
@@ -67,9 +67,9 @@ function matchesFilters(link: LeadPatientLink, filters: AttributionFilters): boo
 async function loadLeadPatientLinks(): Promise<LeadPatientLink[]> {
   const leads = await prisma.lead.findMany({
     where:  { convertedToPatientId: { not: null } },
-    select: { id: true, convertedToPatientId: true, source: true, campaignId: true, assignedTo: true, createdAt: true, acquisitionCategory: true },
+    select: { id: true, convertedToPatientId: true, source: true, campaignId: true, assignedTo: true, createdAt: true, acquisitionCategory: true, acquisitionReviewedAt: true, stageHistory: { where: { reason: 'staff_verified_patient_booking', changedBy: { not: null } }, select: { id: true }, take: 1 } },
   })
-  return leads.map(l => ({ leadId: l.id, patientId: l.convertedToPatientId!, source: l.source, campaignId: l.campaignId, assignedTo: l.assignedTo, createdAt: l.createdAt, acquisitionCategory: l.acquisitionCategory }))
+  return leads.map(l => ({ leadId: l.id, patientId: l.convertedToPatientId!, source: l.source, campaignId: l.campaignId, assignedTo: l.assignedTo, createdAt: l.createdAt, acquisitionCategory: l.acquisitionCategory, verified: Boolean(l.acquisitionReviewedAt && l.stageHistory?.length) }))
 }
 
 // Patient ids with exactly one linking lead that also matches `filters`, plus
@@ -171,7 +171,7 @@ export async function buildAcquisitionRevenueReport(filters: AttributionFilters 
     sumCollectedUGX(patientIds),
   ])
 
-  const bookedPatientIds = new Set(appointments.map(a => a.patientId))
+  const bookedPatientIds = new Set(appointments.filter(a => !['CANCELLED','CANCELLED_RESCHEDULED','RESCHEDULED','IMPORTED'].includes(a.status)).map(a => a.patientId))
   const attendedPatientIds = new Set(appointments.filter(a => (ATTENDED_STATUSES as string[]).includes(a.status)).map(a => a.patientId))
 
   return {
@@ -212,82 +212,16 @@ export interface SourceOutcomeEvidence {
 
 // Period-scoped operational outcomes by acquisition source.
 //
-// Historical channel leads were not always promoted to Lead.convertedToPatientId,
-// so requiring that field alone can under-report real WhatsApp outcomes. We can
-// safely recover a subset without rewriting history: a WhatsApp lead's canonical
-// phone may be matched to a patient only when exactly ONE patient has that same
-// canonical phone. Social platform IDs and website session IDs are deliberately
-// excluded — they are not patient phone numbers. Explicit Lead -> Patient links
-// remain authoritative for every source.
-//
-// Appointments are scoped to the selected reporting period. This function does
-// NOT mutate Lead status, create conversion history, or attribute revenue.
+// Use the canonical staff-verified acquisition cohort. A shared contact
+// number or historical link is not verified acquisition evidence.
 export async function buildSourceOutcomeEvidence(source: string, start: Date, end: Date): Promise<SourceOutcomeEvidence> {
-  const leads = await prisma.lead.findMany({
-    where: { ...VERIFIED_ACQUISITION, source, createdAt: { gte: start, lt: end } },
-    select: { id: true, phone: true, convertedToPatientId: true },
-  })
-
-  const patientIds = new Set<string>()
-  for (const lead of leads) if (lead.convertedToPatientId) patientIds.add(lead.convertedToPatientId)
-  const directLinkedPatientCount = patientIds.size
-
-  let evidenceMatchedPatientCount = 0
-  let ambiguousIdentityCount = 0
-
-  if (source === 'WHATSAPP') {
-    const unmatchedPhones = new Set<string>()
-    const lookupVariants = new Set<string>()
-    for (const lead of leads) {
-      if (lead.convertedToPatientId || !lead.phone) continue
-      const canonical = normalizePhone(lead.phone)
-      if (!/^\+256\d{9}$/.test(canonical)) continue
-      unmatchedPhones.add(canonical)
-      for (const variant of phoneVariants(canonical)) lookupVariants.add(variant)
-    }
-
-    if (lookupVariants.size) {
-      const patients = await prisma.patient.findMany({
-        where: { phone: { in: [...lookupVariants] } },
-        select: { id: true, phone: true },
-      })
-      const byPhone = new Map<string, string[]>()
-      for (const patient of patients) {
-        const canonical = normalizePhone(patient.phone)
-        byPhone.set(canonical, [...(byPhone.get(canonical) ?? []), patient.id])
-      }
-
-      for (const canonical of unmatchedPhones) {
-        const matches = [...new Set(byPhone.get(canonical) ?? [])]
-        if (matches.length === 1) {
-          if (!patientIds.has(matches[0])) evidenceMatchedPatientCount++
-          patientIds.add(matches[0])
-        } else if (matches.length > 1) {
-          ambiguousIdentityCount++
-        }
-      }
-    }
-  }
-
-  const appointments = patientIds.size
-    ? await prisma.appointment.findMany({
-        where: { patientId: { in: [...patientIds] }, startAt: { gte: start, lt: end } },
-        select: { patientId: true, status: true },
-      })
-    : []
-
+  const { verifiedAcquisitionForPeriod } = await import('./growth-overview.service')
+  const result = await verifiedAcquisitionForPeriod({gte:start,lte:new Date(end.getTime()-1)}, source)
   return {
-    source,
-    leadCount: leads.length,
-    directLinkedPatientCount,
-    evidenceMatchedPatientCount,
-    ambiguousIdentityCount,
-    bookedCount: new Set(appointments.map(a => a.patientId)).size,
-    attendedCount: new Set(appointments.filter(a => (ATTENDED_STATUSES as string[]).includes(a.status)).map(a => a.patientId)).size,
-    note:
-      source === 'WHATSAPP'
-        ? 'Booked/attended outcomes use explicit Lead -> Patient links plus exact unique normalized WhatsApp phone matches. Ambiguous phone matches are excluded. This is read-only evidence attribution and does not change CRM lead stages or revenue attribution.'
-        : 'Booked/attended outcomes use explicit Lead -> Patient links only. Social IDs and website session IDs are never treated as patient phone numbers.',
+    source, leadCount:result.newEnquiries, directLinkedPatientCount:result.booked,
+    evidenceMatchedPatientCount:0, ambiguousIdentityCount:0,
+    bookedCount:result.booked, attendedCount:result.attended,
+    note:'Only staff-verified unique new-patient links and appointment evidence count. Telephone-only and unverified links are excluded.',
   }
 }
 
@@ -335,7 +269,7 @@ export async function acquisitionRevenueByDimension(dimension: 'source' | 'campa
       sumInvoicedUGX(patientIds),
       sumCollectedUGX(patientIds),
     ])
-    const bookedCount = new Set(appointments.map(a => a.patientId)).size
+    const bookedCount = new Set(appointments.filter(a => !['CANCELLED','CANCELLED_RESCHEDULED','RESCHEDULED','IMPORTED'].includes(a.status)).map(a => a.patientId)).size
     const attendedCount = new Set(appointments.filter(a => (ATTENDED_STATUSES as string[]).includes(a.status)).map(a => a.patientId)).size
     buckets.push({ key, leadCount, bookedCount, attendedCount, treatmentAcceptedCount, treatmentValueUGX, invoicedUGX, collectedUGX })
   }

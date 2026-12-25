@@ -475,6 +475,8 @@ export default function LeadsPipeline({ inboxPath, initialLeadId, initialSource,
 
   // Add form
   const [form, setForm] = useState({ name: '', phone: '', email: '', source: 'WALKIN', notes: '' })
+  const [confirmedNewPatient, setConfirmedNewPatient] = useState(false)
+  const [submissionId, setSubmissionId] = useState('')
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -543,12 +545,12 @@ export default function LeadsPipeline({ inboxPath, initialLeadId, initialSource,
   }
 
   async function addLead() {
-    if (!form.source) return
+    if (!form.source || !confirmedNewPatient || !form.name.trim()) return
     setBusy(true)
     try {
       const r = await fetch(`${API}/crm/leads`, {
         method: 'POST', headers: authH as any,
-        body: JSON.stringify({ ...form, name: form.name || null, phone: form.phone || null, email: form.email || null }),
+        body: JSON.stringify({ ...form, confirmedNewPatient, submissionId, name: form.name || null, phone: form.phone || null, email: form.email || null }),
       })
       if (r.ok) { showToast('Lead added'); setShowAdd(false); setForm({ name: '', phone: '', email: '', source: 'WALKIN', notes: '' }); load() }
       else { const d = await r.json(); showToast(d.error || 'Failed to add lead', false) }
@@ -733,7 +735,7 @@ export default function LeadsPipeline({ inboxPath, initialLeadId, initialSource,
             ))}
           </div>
           <button
-            onClick={() => setShowAdd(true)}
+            onClick={() => { setShowAdd(true); setConfirmedNewPatient(false); setSubmissionId(crypto.randomUUID()) }}
             className="flex items-center gap-2 px-4 py-2.5 rounded-xl text-sm font-bold text-white transition-all hover:-translate-y-0.5 hover:shadow-lg"
             style={{ background: 'linear-gradient(135deg,#0c1e50,#29ABE2)' }}>
             <Plus size={14} /> Add Lead
@@ -933,12 +935,13 @@ export default function LeadsPipeline({ inboxPath, initialLeadId, initialSource,
                 <textarea value={form.notes} onChange={e => setForm(f => ({ ...f, notes: e.target.value }))} rows={3}
                   className={inputCls} placeholder="What did they enquire about?" />
               </div>
+              <label className="flex items-start gap-2 text-sm"><input type="checkbox" checked={confirmedNewPatient} onChange={e => setConfirmedNewPatient(e.target.checked)} />I verified this is a prospective new patient, not an existing patient or another person sharing the same phone.</label>
               <div className="flex gap-3 pt-1">
                 <button onClick={() => setShowAdd(false)}
                   className="flex-1 py-3 rounded-xl border border-gray-200 dark:border-white/10 text-sm font-bold text-gray-600 dark:text-white/60 hover:bg-gray-50 dark:hover:bg-white/5 transition-colors">
                   Cancel
                 </button>
-                <button onClick={addLead} disabled={busy}
+                <button onClick={addLead} disabled={busy || !confirmedNewPatient || !form.name.trim()}
                   className="flex-1 py-3 rounded-xl text-sm font-bold text-white transition-all disabled:opacity-60"
                   style={{ background: 'linear-gradient(135deg,#0c1e50,#29ABE2)' }}>
                   {busy ? 'Adding…' : 'Add Lead'}

@@ -53,8 +53,13 @@ const NAV: NavLink[] = [
       { label: 'Voice Studio', href: '/ai-suite/voice-studio' }, { label: 'Analytics & Costs', href: '/ai-suite/analytics' },
     ] },
   ] },
-  { label: 'CRM', children: [
-    { label: 'Dashboard', href: '/crm' },
+  { label: 'Growth', children: [
+    { label: 'Overview', href: '/crm' },
+    { label: 'Today', href: '/crm/today' },
+    { label: 'Leads & Acquisition', href: '/crm/acquisition' },
+    { label: 'Marketing', href: '/crm/marketing' },
+    { label: 'Patient Retention', href: '/crm/retention' },
+    { label: 'Insights', href: '/crm/insights' },
     { label: 'Leads', href: '/leads', children: [
       { label: 'Conversation classification', href: '/leads/review' },
       { label: 'New patient pipeline', href: '/leads' },

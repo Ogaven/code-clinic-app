@@ -23,7 +23,7 @@ const BACKLOG_AGE_CUTOFF_DAYS = 30
 // consent-safe default, not a bug.
 export async function previewBacklogEligibility(runId: string): Promise<{ totalTagged: number; eligibleToSend: number; blockedReasons: Record<string, number> }> {
   const leads = await prisma.lead.findMany({
-    where: { acquisitionCategory: 'NEW_PATIENT', backlogTag: true, backlogCampaignAt: null, status: 'NEW' },
+    where: { acquisitionCategory: 'NEW_PATIENT', acquisitionReviewedAt: { not: null }, backlogTag: true, backlogCampaignAt: null, status: 'NEW' },
   })
   let eligibleToSend = 0
   const blockedReasons: Record<string, number> = {}
@@ -44,7 +44,7 @@ export async function tagBacklogLeads(): Promise<{ leadCount: number; runId: str
 
   const cutoff = new Date(Date.now() - BACKLOG_AGE_CUTOFF_DAYS * 86_400_000)
   const legacy = await prisma.lead.findMany({
-    where: { acquisitionCategory: 'NEW_PATIENT', status: 'NEW', backlogTag: false, createdAt: { lte: cutoff } },
+    where: { acquisitionCategory: 'NEW_PATIENT', acquisitionReviewedAt: { not: null }, status: 'NEW', backlogTag: false, createdAt: { lte: cutoff } },
   })
 
   const run = await prisma.backlogCampaignRun.create({ data: { status: 'TAGGED', leadCount: legacy.length } })
@@ -75,7 +75,7 @@ export async function executeBacklogCampaign(runId: string, approvedByUserId: st
   })
 
   const leads = await prisma.lead.findMany({
-    where: { acquisitionCategory: 'NEW_PATIENT', backlogTag: true, backlogCampaignAt: null, status: 'NEW' },
+    where: { acquisitionCategory: 'NEW_PATIENT', acquisitionReviewedAt: { not: null }, backlogTag: true, backlogCampaignAt: null, status: 'NEW' },
   })
 
   let sent = 0
@@ -105,7 +105,7 @@ export async function executeBacklogCampaign(runId: string, approvedByUserId: st
 export async function sweepBacklogNoResponse(windowDays = 14): Promise<number> {
   const cutoff = new Date(Date.now() - windowDays * 86_400_000)
   const stale = await prisma.lead.findMany({
-    where: { acquisitionCategory: 'NEW_PATIENT',
+    where: { acquisitionCategory: 'NEW_PATIENT', acquisitionReviewedAt: { not: null },
       backlogTag: true,
       backlogNoResponse: false,
       backlogCampaignAt: { not: null, lte: cutoff },
@@ -119,7 +119,7 @@ export async function sweepBacklogNoResponse(windowDays = 14): Promise<number> {
   }
 
   const remaining = await prisma.lead.count({
-    where: { acquisitionCategory: 'NEW_PATIENT', backlogTag: true, backlogNoResponse: false, status: 'NEW' },
+    where: { acquisitionCategory: 'NEW_PATIENT', acquisitionReviewedAt: { not: null }, backlogTag: true, backlogNoResponse: false, status: 'NEW' },
   })
   if (remaining === 0 && stale.length > 0) {
     await prisma.backlogCampaignRun.updateMany({

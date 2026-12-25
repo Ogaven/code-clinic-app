@@ -23,9 +23,10 @@ const {
   findOrCreateLeadForChannel, handleNewLeadCreated,
 } = vi.hoisted(() => ({
   prismaMock: {
-    lead: { findUnique: vi.fn(), findUniqueOrThrow: vi.fn(), update: vi.fn(), findMany: vi.fn(), create: vi.fn() },
+    lead: { findUnique: vi.fn(), findUniqueOrThrow: vi.fn(), update: vi.fn(), findMany: vi.fn(), findFirst: vi.fn(), create: vi.fn() },
     user: { findUnique: vi.fn() },
     patient: { findFirst: vi.fn(), create: vi.fn() },
+    task:{updateMany:vi.fn()}, auditLog:{create:vi.fn()}, $executeRaw:vi.fn(), $transaction:vi.fn(),
   },
   transitionLeadStage: vi.fn(),
   convertLeadOnBooking: vi.fn(),
@@ -55,7 +56,7 @@ beforeAll(async () => {
   origin = `http://127.0.0.1:${(server.address() as any).port}`
 })
 afterAll(async () => { await new Promise<void>((resolve, reject) => server.close(e => e ? reject(e) : resolve())) })
-beforeEach(() => { vi.clearAllMocks() })
+beforeEach(() => { vi.clearAllMocks(); prismaMock.$transaction.mockImplementation(fn=>fn(prismaMock)); prismaMock.lead.findFirst.mockResolvedValue(null) })
 
 async function patch(id: string, body: object) {
   return fetch(`${origin}/leads/${id}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
@@ -144,7 +145,7 @@ describe('PATCH /crm/leads/:id — stage changes dispatch to the canonical wrapp
   })
 
   it('still allows updating non-stage fields (e.g. assignedTo) without touching any stage-transition function', async () => {
-    prismaMock.user.findUnique.mockResolvedValue({ id: 'user-2' })
+    prismaMock.user.findUnique.mockResolvedValue({ id: 'user-2', isActive: true, role: 'RECEPTIONIST' })
     prismaMock.lead.update.mockResolvedValue({ id: 'lead-1', assignedTo: 'user-2' })
 
     const res = await patch('lead-1', { assignedTo: 'user-2' })
@@ -166,27 +167,23 @@ describe('POST /crm/leads — every new lead is born NEW regardless of client in
 
     const res = await fetch(`${origin}/leads`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ source: 'WALKIN', name: 'Jane Doe', status: 'CONVERTED' }),
+      body: JSON.stringify({ source: 'WALKIN', name: 'Jane Doe', status: 'CONVERTED', confirmedNewPatient:true, submissionId:'test-submission-001' }),
     })
 
     expect(res.status).toBe(201)
     expect(prismaMock.lead.create).toHaveBeenCalledWith({
-      data: expect.objectContaining({ status: 'NEW', stage: 'NEW' }),
+      data: expect.objectContaining({ acquisitionCategory:'NEW_PATIENT', acquisitionReviewedBy:'staff-1' }),
     })
   })
 
-  it('ignores a client-supplied status when creating/finding a lead by phone', async () => {
-    findOrCreateLeadForChannel.mockResolvedValue({ lead: { id: 'lead-3', status: 'NEW' } })
-
+  it('rejects an unverified manual record', async () => {
     const res = await fetch(`${origin}/leads`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ source: 'WALKIN', phone: '+256700000000', status: 'QUALIFIED' }),
+      method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({source:'WALKIN',name:'Synthetic',phone:'0700000000'})
     })
-
-    expect(res.status).toBe(201)
-    const call = findOrCreateLeadForChannel.mock.calls[0][0]
-    expect(call.createData).toEqual(expect.objectContaining({ status: 'NEW', stage: 'NEW' }))
+    expect(res.status).toBe(400)
+    expect(prismaMock.lead.create).not.toHaveBeenCalled()
   })
+
 })
 
 describe('POST /crm/leads/:id/convert — verified booking required', () => {

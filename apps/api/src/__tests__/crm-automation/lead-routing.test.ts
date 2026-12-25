@@ -5,7 +5,7 @@ vi.setConfig({ testTimeout: 20000 })
 const { prismaMock } = vi.hoisted(() => ({
   prismaMock: {
     routingRule: { findFirst: vi.fn() },
-    user: { findUnique: vi.fn(), findMany: vi.fn() },
+    user: { findUnique: vi.fn(), findMany: vi.fn(), findFirst:vi.fn() },
     routingState: { findUnique: vi.fn(), upsert: vi.fn() },
   },
 }))
@@ -14,7 +14,13 @@ vi.mock('../../lib/prisma', () => ({ prisma: prismaMock }))
 
 import { pickOwnerForNewLead } from '../../crm-automation/lead-routing.service'
 
-beforeEach(() => { vi.clearAllMocks() })
+beforeEach(() => { vi.clearAllMocks(); prismaMock.user.findFirst.mockResolvedValue(null) })
+
+it('assigns an administrative owner when no routing rule is available', async () => {
+  prismaMock.routingRule.findFirst.mockResolvedValue(null)
+  prismaMock.user.findFirst.mockResolvedValue({id:'admin'})
+  expect(await pickOwnerForNewLead('WEBSITE')).toBe('admin')
+})
 
 describe('pickOwnerForNewLead — Part L (admin-configurable, no hardcoded mapping)', () => {
   it('returns null when no active routing rule is configured', async () => {
@@ -24,7 +30,7 @@ describe('pickOwnerForNewLead — Part L (admin-configurable, no hardcoded mappi
 
   it('SOURCE_BASED: routes strictly by the configured sourceMap, never a hardcoded mapping', async () => {
     prismaMock.routingRule.findFirst.mockResolvedValue({ id: 'rule-1', mode: 'SOURCE_BASED', sourceMap: JSON.stringify({ WHATSAPP: 'user-a', WEBSITE: 'user-b' }) })
-    prismaMock.user.findUnique.mockResolvedValue({ id: 'user-a', isActive: true })
+    prismaMock.user.findUnique.mockResolvedValue({ id: 'user-a', isActive: true, role:'RECEPTIONIST' })
 
     expect(await pickOwnerForNewLead('WHATSAPP')).toBe('user-a')
     expect(prismaMock.user.findUnique).toHaveBeenCalledWith({ where: { id: 'user-a' } })

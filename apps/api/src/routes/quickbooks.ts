@@ -1,11 +1,29 @@
 import { Router } from 'express'
 import jwt from 'jsonwebtoken'
 import crypto from 'crypto'
-import { requireAuth } from '../middleware/auth'
+import { requireAuth, isAccessToken } from '../middleware/auth'
+import { isTokenBlacklisted } from '../lib/tokenBlacklist'
+import { accountsOrAdmin } from '../middleware/rbac'
 import { prisma } from '../lib/prisma'
 import { pushInvoiceToQB, pushPaymentToQB, pushExpenseToQB } from '../services/qbPush'
 
 const router = Router()
+
+export function canManageQuickBooks(role: unknown): boolean {
+  return role === 'ADMIN' || role === 'ACCOUNTS'
+}
+
+async function verifiedFinancialUser(token: string): Promise<{ id: string; role: string } | null> {
+  if (!token || !process.env.JWT_SECRET) return null
+  try {
+    const decoded = jwt.verify(token, process.env.JWT_SECRET) as { id: string; role: string }
+    if (!isAccessToken(decoded) || !canManageQuickBooks(decoded.role) || await isTokenBlacklisted(token)) return null
+    const user = await prisma.user.findUnique({ where: { id: decoded.id }, select: { id: true, role: true, isActive: true } })
+    return user?.isActive && canManageQuickBooks(user.role) ? user : null
+  } catch {
+    return null
+  }
+}
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any
 const OAuthClient = require('intuit-oauth') as any
@@ -142,16 +160,16 @@ function fetchQuickBooksReportEvidence(qbo: any): Promise<{ profitAndLossHasData
 }
 
 // ── GET /accounts/quickbooks/connect ─────────────────────────────────────────
-// Browser navigates here directly; token is embedded in OAuth state so the
-// callback can identify the user.
-router.get('/connect', (req, res) => {
-  const token      = (req.query.token as string) || ''
+// Browser navigation uses the existing same-site login cookie. Never place
+// a reusable application access token in OAuth state or the request URL.
+router.get('/connect', async (req, res) => {
+  const user = await verifiedFinancialUser(req.cookies?.cc_token || '')
+  if (!user) return res.status(403).json({ error: 'Accounts or administrator access required' })
+  const nonce = crypto.randomBytes(32).toString('hex')
+  const state = jwt.sign({ purpose: 'quickbooks-connect', userId: user.id, nonce }, process.env.JWT_SECRET!, { expiresIn: '10m' })
+  res.cookie('cc_qb_oauth_nonce', nonce, { httpOnly: true, sameSite: 'lax', secure: process.env.NODE_ENV === 'production', maxAge: 600000, path: '/' })
   const oauthClient = getOAuthClient()
-  const authUri     = oauthClient.authorizeUri({
-    scope: [OAuthClient.scopes.Accounting],
-    state: `codeclinic-qb|${token}`,
-  })
-  res.redirect(authUri)
+  res.redirect(oauthClient.authorizeUri({ scope: [OAuthClient.scopes.Accounting], state }))
 })
 
 // ── GET /accounts/quickbooks/callback ────────────────────────────────────────
@@ -160,19 +178,20 @@ router.get('/callback', async (req, res) => {
   console.log('[QB CALLBACK] Starting…', {
     code:    req.query.code    ? 'present' : 'missing',
     realmId: req.query.realmId,
-    state:   req.query.state,
+    state:   req.query.state ? 'present' : 'missing',
   })
   try {
-    const state     = (req.query.state as string) || ''
-    const userToken = state.split('|')[1] || ''
-
-    let connectedByUserId: string | undefined
-    if (userToken) {
-      try {
-        const decoded       = jwt.verify(userToken, process.env.JWT_SECRET!) as any
-        connectedByUserId   = decoded.id || decoded.userId
-      } catch { /* expired or invalid — connection still proceeds */ }
+    const state = typeof req.query.state === 'string' ? req.query.state : ''
+    let decoded: { purpose?: string; userId?: string; nonce?: string }
+    try { decoded = jwt.verify(state, process.env.JWT_SECRET!) as typeof decoded }
+    catch { return res.redirect(`${webApp}/accounts/dashboard?qb=unauthorized`) }
+    const financialUser = await verifiedFinancialUser(req.cookies?.cc_token || '')
+    if (!financialUser || decoded.purpose !== 'quickbooks-connect' || decoded.userId !== financialUser.id ||
+        !decoded.nonce || decoded.nonce !== req.cookies?.cc_qb_oauth_nonce) {
+      return res.redirect(`${webApp}/accounts/dashboard?qb=unauthorized`)
     }
+    res.clearCookie('cc_qb_oauth_nonce', { path: '/' })
+    const connectedByUserId = financialUser.id
 
     const oauthClient  = getOAuthClient()
     const authResponse = await oauthClient.createToken(req.url)
@@ -225,7 +244,7 @@ router.get('/callback', async (req, res) => {
 })
 
 // ── GET /accounts/quickbooks/status ──────────────────────────────────────────
-router.get('/status', requireAuth, async (_req, res) => {
+router.get('/status', requireAuth, accountsOrAdmin, async (_req, res) => {
   try {
     const setting = await prisma.appSetting.findUnique({ where: { key: 'quickbooks_tokens' } })
     if (!setting) return res.json({ connected: false })
@@ -255,7 +274,7 @@ router.get('/status', requireAuth, async (_req, res) => {
 
 // ── POST /accounts/quickbooks/disconnect ─────────────────────────────────────
 // Deletes QB tokens & company info from AppSetting ONLY — does NOT call QB.
-router.post('/disconnect', requireAuth, async (_req, res) => {
+router.post('/disconnect', requireAuth, accountsOrAdmin, async (_req, res) => {
   try {
     await prisma.appSetting.deleteMany({
       where: { key: { in: ['quickbooks_tokens', 'quickbooks_company', 'qb_default_item_id', 'qb_default_expense_account_id', 'qb_default_deposit_account_id'] } },
@@ -268,7 +287,7 @@ router.post('/disconnect', requireAuth, async (_req, res) => {
 // ── POST /accounts/quickbooks/sync ───────────────────────────────────────────
 // Reconciles QuickBooks payments into existing Code Clinic invoices. This is
 // read-only against QuickBooks: it never creates, edits, voids or deletes QB data.
-router.post('/sync', requireAuth, async (_req, res) => {
+router.post('/sync', requireAuth, accountsOrAdmin, async (_req, res) => {
   try {
     const result = await reconcileQuickBooksPayments()
     clearQBCache()
@@ -282,7 +301,7 @@ router.post('/sync', requireAuth, async (_req, res) => {
 // ─── READ endpoints (all cached 5 minutes) ───────────────────────────────────
 
 // ── GET /accounts/quickbooks/chart-of-accounts ───────────────────────────────
-router.get('/chart-of-accounts', requireAuth, async (_req, res) => {
+router.get('/chart-of-accounts', requireAuth, accountsOrAdmin, async (_req, res) => {
   const cacheKey = 'chart-of-accounts'
   const hit = getCached(cacheKey)
   if (hit) return res.json({ success: true, data: hit, cached: true })
@@ -295,7 +314,7 @@ router.get('/chart-of-accounts', requireAuth, async (_req, res) => {
 })
 
 // ── GET /accounts/quickbooks/invoices ────────────────────────────────────────
-router.get('/invoices', requireAuth, async (_req, res) => {
+router.get('/invoices', requireAuth, accountsOrAdmin, async (_req, res) => {
   const cacheKey = 'invoices'
   const hit = getCached(cacheKey)
   if (hit) return res.json({ success: true, data: hit, cached: true })
@@ -308,7 +327,7 @@ router.get('/invoices', requireAuth, async (_req, res) => {
 })
 
 // ── GET /accounts/quickbooks/expenses ────────────────────────────────────────
-router.get('/expenses', requireAuth, async (_req, res) => {
+router.get('/expenses', requireAuth, accountsOrAdmin, async (_req, res) => {
   const cacheKey = 'expenses'
   const hit = getCached(cacheKey)
   if (hit) return res.json({ success: true, data: hit, cached: true })
@@ -321,7 +340,7 @@ router.get('/expenses', requireAuth, async (_req, res) => {
 })
 
 // ── GET /accounts/quickbooks/bills ───────────────────────────────────────────
-router.get('/bills', requireAuth, async (_req, res) => {
+router.get('/bills', requireAuth, accountsOrAdmin, async (_req, res) => {
   const cacheKey = 'bills'
   const hit = getCached(cacheKey)
   if (hit) return res.json({ success: true, data: hit, cached: true })
@@ -334,7 +353,7 @@ router.get('/bills', requireAuth, async (_req, res) => {
 })
 
 // ── GET /accounts/quickbooks/payments ────────────────────────────────────────
-router.get('/payments', requireAuth, async (_req, res) => {
+router.get('/payments', requireAuth, accountsOrAdmin, async (_req, res) => {
   const cacheKey = 'payments'
   const hit = getCached(cacheKey)
   if (hit) return res.json({ success: true, data: hit, cached: true })
@@ -347,7 +366,7 @@ router.get('/payments', requireAuth, async (_req, res) => {
 })
 
 // ── GET /accounts/quickbooks/customers ───────────────────────────────────────
-router.get('/customers', requireAuth, async (_req, res) => {
+router.get('/customers', requireAuth, accountsOrAdmin, async (_req, res) => {
   const cacheKey = 'customers'
   const hit = getCached(cacheKey)
   if (hit) return res.json({ success: true, data: hit, cached: true })
@@ -362,7 +381,7 @@ router.get('/customers', requireAuth, async (_req, res) => {
 // ── GET /accounts/quickbooks/audit/customer-sample ──────────────────────────
 // Bounded live customer query, independent of the full reconciliation audit.
 // Never fetchAll, sync, or modify QuickBooks / patient records.
-router.get('/audit/customer-sample', requireAuth, async (_req, res) => {
+router.get('/audit/customer-sample', requireAuth, accountsOrAdmin, async (_req, res) => {
   try {
     const qbo = await Promise.race([
       getQBClient(),
@@ -400,7 +419,7 @@ router.get('/audit/customer-sample', requireAuth, async (_req, res) => {
 
 // ── Bounded read-only EMR roster for accountant review ───────────────────────
 // Authenticated and paginated; returns no medical records or contact details.
-router.get('/audit/emr-roster', requireAuth, async (req, res) => {
+router.get('/audit/emr-roster', requireAuth, accountsOrAdmin, async (req, res) => {
   const page = Number(req.query.page ?? 1)
   if (!Number.isSafeInteger(page) || page < 1 || page > 1000)
     return res.status(400).json({ error: 'Invalid roster page number.' })
@@ -424,7 +443,7 @@ router.get('/audit/emr-roster', requireAuth, async (req, res) => {
 // ── Paginated read-only customer-to-patient reconciliation ────────────────────
 // One bounded QuickBooks page per request. No full-collection fetch, mutations,
 // automatic linking, or exposure of patient contact information.
-router.get('/audit/customer-page', requireAuth, async (req, res) => {
+router.get('/audit/customer-page', requireAuth, accountsOrAdmin, async (req, res) => {
   const requestedPage = Number(req.query.page ?? 1)
   if (!Number.isSafeInteger(requestedPage) || requestedPage < 1 || requestedPage > 10000)
     return res.status(400).json({ error: 'Invalid page number.' })
@@ -504,7 +523,7 @@ router.get('/audit/customer-page', requireAuth, async (req, res) => {
 // ── GET /accounts/quickbooks/audit/quick-check ───────────────────────────────
 // Fast, read-only connection check. No external QuickBooks API call and no
 // customer sync: shows which company ID the server is actually using.
-router.get('/audit/quick-check', requireAuth, async (_req, res) => {
+router.get('/audit/quick-check', requireAuth, accountsOrAdmin, async (_req, res) => {
   try {
     const [tokenSetting, companySetting] = await Promise.all([
       prisma.appSetting.findUnique({ where: { key: 'quickbooks_tokens' } }),
@@ -535,7 +554,7 @@ router.get('/audit/quick-check', requireAuth, async (_req, res) => {
 // Strictly read-only audit. Compares QuickBooks customers with Code Clinic
 // patients and invoice-linked QB customer IDs. It never creates, links, edits,
 // merges or deletes records in either system.
-router.get('/audit/patient-reconciliation', requireAuth, async (_req, res) => {
+router.get('/audit/patient-reconciliation', requireAuth, accountsOrAdmin, async (_req, res) => {
   try {
     const tokenSetting = await prisma.appSetting.findUnique({ where: { key: 'quickbooks_tokens' } })
     if (!tokenSetting) throw new Error('QuickBooks not connected')
@@ -715,7 +734,7 @@ router.get('/audit/patient-reconciliation', requireAuth, async (_req, res) => {
 })
 
 // ── GET /accounts/quickbooks/vendors ─────────────────────────────────────────
-router.get('/vendors', requireAuth, async (_req, res) => {
+router.get('/vendors', requireAuth, accountsOrAdmin, async (_req, res) => {
   const cacheKey = 'vendors'
   const hit = getCached(cacheKey)
   if (hit) return res.json({ success: true, data: hit, cached: true })
@@ -728,7 +747,7 @@ router.get('/vendors', requireAuth, async (_req, res) => {
 })
 
 // ── GET /accounts/quickbooks/journal-entries ─────────────────────────────────
-router.get('/journal-entries', requireAuth, async (_req, res) => {
+router.get('/journal-entries', requireAuth, accountsOrAdmin, async (_req, res) => {
   const cacheKey = 'journal-entries'
   const hit = getCached(cacheKey)
   if (hit) return res.json({ success: true, data: hit, cached: true })
@@ -741,7 +760,7 @@ router.get('/journal-entries', requireAuth, async (_req, res) => {
 })
 
 // ── GET /accounts/quickbooks/employees ───────────────────────────────────────
-router.get('/employees', requireAuth, async (_req, res) => {
+router.get('/employees', requireAuth, accountsOrAdmin, async (_req, res) => {
   const cacheKey = 'employees'
   const hit = getCached(cacheKey)
   if (hit) return res.json({ success: true, data: hit, cached: true })
@@ -754,7 +773,7 @@ router.get('/employees', requireAuth, async (_req, res) => {
 })
 
 // ── GET /accounts/quickbooks/profit-loss ─────────────────────────────────────
-router.get('/profit-loss', requireAuth, async (req, res) => {
+router.get('/profit-loss', requireAuth, accountsOrAdmin, async (req, res) => {
   const yearStart = new Date(new Date().getFullYear(), 0, 1).toISOString().split('T')[0]
   const today     = new Date().toISOString().split('T')[0]
   const startDate = (req.query.start_date as string) || yearStart
@@ -776,7 +795,7 @@ router.get('/profit-loss', requireAuth, async (req, res) => {
 })
 
 // ── GET /accounts/quickbooks/balance-sheet ───────────────────────────────────
-router.get('/balance-sheet', requireAuth, async (req, res) => {
+router.get('/balance-sheet', requireAuth, accountsOrAdmin, async (req, res) => {
   const asOf     = (req.query.as_of as string) || new Date().toISOString().split('T')[0]
   const cacheKey = `balance-sheet:${asOf}`
   const hit = getCached(cacheKey)
@@ -792,7 +811,7 @@ router.get('/balance-sheet', requireAuth, async (req, res) => {
 })
 
 // ── GET /accounts/quickbooks/cash-flow ───────────────────────────────────────
-router.get('/cash-flow', requireAuth, async (req, res) => {
+router.get('/cash-flow', requireAuth, accountsOrAdmin, async (req, res) => {
   const yearStart = new Date(new Date().getFullYear(), 0, 1).toISOString().split('T')[0]
   const today     = new Date().toISOString().split('T')[0]
   const startDate = (req.query.start_date as string) || yearStart
@@ -817,7 +836,7 @@ router.get('/cash-flow', requireAuth, async (req, res) => {
 
 // ── POST /accounts/quickbooks/push-invoice/:id ───────────────────────────────
 // Syncs one local invoice to QuickBooks (find/create customer + create invoice).
-router.post('/push-invoice/:id', requireAuth, async (req, res) => {
+router.post('/push-invoice/:id', requireAuth, accountsOrAdmin, async (req, res) => {
   try {
     await pushInvoiceToQB(req.params.id)
     const updated = await prisma.invoice.findUnique({
@@ -832,7 +851,7 @@ router.post('/push-invoice/:id', requireAuth, async (req, res) => {
 
 // ── POST /accounts/quickbooks/push-payment/:id ───────────────────────────────
 // Records a Code Clinic payment in QuickBooks against the linked QB invoice.
-router.post('/push-payment/:id', requireAuth, async (req, res) => {
+router.post('/push-payment/:id', requireAuth, accountsOrAdmin, async (req, res) => {
   try {
     await pushPaymentToQB(req.params.id)
     const updated = await prisma.payment.findUnique({
@@ -847,7 +866,7 @@ router.post('/push-payment/:id', requireAuth, async (req, res) => {
 
 // ── POST /accounts/quickbooks/push-expense/:id ───────────────────────────────
 // Creates a QB Purchase record from a Code Clinic expense.
-router.post('/push-expense/:id', requireAuth, async (req, res) => {
+router.post('/push-expense/:id', requireAuth, accountsOrAdmin, async (req, res) => {
   try {
     await pushExpenseToQB(req.params.id)
     const updated = await prisma.expense.findUnique({

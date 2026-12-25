@@ -79,14 +79,19 @@ const NAV: NavLink[] = [
     { label: 'Analytics & Costs', href: '/receptionist/ai-suite/analytics' },
     { label: 'Settings', href: '/receptionist/ai-suite/settings' },
   ] },
-  { label: 'CRM', children: [
+  { label: 'Growth', children: [
     // Dashboard/Needs Attention/Sources are CRM-shell destinations gated on
     // the existing 'leads' permission — there is no separate permission for
     // them in the Staff Permissions registry, and tying them to 'leads'
     // (rather than inventing a new key nothing can grant/revoke yet) keeps
     // them consistent with the one real toggle that already governs whether
     // this receptionist works leads at all.
-    { label: 'Dashboard', href: '/receptionist/crm', permKey: 'leads' },
+    { label: 'Today', href: '/receptionist/crm/today', permKey: 'leads' },
+    { label: 'Overview', href: '/receptionist/crm', permKey: 'leads' },
+    { label: 'Leads & Acquisition', href: '/receptionist/crm/acquisition', permKey: 'leads' },
+    { label: 'Marketing', href: '/receptionist/crm/marketing', permKey: 'campaigns' },
+    { label: 'Patient Retention', href: '/receptionist/crm/retention', permKey: 'patients' },
+    { label: 'Insights', href: '/receptionist/crm/insights', permKey: 'leads' },
     { label: 'Treatment Pipeline', href: '/receptionist/treatment-pipeline', permKey: 'treatmentPipeline' },
     { label: 'Leads', href: '/receptionist/leads', permKey: 'leads', children: [
       { label: 'Conversation classification', href: '/receptionist/leads/review', permKey: 'leads' },
@@ -105,8 +110,8 @@ const NAV: NavLink[] = [
     // adminOnly server-side, so a Receptionist nav entry would just 403.
     { label: 'Patient Engagement', href: '/receptionist/crm/recall', permKey: 'patients', children: [
       { label: 'Routine Check-ups', href: '/receptionist/crm/recall', permKey: 'patients' },
-      { label: 'Treatment Follow-up', href: '/receptionist/crm/treatment-followup', permKey: 'patients' },
-      { label: 'Treatment Scheduling', href: '/receptionist/crm/treatment-scheduling', permKey: 'patients' },
+      { label: 'Treatment Follow-up', href: '/receptionist/crm/treatment-followup', permKey: 'treatmentPipeline' },
+      { label: 'Treatment Scheduling', href: '/receptionist/crm/treatment-scheduling', permKey: 'treatmentPipeline' },
       { label: 'Waitlist', href: '/receptionist/waitlist', permKey: 'patients' },
     ] },
   ] },

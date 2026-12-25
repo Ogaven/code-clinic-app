@@ -108,9 +108,7 @@ async function snapshot(start: Date, end: Date) {
       source,
       ...r.funnel,
       ...r.revenue,
-      // Operational Booked/Attended must be period-scoped and may recover
-      // historical WhatsApp outcomes through exact unique phone evidence.
-      // Revenue remains on the stricter explicit Lead -> Patient rule.
+      // Operational outcomes use the shared evidence-based acquisition cohort.
       bookedCount: outcomes.bookedCount,
       attendedCount: outcomes.attendedCount,
       directLinkedPatientCount: outcomes.directLinkedPatientCount,

@@ -61,7 +61,7 @@ export async function checkLeadSlas(): Promise<{ escalated15: number; warm30: nu
 
   // ── 15 minutes without a human reply: notify owner + team lead ──────────
   const needs15 = await prisma.lead.findMany({
-    where: { acquisitionCategory: 'NEW_PATIENT',
+    where: { acquisitionCategory: 'NEW_PATIENT', acquisitionReviewedAt: { not: null },
       firstHumanReplyAt: null,
       slaState: 'PENDING',
       createdAt: { lte: new Date(now.getTime() - FIFTEEN_MIN_MS) },
@@ -81,7 +81,7 @@ export async function checkLeadSlas(): Promise<{ escalated15: number; warm30: nu
 
   // ── 30 minutes without a human reply: second warm message to the lead ───
   const needs30 = await prisma.lead.findMany({
-    where: { acquisitionCategory: 'NEW_PATIENT',
+    where: { acquisitionCategory: 'NEW_PATIENT', acquisitionReviewedAt: { not: null },
       firstHumanReplyAt: null,
       slaState: 'ESCALATED_15',
       createdAt: { lte: new Date(now.getTime() - THIRTY_MIN_MS) },
@@ -116,7 +116,7 @@ export async function checkLeadSlas(): Promise<{ escalated15: number; warm30: nu
 
   // ── 24 hours without a human reply: mark stale, escalate to Admin ───────
   const needsStale = await prisma.lead.findMany({
-    where: { acquisitionCategory: 'NEW_PATIENT',
+    where: { acquisitionCategory: 'NEW_PATIENT', acquisitionReviewedAt: { not: null },
       firstHumanReplyAt: null,
       slaState: { in: ['PENDING', 'ESCALATED_15', 'ESCALATED_30'] },
       createdAt: { lte: new Date(now.getTime() - TWENTY_FOUR_HR_MS) },

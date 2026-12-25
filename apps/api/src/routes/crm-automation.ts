@@ -1,4 +1,5 @@
 import { enquiryDateRange, enquiryOverview, enquirySuggestions } from '../crm-automation/enquiry-overview.service'
+import { growthOverview, verifiedAcquisitionForPeriod } from '../crm-automation/growth-overview.service'
 // ─────────────────────────────────────────────────────────────────────────
 // CRM Automation routes (Part V — server-side RBAC on every route below;
 // the existing per-user `permissions` JSON blob is client-side/advisory only
@@ -465,6 +466,31 @@ router.get('/needs-attention', requireAuth, adminAndReceptionist, async (req: Re
   res.json(await buildNeedsAttentionQueue({ ownerId }))
 })
 
+// Evidence-based management summary for the six Growth workspaces. This is
+// deliberately separate from the legacy five-stage lead report: Booked and
+// Attended are established from linked appointment evidence, never inferred
+// from Lead.CONVERTED.
+router.get('/growth/overview', requireAuth, adminAndReceptionist, async (req: Request, res: Response) => {
+  if (req.user?.role === 'RECEPTIONIST') {
+    try { if (JSON.parse(req.user.permissions || '{}').leads === false) return res.status(403).json({error:'Growth access denied'}) }
+    catch { return res.status(403).json({error:'Growth access denied'}) }
+  }
+  const parse = (value: unknown, end = false) => {
+    if (value === undefined) return undefined
+    if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) throw new Error('invalid')
+    const date = new Date(`${value}T${end ? '23:59:59.999' : '00:00:00'}+03:00`)
+    if (!Number.isFinite(date.getTime()) || new Date(date.getTime() + 3 * 3600000).toISOString().slice(0, 10) !== value) throw new Error('invalid')
+    return date
+  }
+  try {
+    const from = parse(req.query.dateFrom), to = parse(req.query.dateTo, true)
+    if (from && to && from > to) return res.status(400).json({ error: 'dateFrom must not be after dateTo' })
+    try { res.json(await growthOverview(from, to)) } catch { res.status(500).json({ error: 'Growth information is currently unavailable' }) }
+  } catch {
+    res.status(400).json({ error: 'Use dateFrom and dateTo in YYYY-MM-DD format' })
+  }
+})
+
 // ── Reporting (Part R) ────────────────────────────────────────────────────
 router.get('/reports/response-time-leaderboard', requireAuth, adminAndReceptionist, async (_req, res) => res.json(await responseTimeLeaderboard()))
 router.get('/reports/stage-conversion-rates',     requireAuth, adminAndReceptionist, async (_req, res) => res.json(await stageConversionRates()))
@@ -476,7 +502,7 @@ router.get('/reports/aging-receivables',          requireAuth, accountsOrAdmin, 
 router.get('/reports/call-performance',           requireAuth, adminAndReceptionist, async (_req, res) => res.json(await callPerformanceReport()))
 router.get('/reports/source-performance',         requireAuth, adminAndReceptionist, async (_req, res) => res.json(await sourcePerformance()))
 router.get('/reports/lost-reasons',               requireAuth, adminAndReceptionist, async (_req, res) => res.json(await lostReasonsBreakdown()))
-router.get('/reports/campaign-performance',       requireAuth, adminAndReceptionist, async (_req, res) => res.json(await campaignPerformance()))
+router.get('/reports/campaign-performance',       requireAuth, accountsOrAdmin, async (_req, res) => res.json(await campaignPerformance()))
 // Clamp upper bound is 366 (not 180) so the Dashboard's "year" range option
 // is genuinely supported, not silently truncated to ~6 months.
 router.get('/reports/lead-trend',                 requireAuth, adminAndReceptionist, async (req, res) => {
@@ -545,9 +571,12 @@ router.get('/follow-ups', requireAuth, adminAndReceptionist, async (req: Request
 
 router.post('/follow-ups/:id/complete', requireAuth, adminAndReceptionist, async (req: Request, res: Response) => {
   try {
-    res.json(await completeLeadFollowUp(req.params.id))
+    res.json(await completeLeadFollowUp(req.params.id, {
+      actorId: req.user!.id, role: req.user!.role, outcome: req.body?.outcome, evidence: req.body?.evidence,
+      nextDueAt: typeof req.body?.nextDueAt === 'string' ? new Date(req.body.nextDueAt) : undefined,
+    }))
   } catch (e: any) {
-    res.status(404).json({ error: e.message || 'Follow-up task not found' })
+    res.status(400).json({ error: e.message || 'Follow-up could not be updated' })
   }
 })
 
@@ -556,7 +585,7 @@ router.post('/follow-ups/:id/complete', requireAuth, adminAndReceptionist, async
 // not just lead-pipeline counts. See revenue-attribution.service.ts for the
 // single-linking-lead attribution rule and why ambiguous patients are
 // excluded rather than guessed at.
-router.get('/reports/acquisition-revenue', requireAuth, adminAndReceptionist, async (req: Request, res: Response) => {
+router.get('/reports/acquisition-revenue', requireAuth, accountsOrAdmin, async (req: Request, res: Response) => {
   const { source, campaignId, ownerId, dateFrom, dateTo } = req.query as Record<string, string | undefined>
   res.json(await buildAcquisitionRevenueReport({
     source, campaignId, ownerId,
@@ -572,10 +601,10 @@ router.get('/reports/enquiry-overview', requireAuth, adminAndReceptionist, async
   try {
     const [enquiries, report, suggestions] = await Promise.all([
       enquiryOverview(dates),
-      buildAcquisitionRevenueReport({ dateFrom: dates?.gte, dateTo: dates?.lte }),
+      verifiedAcquisitionForPeriod(dates),
       enquirySuggestions(dates),
     ])
-    res.json({ ...report, enquiries, suggestions })
+    res.json({ acquisition: report, enquiries, suggestions })
   } catch (error) {
     console.error('[Enquiry overview]', error)
     res.status(500).json({ error: 'Could not load patient enquiries' })

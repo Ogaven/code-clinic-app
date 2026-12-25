@@ -7,7 +7,7 @@ import { verifiedPatientNameMatches, verifiedLeadPhoneMatches } from '../crm-aut
 import { linkVerifiedBookingInTransaction } from '../crm-automation/verified-booking-transaction'
 import { previewHistoricalReconciliation } from '../crm-automation/historical-reconciliation-preview.service'
 import { emitAutomationEvent, exitActiveEnrollments } from '../crm-automation/automation-events.service'
-import { findOrCreateLeadForChannel, handleNewLeadCreated } from '../crm-automation/lead-intake.service'
+import { handleNewLeadCreated } from '../crm-automation/lead-intake.service'
 import {
   transitionLeadStage,
   convertLeadOnBooking,
@@ -33,7 +33,7 @@ router.use(conversationReviewRoutes)
 router.get('/leads', requireAuth, adminAndReceptionist, async (req: Request, res: Response) => {
   try {
     const { source, status, q } = req.query
-    const where: any = { acquisitionCategory: 'NEW_PATIENT' }
+    const where: any = { acquisitionCategory: 'NEW_PATIENT', acquisitionReviewedAt: { not: null } }
     if (source && source !== 'all') where.source = String(source)
     if (status && status !== 'all') where.status = String(status)
     if (q) {
@@ -62,45 +62,30 @@ router.post('/leads', requireAuth, adminAndReceptionist, async (req: Request, re
   const { name, phone, email, source, notes, lastMessage } = req.body
   if (!source) return res.status(400).json({ error: 'Source is required' })
   try {
-    // Every lead is born NEW. Same rule as PATCH above: status has exactly one
-    // legitimate write path (transitionLeadStage), so a client-supplied status
-    // here is ignored rather than trusted — otherwise a lead could exist as
-    // CONVERTED/QUALIFIED/LOST with zero LeadStageHistory. A caller that wants
-    // a different stage right after creation should PATCH it, which already
-    // goes through transitionLeadStage and records the history.
-    const createData = {
-      name:        name        || null,
-      phone:       phone       || null,
-      email:       email       || null,
-      source:      source,
-      status:      'NEW',
-      stage:       'NEW',
-      notes:       notes       || null,
-      lastMessage: lastMessage || null,
+    if (req.body.confirmedNewPatient !== true || typeof name !== 'string' || !name.trim()) {
+      return res.status(400).json({ error: 'Confirm the name and that this is a prospective new patient' })
     }
-
-    // Routed through the single lead-creation orchestration entry point
-    // (Part K) — dedupes by phone (when provided) so re-adding the same
-    // walk-in/manual contact never creates a second Lead row. No phone means
-    // nothing to dedupe on, so it always creates (matches every other
-    // channel's behavior: phone is the one reliable identity key here).
-    // handleNewLeadCreated performs source attribution, owner routing, task
-    // creation, owner notification, dry-run-gated acknowledgement, and starts
-    // the 15-minute SLA clock — replacing the old unconditional real
-    // WhatsApp send that used to live here.
-    let lead
-    if (phone) {
-      ({ lead } = await findOrCreateLeadForChannel({
-        where: { phone, status: { notIn: ['CONVERTED', 'LOST'] } },
-        createData,
-        onExistingMessage: lastMessage || undefined,
-      }))
-    } else {
-      lead = await prisma.lead.create({ data: createData })
-      handleNewLeadCreated(lead).catch((e: any) => console.error('[CRM] New lead automation failed:', e?.message))
+    // Staff explicitly verify this individual. Match neither patients nor
+    // prospective patients by shared telephone number. Preserve separate
+    // family members, and use a durable per-submission identifier for retries.
+    const submissionId = req.body.submissionId
+    if (typeof submissionId !== 'string' || !/^[a-zA-Z0-9-]{16,100}$/.test(submissionId)) {
+      return res.status(400).json({ error: 'Refresh the form before adding this enquiry' })
     }
-
-    res.status(201).json(lead)
+    const lead = await prisma.$transaction(async tx => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${'manual-lead:'+submissionId}))`
+      const prior = await tx.lead.findFirst({ where: { source, externalSubmissionId: 'manual:'+submissionId } })
+      if (prior) return { record: prior, created: false }
+      const record = await tx.lead.create({ data: {
+        name: name.trim(), phone: phone || null, email: email || null, source,
+        notes: notes || null, lastMessage: lastMessage || null, provider: 'MANUAL',
+        externalSubmissionId: 'manual:'+submissionId, acquisitionCategory:'NEW_PATIENT',
+        acquisitionReviewedAt: new Date(), acquisitionReviewedBy: req.user!.id,
+      } })
+      return { record, created: true }
+    })
+    if (lead.created) await handleNewLeadCreated(lead.record, { skipAcknowledgement: true }).catch(e => console.error('[CRM] New lead task requires review:', e))
+    res.status(201).json(lead.record)
   } catch (e) {
     res.status(500).json({ error: 'Failed to create lead' })
   }
@@ -470,9 +455,14 @@ router.post('/leads/:id/verify-patient-booking', requireAuth, requireRole('ADMIN
     // history insert rolls back both mutations, leaving no partial conversion.
     // The conditional update also requires the exact stage originally reviewed,
     // so concurrent stage changes cannot produce incorrect history entries.
-    const converted = await prisma.$transaction(tx =>
-      linkVerifiedBookingInTransaction(tx, lead, patient.id, req.user!.id, lead.convertedToPatientId),
-    )
+    const converted = await prisma.$transaction(async tx => {
+      // Serialize all verified links for this patient, including different
+      // leads: one patient cannot become two verified acquisitions.
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${patient.id}))`
+      const competing = await tx.lead.findFirst({ where: { convertedToPatientId: patient.id, id: { not: lead.id } } })
+      if (competing) return null
+      return linkVerifiedBookingInTransaction(tx, lead, patient.id, req.user!.id, lead.convertedToPatientId)
+    })
     if (!converted) return res.status(409).json({ error: 'Lead changed during verification; refresh and retry' })
 
     // Post-commit automation is best-effort. A downstream event error must
@@ -580,14 +570,21 @@ router.patch('/leads/:id', requireAuth, adminAndReceptionist, async (req: Reques
       if (assignedTo === null) {
         data.assignedTo = null
       } else {
-        const owner = await prisma.user.findUnique({ where: { id: String(assignedTo) }, select: { id: true } })
-        if (!owner) return res.status(400).json({ error: 'assignedTo must be a valid user id' })
+        const owner = await prisma.user.findUnique({ where: { id: String(assignedTo) }, select: { id: true, isActive: true, role: true } })
+        if (!owner?.isActive || !['ADMIN','RECEPTIONIST'].includes(owner.role)) return res.status(400).json({ error: 'Choose an active administrator or receptionist' })
         data.assignedTo = owner.id
       }
     }
 
     const lead = Object.keys(data).length > 0
-      ? await prisma.lead.update({ where: { id: req.params.id }, data })
+      ? await prisma.$transaction(async tx => {
+          const updated = await tx.lead.update({ where: { id: req.params.id }, data })
+          if (assignedTo !== undefined) {
+            await tx.task.updateMany({ where: { entityType:'LEAD', entityId: updated.id, status:'OPEN' }, data: { assignedToId: updated.assignedTo } })
+            await tx.auditLog.create({data:{userId:req.user!.id,action:'CRM_LEAD_ASSIGNED',resource:'Lead',resourceId:updated.id,entityType:'LEAD',entityId:updated.id,metadata:JSON.stringify({assignedTo:updated.assignedTo})}})
+          }
+          return updated
+        })
       : await prisma.lead.findUniqueOrThrow({ where: { id: req.params.id } })
     res.json(lead)
   } catch (e: any) {

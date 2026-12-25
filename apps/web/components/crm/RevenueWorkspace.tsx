@@ -91,8 +91,8 @@ export default function RevenueWorkspace() {
                   <p className="mt-0.5 text-[11px] text-gray-400 dark:text-white/30">{clinicSummary.invoiceCount} invoices</p>
                 </div>
                 <div className="rounded-2xl border border-gray-100 dark:border-white/10 bg-white dark:bg-white/5 p-4">
-                  <p className="text-[11px] font-bold uppercase tracking-wide text-emerald-600 dark:text-emerald-400">Collected</p>
-                  <p className="mt-1 text-2xl font-extrabold text-emerald-600 dark:text-emerald-400">{formatUGX(clinicSummary.collectedUGX)}</p>
+                  <p className="text-[11px] font-bold uppercase tracking-wide text-emerald-600 dark:text-emerald-400">Recorded payments</p>
+                  <p className="mt-1 text-2xl font-extrabold text-emerald-600 dark:text-emerald-400">{clinicSummary.collectedUGX === 0 ? 'Requires reconciliation' : formatUGX(clinicSummary.collectedUGX)}</p>
                 </div>
                 <div className="rounded-2xl border border-gray-100 dark:border-white/10 bg-white dark:bg-white/5 p-4">
                   <p className="text-[11px] font-bold uppercase tracking-wide text-amber-600 dark:text-amber-400">Outstanding</p>
@@ -116,7 +116,7 @@ export default function RevenueWorkspace() {
           {clinicSummary && clinicSummary.collectedUGX === 0 && (
             <div className="flex items-start gap-2 rounded-2xl border border-amber-200 dark:border-amber-400/20 bg-amber-50 dark:bg-amber-400/10 p-4 text-xs text-amber-800 dark:text-amber-300">
               <Info size={14} className="mt-0.5 flex-shrink-0" />
-              <span>Collected is UGX 0 because no payments exist yet in Code Clinic's own Accounts records. If the clinic records payments in QuickBooks instead, that activity is not reflected here — QuickBooks sync is currently one-way (Code Clinic → QuickBooks only), so this report cannot show it without a separate two-way sync.</span>
+              <span>No recorded payments are available in local Accounts records; actual payments require reconciliation. If the clinic records payments in QuickBooks instead, that activity is not reflected here — QuickBooks sync is currently one-way (Code Clinic → QuickBooks only), so this report cannot show it without a separate two-way sync.</span>
             </div>
           )}
 

@@ -16,24 +16,28 @@ export async function pickOwnerForNewLead(source: string): Promise<string | null
     where:   { entityType: 'LEAD', isActive: true },
     orderBy: { updatedAt: 'desc' },
   })
-  if (!rule) return null
+  // No duty roster is configured in the existing schema. Where an approved
+  // route is unavailable, assign administrative ownership, not a fabricated
+  // on-duty receptionist. Existing SLA escalation remains in place.
+  const fallback = async () => (await prisma.user.findFirst({where:{role:'ADMIN',isActive:true},orderBy:{id:'asc'},select:{id:true}}))?.id ?? null
+  if (!rule) return fallback()
 
   if (rule.mode === 'SOURCE_BASED') {
     const map = safeParse<Record<string, string>>(rule.sourceMap) || {}
     const userId = map[source]
-    if (!userId) return null
+    if (!userId) return fallback()
     const user = await prisma.user.findUnique({ where: { id: userId } })
-    return user?.isActive ? user.id : null
+    return user?.isActive && ['ADMIN','RECEPTIONIST'].includes(user.role) ? user.id : fallback()
   }
 
   if (rule.mode === 'ROUND_ROBIN') {
     const eligibleIds = safeParse<string[]>(rule.eligibleUserIds) || []
-    if (eligibleIds.length === 0) return null
+    if (eligibleIds.length === 0) return fallback()
     const activeUsers = await prisma.user.findMany({
-      where:   { id: { in: eligibleIds }, isActive: true },
+      where:   { id: { in: eligibleIds }, isActive: true, role: {in:['ADMIN','RECEPTIONIST']} },
       orderBy: { id: 'asc' },
     })
-    if (activeUsers.length === 0) return null
+    if (activeUsers.length === 0) return fallback()
 
     const state = await prisma.routingState.findUnique({ where: { routingRuleId: rule.id } })
     const lastIdx = state ? activeUsers.findIndex(u => u.id === state.lastAssignedUserId) : -1
@@ -47,5 +51,5 @@ export async function pickOwnerForNewLead(source: string): Promise<string | null
     return next.id
   }
 
-  return null
+  return fallback()
 }
