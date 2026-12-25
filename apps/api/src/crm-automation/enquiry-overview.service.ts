@@ -25,7 +25,7 @@ export async function enquiryOverview(dates?: EnquiryDates) {
     prisma.aiConversation.groupBy({
       by: ['enquiryCategory'], where: enquiryConversationScope(dates), _count: { _all: true },
     }),
-    prisma.lead.count({ where: { acquisitionCategory: 'PENDING', ...(dates ? { createdAt: dates } : {}) } }),
+    prisma.lead.count({ where: { OR:[{acquisitionCategory:'PENDING'},{acquisitionCategory:'NEW_PATIENT',acquisitionReviewedAt:null}], ...(dates ? { createdAt: dates } : {}) } }),
   ])
   const count = (category: string) => groups.find(row => row.enquiryCategory === category)?._count._all ?? 0
   const total = groups.reduce((sum, row) => sum + row._count._all, 0)

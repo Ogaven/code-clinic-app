@@ -1,37 +1,10 @@
-// ─────────────────────────────────────────────────────────────────────────
-// CRM Automation — single lead-creation orchestration entry point (Part K),
-// now consent-gated (release-blocker fix).
-//
-// findOrCreateLeadForChannel() is the ONLY place a Lead row is ever created
-// from a real channel (WhatsApp, Website chat, Facebook, Instagram, Quiz
-// funnel, manual/walk-in). Each caller supplies its own dedup `where` clause
-// (channels differ slightly in what "the same lead" means) so existing dedup
-// semantics are preserved exactly. What's centralized:
-//   - existing lead found -> update lastMessage/name, log a genuine inbound
-//     reply (recordInboundLeadMessage), record OPERATIONAL contact-origin
-//     evidence when the caller identifies this as a real inbound channel
-//     message, never re-run new-lead intake
-//   - no lead found -> create it, record the SAME contact-origin evidence
-//     (if provided), then run handleNewLeadCreated() once
-//
-// Manual/walk-in entry passes NO contactEvidence — per the consent rules,
-// that means no operational evidence exists, so the acknowledgement below
-// is correctly blocked by decideLeadSend() rather than sent blindly.
-//
-// handleNewLeadCreated() performs: (1) source attribution, (2) same-channel
-// acknowledgement — dry-run gated AND consent-gated: skipped entirely when a
-// real-time AI reply already covers the same inbound message (duplicate-ack
-// avoidance), and blocked outright when decideLeadSend() finds no
-// operational contact-origin evidence; (3) owner assignment via the
-// configured RoutingRule (Part L); (4) in-app task creation; (5) owner push
-// notification (in-app row always written, real push dry-run gated);
-// (6) starts the 15-minute SLA clock (Lead.slaState defaults to 'PENDING').
-// ─────────────────────────────────────────────────────────────────────────
+// Inbound forms create pending enquiries, idempotent by provider submission
+// ID where available. Only a staff-verified enquiry enters the acquisition
+// workflow; a shared phone or email never identifies an individual.
 import { prisma } from '../lib/prisma'
 import type { Lead, Prisma, CommsChannel } from '@prisma/client'
 import { emitAutomationEvent } from './automation-events.service'
 import { pickOwnerForNewLead } from './lead-routing.service'
-import { recordInboundLeadMessage, detectCrmQualifyingIntent, applyAutomatedQualifyingIntent } from './lead-stage.service'
 import { sendOrSimulate, isCrmFeatureLive } from './dry-run'
 import { sendPushToUser } from '../services/push.service'
 import { recordLeadConsent, decideLeadSend, isAllowed, type LeadConsentSource } from './lead-consent.service'
@@ -161,47 +134,21 @@ export interface FindOrCreateLeadResult {
 // never re-runs new-lead intake (owner assignment/task/ack/push) for a
 // message on an already-existing lead.
 export async function findOrCreateLeadForChannel(params: FindOrCreateLeadParams): Promise<FindOrCreateLeadResult> {
-  const existing = await prisma.lead.findFirst({ where: params.where, orderBy: { createdAt: 'desc' } })
+  const submissionId = params.createData.externalSubmissionId
+  const existing = submissionId ? await prisma.lead.findFirst({ where: { source: params.createData.source, externalSubmissionId: submissionId }, orderBy: { createdAt: 'desc' } }) : null
 
-  if (existing) {
-    if (existing.acquisitionCategory && existing.acquisitionCategory !== 'NEW_PATIENT') return { lead: existing, isNew: false }
-    const updateData: Prisma.LeadUpdateInput = {}
-    if (params.onExistingMessage !== undefined) updateData.lastMessage = params.onExistingMessage
-    if (params.onExistingNameIfMissing && !existing.name) updateData.name = params.onExistingNameIfMissing
+  if (existing) return { lead: existing, isNew: false }
 
-    const lead = Object.keys(updateData).length > 0
-      ? await prisma.lead.update({ where: { id: existing.id }, data: updateData })
-      : existing
-
-    // A message landing on an existing, non-converted/lost lead is a real
-    // inbound reply FROM the lead — this is the fix that makes the 48h
-    // CONTACTED->QUALIFIED window and the CONTACTED->LOST no-response sweep
-    // actually observe real channel traffic instead of only manual actions.
-    await recordInboundLeadMessage(lead.id)
-
-    // Qualification is channel-neutral: once a real staff reply has moved the
-    // lead to CONTACTED, a later genuine inbound message with explicit
-    // commercial/booking intent can qualify it. The classifier is deliberately
-    // conservative so greetings and general questions do not inflate the funnel.
-    if (lead.status === 'CONTACTED' && params.onExistingMessage) {
-      const intent = detectCrmQualifyingIntent(params.onExistingMessage)
-      if (intent) await applyAutomatedQualifyingIntent(lead.id, intent)
+  let lead: Lead
+  try { lead = await prisma.lead.create({ data: { ...params.createData, acquisitionCategory: 'PENDING' } }) }
+  catch (error) {
+    // The unique source/submission constraint resolves parallel provider retries.
+    if (submissionId && (error as {code?:string})?.code === 'P2002') {
+      const prior = await prisma.lead.findFirst({where:{source:params.createData.source,externalSubmissionId:submissionId}})
+      if (prior) return {lead:prior,isNew:false}
     }
-
-    if (params.contactEvidence) {
-      await recordLeadConsent({
-        leadId:  lead.id,
-        channel: params.contactEvidence.channel,
-        status:  'OPT_IN',
-        purpose: 'OPERATIONAL',
-        source:  params.contactEvidence.source,
-      })
-    }
-
-    return { lead, isNew: false }
+    throw error
   }
-
-  const lead = await prisma.lead.create({ data: params.createData })
 
   if (params.contactEvidence) {
     await recordLeadConsent({
@@ -213,6 +160,7 @@ export async function findOrCreateLeadForChannel(params: FindOrCreateLeadParams)
     })
   }
 
-  await handleNewLeadCreated(lead, params.intakeOptions)
+  // External forms are enquiries awaiting staff classification, not
+  // verified acquisitions. No new automatic outreach is triggered.
   return { lead, isNew: true }
 }

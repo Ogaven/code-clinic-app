@@ -96,7 +96,7 @@ describe('buildNeedsAttentionQueue (Product Experience Closure — rescoped to L
     await buildNeedsAttentionQueue({ ownerId: 'user-1' })
 
     expect(prismaMock.lead.findMany).toHaveBeenCalledWith(
-      expect.objectContaining({ where: expect.objectContaining({ status: 'NEW', assignedTo: 'user-1' }) })
+      expect.objectContaining({ where: expect.objectContaining({ status: 'NEW', assignedTo: 'user-1', acquisitionReviewedAt: { not: null } }) })
     )
     // Only 3 lead.findMany calls when owner-scoped (UNASSIGNED is skipped, not queried)
     expect(prismaMock.lead.findMany).toHaveBeenCalledTimes(3)
@@ -121,12 +121,22 @@ describe('buildNeedsAttentionQueue (Product Experience Closure — rescoped to L
         { id: 'appt-1', patientId: 'patient-1', startAt: new Date(), patient: { firstName: 'A', lastName: 'B', phone: '1' } },
         { id: 'appt-2', patientId: 'patient-2', startAt: new Date(), patient: { firstName: 'C', lastName: 'D', phone: '2' } },
       ]) // CANCELLED/CANCELLED_RESCHEDULED
-      .mockResolvedValueOnce([{ patientId: 'patient-1' }]) // rebooked check — only patient-1 has a later active appointment
+      .mockResolvedValueOnce([{ patientId: 'patient-1', startAt: new Date(Date.now() + 86400000) }]) // rebooked check — only patient-1 has a later active appointment
 
     const result = await buildNeedsAttentionQueue()
     const category = result.categories.find(c => c.key === 'CANCELLED_UNREBOOKED')!
     expect(category.count).toBe(1)
     expect((category.items[0] as any).patientId).toBe('patient-2')
+  })
+
+  it('does not count an older completed visit as a replacement for a cancelled future visit', async () => {
+    const cancelledAt = new Date('2026-12-20T09:00:00Z')
+    prismaMock.appointment.findMany
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([{ id: 'cancelled', patientId: 'p1', startAt: cancelledAt }])
+      .mockResolvedValueOnce([{ patientId: 'p1', startAt: new Date('2026-12-19T09:00:00Z') }])
+    const result = await buildNeedsAttentionQueue()
+    expect(result.categories.find(c => c.key === 'CANCELLED_UNREBOOKED')?.count).toBe(1)
   })
 
   it('never queries the rebooked-appointment check when there are no recent cancellations', async () => {
@@ -157,28 +167,39 @@ describe('buildNeedsAttentionQueue — enrichment for the work-queue redesign', 
     expect(byKey.get('TREATMENT_OPPORTUNITY')).toBe('PATIENT')
   })
 
-  it('marks hasConversation true only when a real AiConversation exists for that phone (any historical format) — never fabricated', async () => {
+  it('links only a unique explicitly reviewed acquisition conversation, never by phone', async () => {
     prismaMock.lead.findMany
       .mockResolvedValueOnce([{ id: 'lead-1', name: 'A', phone: '0700000001', source: 'WHATSAPP', assignedTo: null, createdAt: new Date() }]) // UNANSWERED_NEW
       .mockResolvedValueOnce([]).mockResolvedValueOnce([]).mockResolvedValueOnce([]) // OVERDUE_FOLLOWUP, QUALIFIED_UNBOOKED, UNASSIGNED
-    prismaMock.aiConversation.findMany.mockResolvedValueOnce([{ phoneNumber: '+256700000001' }]) // stored in a different historical format
+    prismaMock.aiConversation.findMany.mockResolvedValueOnce([{ id: 'conversation-1', acquisitionLeadId: 'lead-1', channel: 'WHATSAPP' }])
 
     const result = await buildNeedsAttentionQueue()
 
     const item = result.categories.find(c => c.key === 'UNANSWERED_NEW')!.items[0] as any
     expect(item.hasConversation).toBe(true)
+    expect(item.conversationId).toBe('conversation-1')
+    expect(item.conversationChannel).toBe('WHATSAPP')
+    expect(prismaMock.aiConversation.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: { acquisitionLeadId: { in: ['lead-1'] }, enquiryCategory: 'NEW_PATIENT', enquiryReviewedAt: { not: null }, archivedAt: null } }))
   })
 
-  it('marks hasConversation false when no conversation exists for the phone — never pretends one exists', async () => {
+  it('does not open a phone-only or ambiguous conversation', async () => {
     prismaMock.lead.findMany
       .mockResolvedValueOnce([{ id: 'lead-1', name: 'A', phone: '+256700000009', source: 'WHATSAPP', assignedTo: null, createdAt: new Date() }])
       .mockResolvedValueOnce([]).mockResolvedValueOnce([]).mockResolvedValueOnce([])
-    prismaMock.aiConversation.findMany.mockResolvedValueOnce([]) // no matching conversation at all
+    prismaMock.aiConversation.findMany.mockResolvedValueOnce([{ id: 'chat-1', acquisitionLeadId: 'lead-1' }, { id: 'chat-2', acquisitionLeadId: 'lead-1' }])
 
     const result = await buildNeedsAttentionQueue()
 
     const item = result.categories.find(c => c.key === 'UNANSWERED_NEW')!.items[0] as any
     expect(item.hasConversation).toBe(false)
+    expect(item.conversationId).toBeNull()
+  })
+
+  it('never opens a patient chat based on a shared phone number', async () => {
+    prismaMock.appointment.findMany.mockResolvedValueOnce([{ id: 'a1', patientId: 'p1', startAt: new Date(), patient: { phone: '123' } }])
+    const result = await buildNeedsAttentionQueue()
+    expect(result.categories.find(c => c.key === 'NO_SHOW')?.items[0].conversationId).toBeNull()
+    expect(prismaMock.aiConversation.findMany).not.toHaveBeenCalled()
   })
 
   it('resolves ownerName from Lead.assignedTo via a single batched User lookup', async () => {

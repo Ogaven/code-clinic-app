@@ -134,11 +134,16 @@ const ADMIN_NAV: MobileNavConfig = {
     },
     { type: 'link', key: 'treatment', label: 'Treatment', href: '/treatment-pipeline', icon: Target },
     {
-      type: 'menu', key: 'crm', label: 'CRM', icon: Handshake,
+      type: 'menu', key: 'crm', label: 'Growth', icon: Handshake,
       sections: [{
-        heading: 'CRM',
+        heading: 'Growth',
         items: [
-          { label: 'Dashboard', href: '/crm', icon: LineChart },
+          { label: 'Overview', href: '/crm', icon: LineChart },
+          { label: 'Today', href: '/crm/today', icon: CalendarClock },
+          { label: 'Leads & Acquisition', href: '/crm/acquisition', icon: Target },
+          { label: 'Marketing', href: '/crm/marketing', icon: Megaphone },
+          { label: 'Patient Retention', href: '/crm/retention', icon: Handshake },
+          { label: 'Insights', href: '/crm/insights', icon: FileBarChart },
           {
             label: 'Leads', href: '#', icon: Target,
             children: [{
@@ -163,7 +168,6 @@ const ADMIN_NAV: MobileNavConfig = {
                 { label: 'Routine Check-ups',  href: '/crm/recall',             icon: CalendarClock },
                 { label: 'Treatment Follow-up', href: '/crm/treatment-followup', icon: ClipboardList },
                 { label: 'Treatment Scheduling', href: '/crm/treatment-scheduling', icon: CalendarClock },
-                { label: 'Reactivation',        href: '/crm/reactivation',       icon: AlertTriangle },
                 { label: 'Waitlist',            href: '/waitlist',               icon: CalendarDays },
                 { label: 'Reviews',             href: '/crm/reviews',            icon: BadgeCheck },
                 { label: 'Payment Follow-up',  href: '/crm/collections',        icon: Wallet },
@@ -225,9 +229,9 @@ const RECEPTIONIST_NAV: MobileNavConfig = {
       }],
     },
     {
-      type: 'menu', key: 'crm', label: 'CRM', icon: Handshake,
+      type: 'menu', key: 'crm', label: 'Growth', icon: Handshake,
       sections: [{
-        heading: 'CRM',
+        heading: 'Growth',
         items: [
           // Dashboard/Needs Attention/Sources ride the existing 'leads'
           // permission — see the matching comment in ReceptionistTopBar.tsx
@@ -235,7 +239,12 @@ const RECEPTIONIST_NAV: MobileNavConfig = {
           // items ride 'patients' instead — they concern existing patients,
           // not leads, and no Revenue/Collections/Settings here (Admin/
           // Accounts only, matching the backend's accountsOrAdmin gate).
-          { label: 'Dashboard',          href: '/receptionist/crm',                icon: LineChart, permKey: 'leads' },
+          { label: 'Today', href: '/receptionist/crm/today', icon: CalendarClock, permKey: 'leads' },
+          { label: 'Overview', href: '/receptionist/crm', icon: LineChart, permKey: 'leads' },
+          { label: 'Leads & Acquisition', href: '/receptionist/crm/acquisition', icon: Target, permKey: 'leads' },
+          { label: 'Marketing', href: '/receptionist/crm/marketing', icon: Megaphone, permKey: 'campaigns' },
+          { label: 'Patient Retention', href: '/receptionist/crm/retention', icon: Handshake, permKey: 'patients' },
+          { label: 'Insights', href: '/receptionist/crm/insights', icon: FileBarChart, permKey: 'leads' },
           { label: 'Treatment Pipeline', href: '/receptionist/treatment-pipeline', icon: Target,    permKey: 'treatmentPipeline' },
           {
             label: 'Leads', href: '#', icon: Target, permKey: 'leads',
@@ -258,9 +267,8 @@ const RECEPTIONIST_NAV: MobileNavConfig = {
               heading: 'Patient Engagement',
               items: [
                 { label: 'Routine Check-ups',  href: '/receptionist/crm/recall',             icon: CalendarClock, permKey: 'patients' },
-                { label: 'Treatment Follow-up', href: '/receptionist/crm/treatment-followup', icon: ClipboardList, permKey: 'patients' },
-                { label: 'Treatment Scheduling', href: '/receptionist/crm/treatment-scheduling', icon: CalendarClock, permKey: 'patients' },
-                { label: 'Reactivation',        href: '/receptionist/crm/reactivation',       icon: AlertTriangle, permKey: 'patients' },
+                { label: 'Treatment Follow-up', href: '/receptionist/crm/treatment-followup', icon: ClipboardList, permKey: 'treatmentPipeline' },
+                { label: 'Treatment Scheduling', href: '/receptionist/crm/treatment-scheduling', icon: CalendarClock, permKey: 'treatmentPipeline' },
                 { label: 'Waitlist',            href: '/receptionist/waitlist',               icon: CalendarDays,  permKey: 'patients' },
               ],
             }],

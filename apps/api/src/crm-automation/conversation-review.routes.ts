@@ -26,7 +26,7 @@ router.get('/enquiries', requireAuth, adminAndReceptionist, async (req, res) => 
     try { dates = enquiryDateRange(req.query.dateFrom, req.query.dateTo) }
     catch { return res.status(400).json({ error: 'Invalid date range' }) }
     const where = { ...enquiryConversationScope(conversationId ? undefined : dates), ...(conversationId ? { id: conversationId } : { enquiryCategory: category }) }
-    const historicalWhere = { acquisitionCategory: category, ...(dates ? { createdAt: dates } : {}) }
+    const historicalWhere = { ...(category === 'PENDING' ? { OR: [{ acquisitionCategory: 'PENDING' }, { acquisitionCategory: 'NEW_PATIENT', acquisitionReviewedAt: null }] } : { acquisitionCategory: category, acquisitionReviewedAt: { not: null } }), ...(dates ? { createdAt: dates } : {}) }
     const [total, conversations, historicalTotal, historical] = await Promise.all([
       prisma.aiConversation.count({ where }),
       prisma.aiConversation.findMany({ where, orderBy: [{ updatedAt: 'desc' }, { id: 'asc' }], skip: (page-1)*25, take: 25,
@@ -68,7 +68,7 @@ router.post('/enquiries/conversations/:id', requireAuth, adminAndReceptionist, a
         if (candidates.length) {
           if (candidates.length !== 1 || sameExistingLead !== true) return { error: 'A possible earlier acquisition record exists. Review it first and confirm the same person only if there is exactly one match.', possibleExisting: candidates.length }
           const candidate = candidates[0]
-          if (candidate.acquisitionCategory !== 'NEW_PATIENT') return { error: 'Classify the earlier acquisition record before linking this conversation.' }
+          if (candidate.acquisitionCategory !== 'NEW_PATIENT' || !candidate.acquisitionReviewedAt) return { error: 'Classify the earlier acquisition record before linking this conversation.' }
           leadId = candidate.id
         } else {
           lead = await tx.lead.create({ data: { source, provider:'VERIFIED_CONVERSATION', externalSubmissionId:'contact:'+c.phoneNumber,
@@ -93,13 +93,21 @@ router.post('/enquiries/history/:id', requireAuth, adminAndReceptionist, async (
   if (!ENQUIRY_CATEGORIES.includes(category) || confirmed !== true || typeof updatedAt !== 'string' || Number.isNaN(Date.parse(updatedAt))) return res.status(400).json({error:'Confirm the original enquiry category'})
   try {
     const changed = await prisma.$transaction(async tx => {
-      const prior = await tx.lead.findUnique({where:{id:req.params.id},select:{acquisitionCategory:true}})
-      const result = await tx.lead.updateMany({ where:{id:req.params.id, updatedAt:new Date(updatedAt)}, data:{acquisitionCategory:category, acquisitionReviewedBy:req.user!.id,acquisitionReviewedAt:new Date()} })
+      const prior = await tx.lead.findUnique({where:{id:req.params.id},select:{acquisitionCategory:true,acquisitionReviewedAt:true}})
+      const result = await tx.lead.updateMany({ where:{id:req.params.id, updatedAt:new Date(updatedAt)}, data:{acquisitionCategory:category, acquisitionReviewedBy:req.user!.id,acquisitionReviewedAt:new Date(), ...(category === 'NEW_PATIENT' ? { slaState: 'CANCELLED' } : {})} })
       if (result.count !== 1) return false
       await tx.auditLog.create({data:{userId:req.user!.id,action:'UPDATE',resource:'LEAD',resourceId:req.params.id,entityType:'LEAD',entityId:req.params.id,actionType:'STATUS_CHANGE',fieldChanges:JSON.stringify({before:{category:prior?.acquisitionCategory},after:{category}})}})
       if (category !== 'NEW_PATIENT') {
         await tx.task.updateMany({where:{entityType:'LEAD',entityId:req.params.id,status:'OPEN'},data:{status:'DISMISSED',completedAt:new Date()}})
         await tx.aiConversation.updateMany({where:{acquisitionLeadId:req.params.id},data:{enquiryCategory:category,enquiryReviewedAt:new Date(),enquiryReviewedBy:req.user!.id,acquisitionLeadId:null}})
+      }
+      if (category === 'NEW_PATIENT' && (!prior?.acquisitionReviewedAt || prior.acquisitionCategory !== 'NEW_PATIENT')) {
+        const existingTask = await tx.task.findFirst({where:{entityType:'LEAD',entityId:req.params.id,status:'OPEN'}})
+        if (!existingTask) {
+          const lead=await tx.lead.findUniqueOrThrow({where:{id:req.params.id}})
+          if (!lead.assignedTo) await tx.lead.update({where:{id:lead.id},data:{assignedTo:req.user!.id}})
+          if (!['CONVERTED','LOST'].includes(lead.status)) await tx.task.create({data:{entityType:'LEAD',entityId:lead.id,assignedToId:lead.assignedTo || req.user!.id,title:'Review verified new patient enquiry',dueAt:new Date(Date.now()+15*60*1000),description:'Review original enquiry and record the next action.'}})
+        }
       }
       return true
     })

@@ -1,12 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-const { taskFindMany, taskFindUnique, taskUpdate, leadFindMany } = vi.hoisted(() => ({
-  taskFindMany: vi.fn(), taskFindUnique: vi.fn(), taskUpdate: vi.fn(), leadFindMany: vi.fn(),
+const { taskFindMany, taskFindUnique, taskUpdate, leadFindMany, leadFindFirst, auditCreate } = vi.hoisted(() => ({
+  taskFindMany: vi.fn(), taskFindUnique: vi.fn(), taskUpdate: vi.fn(), leadFindMany: vi.fn(), leadFindFirst: vi.fn(), auditCreate: vi.fn(),
 }))
 vi.mock('../../lib/prisma', () => ({
   prisma: {
-    task: { findMany: taskFindMany, findUnique: taskFindUnique, update: taskUpdate },
+    task: { findMany: taskFindMany, findUnique: taskFindUnique, updateMany: taskUpdate },
     lead: { findMany: leadFindMany },
+    $transaction: (fn: any) => fn({ task: { findUnique:taskFindUnique, updateMany:taskUpdate }, lead:{findFirst:leadFindFirst}, auditLog:{create:auditCreate} }),
   },
 }))
 import { buildLeadFollowUpSummary, completeLeadFollowUp } from '../../crm-automation/lead-followups.service'
@@ -89,29 +90,31 @@ describe('buildLeadFollowUpSummary — day boundaries are Africa/Kampala, not ho
   })
 })
 
-describe('completeLeadFollowUp — only completes real LEAD-entity tasks', () => {
-  it('marks a lead task DONE with a completedAt timestamp', async () => {
-    taskFindUnique.mockResolvedValue({ id: 't-1', entityType: 'LEAD' })
-    taskUpdate.mockResolvedValue({ id: 't-1', status: 'DONE' })
-
-    const result = await completeLeadFollowUp('t-1')
-
-    expect(result).toEqual({ id: 't-1', status: 'DONE' })
-    expect(taskUpdate).toHaveBeenCalledWith({
-      where: { id: 't-1' },
-      data: expect.objectContaining({ status: 'DONE', completedAt: expect.any(Date) }),
-      select: { id: true, status: true },
-    })
+describe('completeLeadFollowUp — outcomes and evidence', () => {
+  const input = { actorId:'u1', role:'RECEPTIONIST', outcome:'CONTACTED' as const, evidence:'Discussed appointment by phone' }
+  const task = {id:'t1', entityType:'LEAD', entityId:'lead-1', status:'OPEN', assignedToId:'u1', dueAt:null}
+  beforeEach(() => { taskFindUnique.mockResolvedValue(task); leadFindFirst.mockResolvedValue({id:'lead-1'}); taskUpdate.mockResolvedValue({count:1}) })
+  it('records an outcome atomically with completion', async () => {
+    expect(await completeLeadFollowUp('t1', input)).toEqual({id:'t1',status:'DONE'})
+    expect(taskUpdate).toHaveBeenCalledWith(expect.objectContaining({data:{status:'DONE',completedAt:expect.any(Date)}}))
+    expect(auditCreate).toHaveBeenCalledWith(expect.objectContaining({data:expect.objectContaining({action:'CRM_FOLLOW_UP_OUTCOME',userId:'u1'})}))
   })
-
-  it('rejects a task id that is not a LEAD task, without writing anything', async () => {
-    taskFindUnique.mockResolvedValue({ id: 't-2', entityType: 'PATIENT' })
-    await expect(completeLeadFollowUp('t-2')).rejects.toThrow('Follow-up task not found')
+  it('rejects another owner, missing evidence, or non-lead tasks', async () => {
+    await expect(completeLeadFollowUp('t1',{...input,actorId:'u2'})).rejects.toThrow('assigned')
+    await expect(completeLeadFollowUp('t1',{...input,evidence:''})).rejects.toThrow('outcome')
+    taskFindUnique.mockResolvedValue({...task,entityType:'PATIENT'})
+    await expect(completeLeadFollowUp('t1',input)).rejects.toThrow('not found')
     expect(taskUpdate).not.toHaveBeenCalled()
   })
-
-  it('rejects a missing task id', async () => {
-    taskFindUnique.mockResolvedValue(null)
-    await expect(completeLeadFollowUp('missing')).rejects.toThrow('Follow-up task not found')
+  it('retains an open next action when the patient did not respond', async () => {
+    const nextDueAt=new Date(Date.now()+86400000)
+    expect(await completeLeadFollowUp('t1',{...input,outcome:'NO_RESPONSE',nextDueAt})).toEqual({id:'t1',status:'OPEN'})
+    expect(taskUpdate).toHaveBeenCalledWith(expect.objectContaining({data:{dueAt:nextDueAt}}))
+    await expect(completeLeadFollowUp('t1',{...input,outcome:'NO_RESPONSE'})).rejects.toThrow('next follow-up')
+  })
+  it('does not duplicate an outcome when a concurrent update wins', async () => {
+    taskUpdate.mockResolvedValue({count:0})
+    await expect(completeLeadFollowUp('t1',input)).rejects.toThrow('Task changed')
+    expect(auditCreate).not.toHaveBeenCalled()
   })
 })

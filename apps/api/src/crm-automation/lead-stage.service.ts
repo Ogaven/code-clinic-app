@@ -133,7 +133,20 @@ export async function advanceLeadOnHumanReply(phoneNumber: string, byUserId: str
 
 export async function advanceVerifiedLeadOnHumanReply(leadId: string, byUserId: string): Promise<void> {
   const lead = await prisma.lead.findUnique({where:{id:leadId}})
-  if (lead?.acquisitionCategory === 'NEW_PATIENT' && !['CONVERTED','LOST'].includes(lead.status)) await logHumanReply(leadId,byUserId)
+  if (lead?.acquisitionCategory !== 'NEW_PATIENT' || !lead.acquisitionReviewedAt || ['CONVERTED','LOST'].includes(lead.status)) return
+  const updated = await logHumanReply(leadId,byUserId)
+  // This path is called only after an accepted staff inbox send on an
+  // explicitly linked conversation. Close only the initial-response task,
+  // never later follow-ups or other tasks whose outcomes remain unknown.
+  await prisma.$transaction(async tx => {
+    const tasks = await tx.task.findMany({where:{entityType:'LEAD',entityId:leadId,status:'OPEN',
+      title:{startsWith:'Follow up with new lead:'},createdAt:{lte:updated.lastOutboundAt ?? new Date()}},select:{id:true}})
+    for (const task of tasks) {
+      const saved=await tx.task.updateMany({where:{id:task.id,status:'OPEN'},data:{status:'DONE',completedAt:new Date()}})
+      if (saved.count===1) await tx.auditLog.create({data:{userId:byUserId,action:'CRM_FOLLOW_UP_OUTCOME',resource:'Task',resourceId:task.id,
+        entityType:'LEAD',entityId:leadId,metadata:JSON.stringify({outcome:'STAFF_REPLY_ACCEPTED',evidence:'Staff inbox send accepted; delivery not implied.'})}})
+    }
+  })
 }
 
 // Records an inbound message from the lead without necessarily being "the"

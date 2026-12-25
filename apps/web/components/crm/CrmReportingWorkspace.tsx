@@ -25,12 +25,12 @@ const authHeaders = () => ({ 'Content-Type': 'application/json', Authorization: 
 
 const REPORT_TABS = [
   { key: 'leaderboard',  label: 'Response Performance',       icon: Users,      path: 'response-time-leaderboard' },
-  { key: 'conversion',   label: 'Conversion',                 icon: GitBranch,  path: 'stage-conversion-rates' },
-  { key: 'source',       label: 'Source Performance',         icon: Share2,     path: 'source-performance' },
-  { key: 'campaign',     label: 'Campaign Performance',       icon: Megaphone,  path: 'campaign-performance' },
+  { key: 'conversion',   label: 'Legacy Lead Stages',                 icon: GitBranch,  path: 'stage-conversion-rates' },
+  { key: 'source',       label: 'Legacy Channel Records',         icon: Share2,     path: 'source-performance' },
+  { key: 'campaign',     label: 'Legacy Campaign Records',       icon: Megaphone,  path: 'campaign-performance' },
   { key: 'stale',        label: 'Stale Leads',                icon: Clock,      path: 'stale-leads' },
   { key: 'cold',         label: 'Weekly Cold Leads',          icon: AlertCircle,path: 'weekly-cold-leads' },
-  { key: 'caseAcceptance', label: 'Case Acceptance',          icon: CheckCircle2, path: 'case-acceptance' },
+  { key: 'caseAcceptance', label: 'Treatment Acceptance',          icon: CheckCircle2, path: 'case-acceptance' },
   { key: 'sequences',    label: 'Sequence Performance',       icon: Zap,        path: 'sequence-performance' },
   { key: 'ar',           label: 'Receivables',                icon: DollarSign, path: 'aging-receivables' },
   { key: 'calls',        label: 'Call Performance',           icon: Phone,      path: 'call-performance' },
@@ -88,7 +88,7 @@ export default function CrmReportingWorkspace({ revenueHref, referralsHref }: { 
       </div>
 
       <div className="flex flex-wrap gap-1.5">
-        {REPORT_TABS.map(t => (
+        {REPORT_TABS.filter(t => revenueHref || !['ar', 'campaign'].includes(t.key)).map(t => (
           <button key={t.key} onClick={() => setSub(t.key)}
             className={cn('flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold transition-colors',
               sub === t.key ? 'bg-cyan-600 text-white' : 'bg-gray-100 dark:bg-white/8 text-gray-600 dark:text-white/60 hover:bg-gray-200 dark:hover:bg-white/15')}>
@@ -228,7 +228,7 @@ export default function CrmReportingWorkspace({ revenueHref, referralsHref }: { 
       {status === 'ok' && sub === 'caseAcceptance' && d && (
         <div className="space-y-3">
           <div className="bg-amber-50 dark:bg-amber-900/10 border border-amber-200 dark:border-amber-800/30 rounded-2xl p-3 text-xs text-amber-700 dark:text-amber-300">
-            This counts patients by their current CRM tag (treatment plan status). For the per-doctor, date-ranged acceptance rate over individual treatment plans, see the clinical Reports hub's Case Acceptance Rate report instead — both are real, they measure different things.
+            All-time individual treatment plans with presentation evidence; undocumented presentations are shown separately and excluded from the denominator.
           </div>
           <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
             {Object.entries(d.counts as Record<string, number>).map(([status, count]) => (
@@ -241,7 +241,7 @@ export default function CrmReportingWorkspace({ revenueHref, referralsHref }: { 
           <div className="bg-white dark:bg-white/5 border border-gray-100 dark:border-white/10 rounded-2xl p-4">
             <p className="text-[10px] font-black uppercase text-gray-400">Acceptance Rate</p>
             <p className="text-xl font-black text-gray-800 dark:text-white mt-1">{pct(d.acceptanceRate)}</p>
-            <p className="text-[11px] text-gray-400 mt-0.5">Accepted ÷ (Proposed + Accepted + Declined + Incomplete)</p>
+            <p className="text-[11px] text-gray-400 mt-0.5">Accepted ÷ documented presented treatment plans</p>
           </div>
         </div>
       )}
@@ -288,8 +288,8 @@ export default function CrmReportingWorkspace({ revenueHref, referralsHref }: { 
           </div>
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
             {[
-              { label: 'Logged', v: d.totalLogged }, { label: 'Missed', v: d.missedCount },
-              { label: 'Answered', v: d.answeredCount }, { label: 'Answer Rate', v: pct(d.answerRate) },
+              { label: 'Logged', v: d.totalLogged }, { label: 'Raw missed events', v: d.missedCount },
+              { label: 'Logged answered events', v: d.answeredCount }, { label: 'Answer Rate', v: pct(d.answerRate) },
             ].map(c => (
               <div key={c.label} className="bg-white dark:bg-white/5 border border-gray-100 dark:border-white/10 rounded-2xl p-4">
                 <p className="text-[10px] font-black uppercase text-gray-400">{c.label}</p>

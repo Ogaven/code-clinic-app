@@ -384,8 +384,7 @@ export default function AccountsDashboardPage() {
             ) : (
               <button
                 onClick={() => {
-                  const token = localStorage.getItem('cc_token')
-                  window.location.href = `/api-proxy/accounts/quickbooks/connect?token=${token}`
+                  window.location.href = '/api-proxy/accounts/quickbooks/connect'
                 }}
                 className="flex items-center gap-2 px-3 py-2 rounded-xl text-sm font-bold text-white transition-all hover:-translate-y-0.5 hover:shadow-md"
                 style={{ background: 'linear-gradient(135deg,#2CA01C,#4DB629)', boxShadow: '0 4px 12px rgba(44,160,28,0.3)' }}>

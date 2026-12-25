@@ -8,9 +8,7 @@ type Period = 'today' | 'week' | 'month' | 'year' | 'all'
 type Report = {
   enquiries: { total: number; pending: number; newPatient: number; existingPatient: number; service: number; excluded: number; historicalPending: number }
   suggestions?: Record<string, number>
-  funnel: { leadCount: number; contactedCount: number; qualifiedCount: number; convertedCount: number; linkedPatientCount: number; bookedCount: number; payingClientCount: number }
-  revenue: { collectedUGX: number }
-  ambiguousPatientCount: number
+  acquisition: { newEnquiries:number; engaged:number; booked:number; attended:number; rates:{enquiryToEngaged:number|null; engagedToBooked:number|null; bookedToAttended:number|null; enquiryToAttended:number|null} }
 }
 const PERIODS: Array<{ key: Period; label: string }> = [
   { key: 'today', label: 'Today' }, { key: 'week', label: 'Week' }, { key: 'month', label: 'Month' }, { key: 'year', label: 'Year' }, { key: 'all', label: 'All time' },
@@ -43,19 +41,17 @@ export default function GrowthCrmCard({ basePath = '/receptionist/leads' }: { ba
     }).then(async r => {
       if (!r.ok) throw new Error('Unavailable')
       const report = await r.json()
-      if (!report?.enquiries || !report?.funnel || !report?.revenue) throw new Error('Unavailable')
+      if (!report?.enquiries || !report?.acquisition) throw new Error('Unavailable')
       if (!controller.signal.aborted) setResult({ period, report, query })
     }).catch(() => { if (!controller.signal.aborted) setError(true) })
     return () => controller.abort()
   }, [period, retry])
   const report = result?.period === period ? result.report : null
-  const e = report?.enquiries, f = report?.funnel
-  const rate = (v?: number) => f && f.leadCount > 0 && v !== undefined ? ((v / f.leadCount) * 100).toFixed(1)+'%' : '—'
+  const e = report?.enquiries, f = report?.acquisition
+  const rate = (v?: number|null) => v == null ? '—' : (v*100).toFixed(1)+'%'
   const number = (v?: number) => typeof v !== 'number' || !Number.isFinite(v) ? '—' : v.toLocaleString('en-UG')
   const reviewLink = (category: string, view = 'conversations') => basePath+'/review?category='+category+'&view='+view+(result?.period===period && result.query?'&'+result.query:'')
   const reviewed = e ? e.total - e.pending : undefined
-  const linked = f?.linkedPatientCount
-  const hasLinked = linked !== undefined && linked > 0
   const categories = [
     ['New patient', e?.newPatient, 'NEW_PATIENT', '#67e8f9'],
     ['Existing patient', e?.existingPatient, 'EXISTING_PATIENT', '#86efac'],
@@ -92,19 +88,16 @@ export default function GrowthCrmCard({ basePath = '/receptionist/leads' }: { ba
       <div>
         <div className="flex items-center justify-between gap-2 mb-1.5">
           <p className="text-[11px] font-semibold text-white">Verified new-patient enquiries</p>
-          <span title="Unreviewed conversations and historical records are excluded. Pipeline counts are based on enquiry date; outcomes and payments are lifetime for uniquely linked patients. Review queues may overlap." aria-label="Unreviewed records are excluded. Pipeline outcomes are lifetime. Review queues may overlap."><Info size={13} className="text-blue-100" /></span>
+          <span title="Only independently verified enquiries and appointment evidence. Review queues may overlap." aria-label="Unreviewed records are excluded. Review queues may overlap."><Info size={13} className="text-blue-100" /></span>
         </div>
         <div className="grid grid-cols-3 gap-1">{[
-          ['Enquiries',f?.leadCount],['Contacted',f?.contactedCount],['Interested',f?.qualifiedCount],
-          ['Ever booked',f?.bookedCount],['Linked patients',linked],['Paid',f?.payingClientCount],
+          ['Enquiries',f?.newEnquiries],['Engaged',f?.engaged],['Booked',f?.booked],['Attended',f?.attended],
         ].map(([label,value])=><div key={String(label)} className="min-w-0 rounded-lg bg-white/10 px-2 py-1.5"><p className="text-[10px] leading-tight text-blue-50">{label}</p><p className="text-base leading-tight font-bold text-white tabular-nums">{number(value as number|undefined)}</p></div>)}</div>
         {!!e && (e.pending>0 || e.historicalPending>0) && <p className="mt-1 text-[10px] leading-snug text-amber-100">Unreviewed enquiries excluded.</p>}
       </div>
       <div className="grid grid-cols-2 gap-x-2 gap-y-1 border-t border-white/20 pt-2 text-[10px] leading-snug text-white">
-        <div className="flex justify-between gap-2"><span>Booked rate</span><strong>{rate(f?.bookedCount)}</strong></div>
-        <div className="flex justify-between gap-2"><span>Paying rate</span><strong>{rate(f?.payingClientCount)}</strong></div>
-        <div className="col-span-2 flex justify-between gap-2"><span>Recorded payments · linked patients</span><strong className="shrink-0">{report && hasLinked?'UGX '+number(report.revenue.collectedUGX):'—'}</strong></div>
-        {!!report?.ambiguousPatientCount && <p className="col-span-2 text-amber-100">{report.ambiguousPatientCount} unclear patient links excluded.</p>}
+        <div className="flex justify-between gap-2"><span>Booked → attended</span><strong>{rate(f?.rates.bookedToAttended)}</strong></div>
+        <div className="flex justify-between gap-2"><span>Overall acquisition</span><strong>{rate(f?.rates.enquiryToAttended)}</strong></div>
       </div>
     </section>
   )

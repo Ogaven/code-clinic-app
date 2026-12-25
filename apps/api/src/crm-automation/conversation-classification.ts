@@ -2,7 +2,7 @@ import { classifyNonPatientEnquiry } from './non-patient-enquiry'
 
 export const ENQUIRY_CATEGORIES = ['NEW_PATIENT', 'EXISTING_PATIENT', 'ADMIN_ENQUIRY', 'SPAM_JOBS'] as const
 export type EnquiryCategory = typeof ENQUIRY_CATEGORIES[number]
-export const VERIFIED_ACQUISITION = { acquisitionCategory: 'NEW_PATIENT' } as const
+export const VERIFIED_ACQUISITION = { acquisitionCategory: 'NEW_PATIENT', acquisitionReviewedAt: { not: null } } as const
 
 // Local, conservative intent suggestions. No patient data sent to an AI provider.
 // Suggestions never create acquisition records or verify patient identity.

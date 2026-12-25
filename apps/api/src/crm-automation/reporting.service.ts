@@ -99,19 +99,11 @@ export async function weeklyColdLeadsDigest() {
 
 // ── (5) Case acceptance — proposed/accepted plans, acceptance rate ──────
 export async function caseAcceptanceReport() {
-  const grouped = await prisma.patient.groupBy({
-    by: ['treatmentPlanStatus'],
-    _count: { _all: true },
-  })
-  const counts = Object.fromEntries(grouped.map(g => [g.treatmentPlanStatus, g._count._all]))
-  const proposed = counts['PROPOSED'] ?? 0
-  const accepted = counts['ACCEPTED'] ?? 0
-  const declined = counts['DECLINED'] ?? 0
-  const incomplete = counts['INCOMPLETE'] ?? 0
-  const consideredTotal = proposed + accepted + declined + incomplete
+  const { loadTreatmentConversion } = await import('../services/treatment-conversion-data.service')
+  const { summary } = await loadTreatmentConversion({ start: null, end: null, mode: 'presentation' })
   return {
-    counts,
-    acceptanceRate: consideredTotal > 0 ? accepted / consideredTotal : 0,
+    counts: { Presented: summary.presentedCount, Accepted: summary.acceptedCount, Partial: summary.partialCount, Declined: summary.declinedCount, 'Awaiting decision': summary.undecidedCount, 'Presentation not documented': summary.undocumentedPresentations },
+    acceptanceRate: summary.caseAcceptanceRate === null ? null : summary.caseAcceptanceRate / 100,
   }
 }
 
@@ -218,8 +210,8 @@ export async function callPerformanceReport() {
     missedCount: missed,
     answeredCount: answered,
     totalLogged: total,
-    answerRate: total > 0 ? answered / total : 0,
-    abandonedCount: missed,
+    answerRate: null,
+    abandonedCount: null,
     note: 'Only calls seen by the missed-call intake are logged here — no generic answered-call telephony integration exists yet.',
   }
 }

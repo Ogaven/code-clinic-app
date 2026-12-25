@@ -17,7 +17,7 @@ export default function ReceptionistNeedsAttentionPage() {
       <NeedsAttentionWorkspace
         leadsHref="/receptionist/leads"
         patientHref={id => `/receptionist/patients/${id}`}
-        inboxHref={phone => `/receptionist/ai-suite/inbox?phone=${encodeURIComponent(phone)}`}
+        inboxHref={(id, channel) => `/receptionist/ai-suite/inbox?channel=${encodeURIComponent(channel)}&conv=${encodeURIComponent(id)}`}
       />
       <FollowUpsWorkspace leadsHref="/receptionist/leads" />
     </div>

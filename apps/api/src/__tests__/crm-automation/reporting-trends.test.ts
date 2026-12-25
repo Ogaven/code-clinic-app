@@ -39,7 +39,7 @@ describe('leadTrend', () => {
   it('queries only leads created within the requested window', async () => {
     await leadTrend(14)
     expect(prismaMock.lead.findMany).toHaveBeenCalledWith(
-      expect.objectContaining({ where: { acquisitionCategory: 'NEW_PATIENT', createdAt: { gte: expect.any(Date) } } })
+      expect.objectContaining({ where: { acquisitionCategory: 'NEW_PATIENT', acquisitionReviewedAt:{not:null}, createdAt: { gte: expect.any(Date) } } })
     )
   })
 

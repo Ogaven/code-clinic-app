@@ -220,7 +220,7 @@ router.post('/:id/submit', async (req, res) => {
     // send in this workstream (Part W: no real patient messages during
     // development/testing). Only sent for a newly-created lead; a repeat
     // quiz-taker on an existing lead just gets the onExistingMessage note above.
-    if (normalizedPhone && isNew) {
+    if (normalizedPhone && isNew && lead.acquisitionCategory === 'NEW_PATIENT') {
       decideLeadSend(lead.id, 'WHATSAPP', 'OPERATIONAL').then(consent => {
         if (!isAllowed(consent)) {
           console.warn('[QuizFunnels] Result message blocked by consent decision:', consent.reason)

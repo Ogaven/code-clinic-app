@@ -1,67 +1,29 @@
-// ─────────────────────────────────────────────────────────────────────────
-// CRM Automation — reliable Lead -> Patient conversion matching (Part N).
-//
-// Preferred matching order, exactly as specified:
-//   1. Explicit link — Lead.convertedToPatientId already points at this
-//      patient (set by the manual /crm/leads/:id/convert endpoint, or by a
-//      previous run of this same auto-conversion).
-//   2. Normalized phone match — using the same phoneVariants() utility
-//      already used everywhere else in this codebase for phone matching
-//      (crm.ts search, missed-call.service.ts), never a raw string compare.
-//   3. No match — leave the lead alone. Name-only matching is deliberately
-//      NOT implemented; two different people sharing a first/last name is a
-//      correctness risk this workstream will not introduce.
-// ─────────────────────────────────────────────────────────────────────────
+// A telephone number identifies a contact, not a patient. Never automatically
+// link or convert a prospective patient from shared-phone or legacy identity
+// evidence. Staff can use the verified-booking workflow for ambiguous links.
 import { prisma } from '../lib/prisma'
-import { phoneVariants } from '../utils/phone'
 import { convertLeadOnBooking } from './lead-stage.service'
 import type { Lead, Patient } from '@prisma/client'
 
 export async function resolveQualifiedLeadForPatient(patient: Pick<Patient, 'id' | 'phone'>): Promise<Lead | null> {
-  // Tier 1 — explicit patient link is authoritative, even if a previous\n  // qualification step was missed. Never revive LOST/CONVERTED leads.\n  // Tier 1 — explicit link
-  const explicit = await prisma.lead.findFirst({
-    where:   { acquisitionCategory:'NEW_PATIENT', convertedToPatientId: patient.id, status: { in: ['NEW', 'CONTACTED', 'QUALIFIED'] } },
-    orderBy: { updatedAt: 'desc' },
+  const matches = await prisma.lead.findMany({
+    where: { convertedToPatientId: patient.id },
+    take: 2,
   })
-  if (explicit) return explicit
-
-  // Tier 2 — normalized phone match, QUALIFIED leads only (matching a
-  // CONTACTED or NEW lead here would risk converting a family member, which Part N
-  // explicitly does not ask for — booking/treatment-start only converts a
-  // lead that's already QUALIFIED).
-  if (!patient.phone) return null
-  const variants = phoneVariants(patient.phone)
-  if (variants.length === 0) return null
-
-  return prisma.lead.findFirst({
-    where:   { acquisitionCategory:'NEW_PATIENT', phone: { in: variants }, status: 'QUALIFIED' },
-    orderBy: { updatedAt: 'desc' },
+  if (matches.length !== 1) return null
+  const lead = matches[0]
+  if (lead.acquisitionCategory !== 'NEW_PATIENT' || !lead.acquisitionReviewedAt || !['NEW', 'CONTACTED', 'QUALIFIED'].includes(lead.status)) return null
+  // Explicit legacy IDs were also set by phone matching. Require a staff
+  // evidence record rather than assuming every stored ID was verified.
+  const evidence = await prisma.leadStageHistory.findFirst({
+    where: { leadId: lead.id, reason: 'staff_verified_patient_booking', changedBy: { not: null } },
   })
+  return evidence ? lead : null
 }
 
-// Shared by both trigger points (appointment booked / treatment started) —
-// same matching rule, same conversion action, per Part N: "appointment
-// booked OR treatment started" both just mean "-> CONVERTED".
 async function convertMatchingLead(patient: Pick<Patient, 'id' | 'phone'>): Promise<void> {
   const lead = await resolveQualifiedLeadForPatient(patient)
-  if (!lead) return
-
-  // Never steal a lead already explicitly linked to a different patient —
-  // guards against two different patients happening to share a phone
-  // variant (e.g. a shared family/reception line).
-  if (lead.convertedToPatientId && lead.convertedToPatientId !== patient.id) return
-
-  if (lead.convertedToPatientId !== patient.id) {
-    await prisma.lead.update({ where: { id: lead.id }, data: { convertedToPatientId: patient.id } })
-  }
-
-  // convertLeadOnBooking -> transitionLeadStage no-ops when the lead is
-  // already CONVERTED (same-stage guard), so calling this repeatedly for
-  // the same lead (e.g. a patient books a second appointment) can never
-  // create a duplicate LeadStageHistory row or double-fire the automation
-  // event; exitActiveEnrollments is likewise a harmless no-op once nothing
-  // is left ACTIVE.
-  await convertLeadOnBooking(lead.id)
+  if (lead) await convertLeadOnBooking(lead.id)
 }
 
 export async function checkAndConvertLeadOnBooking(patient: Pick<Patient, 'id' | 'phone'>): Promise<void> {
